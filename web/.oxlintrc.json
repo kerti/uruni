@@ -5,6 +5,9 @@
   "rules": {
     "react/rules-of-hooks": "error",
     "react/exhaustive-deps": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
+    "react/only-export-components": ["warn", { "allowConstantExport": true }],
+    // Default-on since oxlint 1.96; off until four dialogs stop seeding state in effects and reading refs in render (#912).
+    "react/refs": "off",
+    "react/set-state-in-effect": "off"
   }
 }
