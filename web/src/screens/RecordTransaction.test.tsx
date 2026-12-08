@@ -768,6 +768,17 @@ describe('RecordTransaction: "Dari siapa? (opsional)" (ADR-034, #211)', () => {
     await waitFor(() => expect(selectedOptionName(text.contributorLabel)).toBe('Budi'))
   })
 
+  it('keeps "Dari siapa?" cleared once she clears the seeded member', async () => {
+    vi.stubGlobal('fetch', stubWithMembers())
+    render(<RecordTransaction onRecorded={vi.fn()} onCancel={vi.fn()} onDuesRecorded={vi.fn()} initialPurposeId={12} initialMemberId={7} />)
+    await screen.findByLabelText(text.locationLabel)
+    await waitFor(() => expect(selectedOptionName(text.contributorLabel)).toBe('Budi'))
+
+    await chooseOption(text.contributorLabel, copy.record.contributorNone)
+
+    expect(selectedOptionName(text.contributorLabel)).toBe(copy.record.contributorNone)
+  })
+
   it("opens Jumlah on initialAmount, what the member still owes toward the envelope's minimum (#746)", async () => {
     vi.stubGlobal('fetch', stubWithMembers())
     render(

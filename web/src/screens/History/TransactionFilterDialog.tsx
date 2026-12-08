@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from 'react'
+import { useId, useState, type FormEvent } from 'react'
 
 import MonthField from '@/components/MonthField'
 import { Button } from '@/components/ui/button'
@@ -74,18 +74,15 @@ export default function TransactionFilterDialog({
   onApply: (filters: TransactionFilters) => void
   onClose: () => void
 }) {
-  const [draft, setDraft] = useState<TransactionFilters>(filters)
-  const monthId = useId()
-
-  // A fresh draft every time the dialog opens, seeded with what is applied.
-  useEffect(() => {
-    if (open) setDraft(filters)
-    // oxlint-disable-next-line react/exhaustive-deps -- seed once per open; the parent hands a fresh filters object, and re-seeding would wipe what she is picking
-  }, [open])
-
-  function handleSubmit(event: FormEvent) {
-    event.preventDefault()
-    onApply(draft)
+  // Each open is a fresh session: the draft below is keyed on it, so it is
+  // seeded with what is applied every time the dialog opens, and never
+  // re-seeded while open (the parent hands a fresh filters object, and
+  // re-seeding would wipe what she is picking).
+  const [wasOpen, setWasOpen] = useState(open)
+  const [session, setSession] = useState(0)
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    if (open) setSession((n) => n + 1)
   }
 
   return (
@@ -95,68 +92,94 @@ export default function TransactionFilterDialog({
         if (!next) onClose()
       }}
     >
-      <DialogContent closeLabel={copy.common.close}>
-        <DialogHeader>
-          <DialogTitle>{text.filterHeading}</DialogTitle>
-        </DialogHeader>
-        <form className="flex flex-col gap-3" onSubmit={handleSubmit} noValidate>
-          <div className="flex flex-col gap-1.5">
-            <div className="flex items-center justify-between">
-              <Label htmlFor={monthId}>{text.filterMonth}</Label>
-              {/* The month grid has no "all" cell, so the way back to every
+      <FilterDraft key={session} filters={filters} purposes={purposes} accounts={accounts} members={members} onApply={onApply} />
+    </Dialog>
+  )
+}
+
+function FilterDraft({
+  filters,
+  purposes,
+  accounts,
+  members,
+  onApply,
+}: {
+  filters: TransactionFilters
+  purposes: Purpose[]
+  accounts: Account[]
+  members: Member[]
+  onApply: (filters: TransactionFilters) => void
+}) {
+  const [draft, setDraft] = useState<TransactionFilters>(filters)
+  const monthId = useId()
+
+  function handleSubmit(event: FormEvent) {
+    event.preventDefault()
+    onApply(draft)
+  }
+
+  return (
+    <DialogContent closeLabel={copy.common.close}>
+      <DialogHeader>
+        <DialogTitle>{text.filterHeading}</DialogTitle>
+      </DialogHeader>
+      <form className="flex flex-col gap-3" onSubmit={handleSubmit} noValidate>
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between">
+            <Label htmlFor={monthId}>{text.filterMonth}</Label>
+            {/* The month grid has no "all" cell, so the way back to every
                   month sits beside its label - only once there is a month
                   to clear. */}
-              {draft.month !== null && (
-                <button type="button" className="text-sm font-medium text-primary" onClick={() => setDraft((d) => ({ ...d, month: null }))}>
-                  {text.filterAll}
-                </button>
-              )}
-            </div>
-            <MonthField
-              id={monthId}
-              value={draft.month ?? ''}
-              onChange={(month) => setDraft((d) => ({ ...d, month }))}
-              bounds={periodBounds.history()}
-              emptyLabel={text.filterAll}
-            />
+            {draft.month !== null && (
+              <button type="button" className="text-sm font-medium text-primary" onClick={() => setDraft((d) => ({ ...d, month: null }))}>
+                {text.filterAll}
+              </button>
+            )}
           </div>
-          <FilterSelect
-            label={text.filterPurpose}
-            value={draft.purposeId === null ? null : String(draft.purposeId)}
-            options={purposes.map((purpose) => ({ value: String(purpose.id), label: purpose.name }))}
-            onChange={(value) => setDraft((d) => ({ ...d, purposeId: value === null ? null : Number(value) }))}
+          <MonthField
+            id={monthId}
+            value={draft.month ?? ''}
+            onChange={(month) => setDraft((d) => ({ ...d, month }))}
+            bounds={periodBounds.history()}
+            emptyLabel={text.filterAll}
           />
-          <FilterSelect
-            label={text.filterAccount}
-            value={draft.accountId === null ? null : String(draft.accountId)}
-            options={accounts.map((account) => ({ value: String(account.id), label: account.name }))}
-            onChange={(value) => setDraft((d) => ({ ...d, accountId: value === null ? null : Number(value) }))}
-          />
-          <FilterSelect
-            label={text.filterMember}
-            value={draft.memberId === null ? null : String(draft.memberId)}
-            options={members.map((member) => ({ value: String(member.id), label: member.name }))}
-            onChange={(value) => setDraft((d) => ({ ...d, memberId: value === null ? null : Number(value) }))}
-          />
-          <FilterSelect
-            label={copy.record.directionLabel}
-            value={draft.direction}
-            options={[
-              { value: 'in', label: copy.record.directionIn },
-              { value: 'out', label: copy.record.directionOut },
-            ]}
-            onChange={(value) => setDraft((d) => ({ ...d, direction: value === 'in' || value === 'out' ? value : null }))}
-          />
-          <DialogFooter className="mt-1">
-            <Button type="button" variant="outline" size="lg" onClick={() => onApply(noFilters)}>
-              {text.filterReset}
-            </Button>
-            <Button type="submit" size="lg">
-              {text.filterApply}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+        </div>
+        <FilterSelect
+          label={text.filterPurpose}
+          value={draft.purposeId === null ? null : String(draft.purposeId)}
+          options={purposes.map((purpose) => ({ value: String(purpose.id), label: purpose.name }))}
+          onChange={(value) => setDraft((d) => ({ ...d, purposeId: value === null ? null : Number(value) }))}
+        />
+        <FilterSelect
+          label={text.filterAccount}
+          value={draft.accountId === null ? null : String(draft.accountId)}
+          options={accounts.map((account) => ({ value: String(account.id), label: account.name }))}
+          onChange={(value) => setDraft((d) => ({ ...d, accountId: value === null ? null : Number(value) }))}
+        />
+        <FilterSelect
+          label={text.filterMember}
+          value={draft.memberId === null ? null : String(draft.memberId)}
+          options={members.map((member) => ({ value: String(member.id), label: member.name }))}
+          onChange={(value) => setDraft((d) => ({ ...d, memberId: value === null ? null : Number(value) }))}
+        />
+        <FilterSelect
+          label={copy.record.directionLabel}
+          value={draft.direction}
+          options={[
+            { value: 'in', label: copy.record.directionIn },
+            { value: 'out', label: copy.record.directionOut },
+          ]}
+          onChange={(value) => setDraft((d) => ({ ...d, direction: value === 'in' || value === 'out' ? value : null }))}
+        />
+        <DialogFooter className="mt-1">
+          <Button type="button" variant="outline" size="lg" onClick={() => onApply(noFilters)}>
+            {text.filterReset}
+          </Button>
+          <Button type="submit" size="lg">
+            {text.filterApply}
+          </Button>
+        </DialogFooter>
+      </form>
+    </DialogContent>
   )
 }

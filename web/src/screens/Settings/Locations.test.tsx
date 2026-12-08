@@ -209,6 +209,44 @@ describe('Settings locations', () => {
     expect(within(dialog).queryByLabelText(text.openingBalanceLabel)).not.toBeInTheDocument()
   })
 
+  it('seeds fresh values on every open: an unsaved edit does not survive close and reopen', async () => {
+    const { fetchMock } = stubAccounts([account(1, 'Tunia')])
+    vi.stubGlobal('fetch', fetchMock)
+    renderAt()
+    await screen.findByRole('list')
+    await userEvent.click(screen.getByRole('button', { name: cardName(text.editVerb, 'Tunia') }))
+
+    let dialog = screen.getByRole('dialog', { name: text.editTitle })
+    await userEvent.clear(within(dialog).getByLabelText(text.nameLabel))
+    await userEvent.type(within(dialog).getByLabelText(text.nameLabel), 'Diubah')
+    await userEvent.click(within(dialog).getByRole('button', { name: copy.common.close }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    await userEvent.click(screen.getByRole('button', { name: cardName(text.editVerb, 'Tunia') }))
+    dialog = screen.getByRole('dialog', { name: text.editTitle })
+    expect(within(dialog).getByLabelText(text.nameLabel)).toHaveValue('Tunia')
+  })
+
+  it('keeps an unsaved edit when the list is re-read with a fresh copy of the same location', async () => {
+    const { fetchMock } = stubAccounts([account(1, 'Tunia')], () => {
+      throw new TypeError('Failed to fetch')
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderAt()
+    await screen.findByRole('list')
+    await userEvent.click(screen.getByRole('button', { name: cardName(text.editVerb, 'Tunia') }))
+
+    const dialog = screen.getByRole('dialog', { name: text.editTitle })
+    await userEvent.clear(within(dialog).getByLabelText(text.nameLabel))
+    await userEvent.type(within(dialog).getByLabelText(text.nameLabel), 'Diubah')
+    await userEvent.click(within(dialog).getByRole('button', { name: text.save }))
+
+    // The settle re-read hands back a new object for the same record.
+    expect(await within(dialog).findByText(copy.common.errors.write_outcome_unknown)).toBeInTheDocument()
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([, init]) => (init?.method ?? 'GET') === 'GET')).toHaveLength(2))
+    expect(within(dialog).getByLabelText(text.nameLabel)).toHaveValue('Diubah')
+  })
+
   it('renames a location, sending only the field that changed', async () => {
     const { fetchMock, calls } = stubAccounts([account(1, 'Tunia')])
     vi.stubGlobal('fetch', fetchMock)

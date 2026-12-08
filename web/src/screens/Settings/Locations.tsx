@@ -1,6 +1,6 @@
 import { PauseCircle, PlayCircle, Trash } from '@phosphor-icons/react'
 import SectionLabel from '@/components/SectionLabel'
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 
 import DetailActions from '@/components/DetailActions'
 import { Button } from '@/components/ui/button'
@@ -16,7 +16,7 @@ import { copy } from '@/copy/id'
 import { hasCode } from '@/lib/errorCopy'
 import { createAccount, deleteAccount, listAccounts, setAccountInactiveOn, updateAccount } from '@/lib/accounts'
 import { todayISODate } from '@/lib/dates'
-import { useApi, useWrite } from '@/lib/useApi'
+import { type ApiState, useApi, useWrite } from '@/lib/useApi'
 import { parseDialogTarget } from '@/lib/dialogTarget'
 import { useDialogParam } from '@/lib/useDialogParam'
 import { useResetWhen } from '@/lib/useResetWhen'
@@ -284,29 +284,55 @@ function EditLocationDialog({
   onChanged: (message: string) => void
   refresh: () => Promise<void>
 }) {
-  const lastAccountRef = useRef<Account | null>(null)
-  if (account) lastAccountRef.current = account
-  const shown = account ?? lastAccountRef.current
+  // Keep the last known account for the close animation (state updated during
+  // render, not a ref read in render).
+  const [shown, setShown] = useState<Account | null>(account)
+  if (account && account !== shown) setShown(account)
+  // Each open is a fresh session: the form below is keyed on it, so reopening
+  // re-seeds the fields and closes the confirm footer, while a refetched copy
+  // of the same record (same id) never remounts it or wipes the treasurer's edits.
+  const [wasOpen, setWasOpen] = useState(open)
+  const [session, setSession] = useState(0)
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    if (open) setSession((n) => n + 1)
+  }
 
   const [state, run] = useWrite<unknown>(refresh)
-  const [name, setName] = useState(shown?.name ?? '')
-  const [kind, setKind] = useState<AccountKind>(shown?.kind === 'bank' ? 'bank' : 'cash')
+
+  if (!shown) return null
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose()
+      }}
+    >
+      <EditLocationForm key={`${session}:${shown.id}`} shown={shown} state={state} run={run} onClose={onClose} onChanged={onChanged} />
+    </Dialog>
+  )
+}
+
+function EditLocationForm({
+  shown,
+  state,
+  run,
+  onClose,
+  onChanged,
+}: {
+  shown: Account
+  state: ApiState<unknown>
+  run: (fn: () => Promise<unknown>) => Promise<void>
+  onClose: () => void
+  onChanged: (message: string) => void
+}) {
+  const [name, setName] = useState(shown.name)
+  const [kind, setKind] = useState<AccountKind>(shown.kind === 'bank' ? 'bank' : 'cash')
   const [confirming, setConfirming] = useState<ConfirmKind>(null)
 
   const busy = state.status === 'loading'
-  const inactive = shown?.inactive_on !== null && shown?.inactive_on !== undefined
-
-  // A fresh copy of the account's fields each time the dialog opens for it, and
-  // the confirm footer starts closed - reopening never shows a stale edit or a
-  // confirm left mid-flight.
-  useEffect(() => {
-    if (open && shown) {
-      setName(shown.name)
-      setKind(shown.kind === 'bank' ? 'bank' : 'cash')
-      setConfirming(null)
-    }
-    // oxlint-disable-next-line react/exhaustive-deps -- seed once per open, keyed on the record's id; a refetched copy of the same record would wipe the treasurer's edits
-  }, [open, shown?.id])
+  const inactive = shown.inactive_on !== null
 
   // onChanged closes the dialog, so it runs only once the request has
   // succeeded. useApi's run never throws - a 409 lands in `state` - and
@@ -321,7 +347,7 @@ function EditLocationDialog({
 
   function handleSave(event: FormEvent) {
     event.preventDefault()
-    if (!shown || confirming !== null) return
+    if (confirming !== null) return
     const trimmed = name.trim()
     // Nothing changed, or nothing left to change it to: close rather than
     // spend a request saying so.
@@ -339,126 +365,117 @@ function EditLocationDialog({
     )
   }
 
-  if (!shown) return null
-
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) onClose()
+    <DialogContent
+      closeLabel={copy.common.close}
+      // Radix would focus the name and select its text. Most visits here are
+      // to deactivate or delete, where a stray keystroke would replace the
+      // name and a phone would raise its keyboard unasked - so focus lands on
+      // the dialog itself (still trapped) until she taps a field. Cancelling
+      // also skips Radix's fallback to the dialog, which would leave focus on
+      // the card behind the overlay, so it is done here.
+      onOpenAutoFocus={(event) => {
+        event.preventDefault()
+        ;(event.currentTarget as HTMLElement).focus()
       }}
     >
-      <DialogContent
-        closeLabel={copy.common.close}
-        // Radix would focus the name and select its text. Most visits here are
-        // to deactivate or delete, where a stray keystroke would replace the
-        // name and a phone would raise its keyboard unasked - so focus lands on
-        // the dialog itself (still trapped) until she taps a field. Cancelling
-        // also skips Radix's fallback to the dialog, which would leave focus on
-        // the card behind the overlay, so it is done here.
-        onOpenAutoFocus={(event) => {
-          event.preventDefault()
-          ;(event.currentTarget as HTMLElement).focus()
-        }}
-      >
-        <DialogHeader>
-          <DialogTitle>{text.editTitle}</DialogTitle>
-        </DialogHeader>
-        <form className="flex flex-col gap-3" onSubmit={handleSave} noValidate>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="edit-location-name">{text.nameLabel}</Label>
-            <Input
-              id="edit-location-name"
-              type="text"
-              value={name}
-              disabled={confirming !== null}
-              onChange={(event) => setName(event.target.value)}
+      <DialogHeader>
+        <DialogTitle>{text.editTitle}</DialogTitle>
+      </DialogHeader>
+      <form className="flex flex-col gap-3" onSubmit={handleSave} noValidate>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="edit-location-name">{text.nameLabel}</Label>
+          <Input
+            id="edit-location-name"
+            type="text"
+            value={name}
+            disabled={confirming !== null}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </div>
+        <KindField id="edit-location-kind" kind={kind} disabled={confirming !== null} onChange={setKind} />
+
+        {confirming === null ? (
+          // The record's own actions, laid out as every detail lays them
+          // out (DetailActions, #768): two columns, destructive last.
+          <div className="border-t border-border pt-3">
+            <DetailActions
+              actions={[
+                inactive
+                  ? {
+                      key: 'reinstate',
+                      icon: PlayCircle,
+                      label: busy ? text.reinstating : text.reinstate,
+                      disabled: busy,
+                      onClick: () => void submit(() => setAccountInactiveOn(shown.id, null), text.reactivated),
+                    }
+                  : { key: 'deactivate', label: text.deactivate, icon: PauseCircle, onClick: () => setConfirming('deactivate') },
+                { key: 'delete', label: text.delete, icon: Trash, tone: 'destructive', onClick: () => setConfirming('delete') },
+              ]}
             />
           </div>
-          <KindField id="edit-location-kind" kind={kind} disabled={confirming !== null} onChange={setKind} />
+        ) : (
+          // The consequence, named in terracotta and never alarm-red, right
+          // above the footer that now asks for the confirm (ADR-032).
+          <p className="border-t border-border pt-3 text-sm text-attention-text">
+            {confirming === 'deactivate' ? text.deactivateConfirm : text.deleteConfirm}
+          </p>
+        )}
 
-          {confirming === null ? (
-            // The record's own actions, laid out as every detail lays them
-            // out (DetailActions, #768): two columns, destructive last.
-            <div className="border-t border-border pt-3">
-              <DetailActions
-                actions={[
-                  inactive
-                    ? {
-                        key: 'reinstate',
-                        icon: PlayCircle,
-                        label: busy ? text.reinstating : text.reinstate,
-                        disabled: busy,
-                        onClick: () => void submit(() => setAccountInactiveOn(shown.id, null), text.reactivated),
-                      }
-                    : { key: 'deactivate', label: text.deactivate, icon: PauseCircle, onClick: () => setConfirming('deactivate') },
-                  { key: 'delete', label: text.delete, icon: Trash, tone: 'destructive', onClick: () => setConfirming('delete') },
-                ]}
-              />
-            </div>
-          ) : (
-            // The consequence, named in terracotta and never alarm-red, right
-            // above the footer that now asks for the confirm (ADR-032).
-            <p className="border-t border-border pt-3 text-sm text-attention-text">
-              {confirming === 'deactivate' ? text.deactivateConfirm : text.deleteConfirm}
-            </p>
-          )}
-
-          {/* The 409 gets its own sentence rather than the shared error
+        {/* The 409 gets its own sentence rather than the shared error
               copy: "sudah punya riwayat - nonaktifkan, bukan hapus" tells
               her what to do next, which is the whole difference between a
               refusal and a failure. Everything else falls through to
               ErrorState - #474's retire refusals included, whose codes are
               already location-specific, so their shared sentence is the
               specific one. */}
-          {state.status === 'error' &&
-            state.error &&
-            (hasCode(state.error, 'referenced_by_other_records') ? (
-              <p role="alert" className="text-sm text-attention-text">
-                {text.deleteRefused}
-              </p>
-            ) : (
-              <ErrorState error={state.error} />
-            ))}
+        {state.status === 'error' &&
+          state.error &&
+          (hasCode(state.error, 'referenced_by_other_records') ? (
+            <p role="alert" className="text-sm text-attention-text">
+              {text.deleteRefused}
+            </p>
+          ) : (
+            <ErrorState error={state.error} />
+          ))}
 
-          <DialogFooter className="mt-1">
-            {confirming === null ? (
-              <>
-                <Button type="submit" size="lg" disabled={busy}>
-                  {busy ? text.saving : text.save}
-                </Button>
-              </>
-            ) : (
-              <>
-                <Button type="button" variant="outline" size="lg" disabled={busy} onClick={() => setConfirming(null)}>
-                  {/* Back to the edit form, not out of the dialog - so not "Tutup". */}
-                  {copy.common.back}
-                </Button>
-                <Button
-                  type="button"
-                  variant={confirming === 'delete' ? 'destructive' : 'default'}
-                  size="lg"
-                  disabled={busy}
-                  onClick={() =>
-                    void submit(
-                      () => (confirming === 'deactivate' ? setAccountInactiveOn(shown.id, todayISODate()) : deleteAccount(shown.id)),
-                      confirming === 'deactivate' ? text.deactivated : text.deleted,
-                    )
-                  }
-                >
-                  {confirming === 'deactivate'
-                    ? busy
-                      ? text.deactivating
-                      : text.deactivateConfirmAction
-                    : busy
-                      ? text.deleting
-                      : text.deleteConfirmAction}
-                </Button>
-              </>
-            )}
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+        <DialogFooter className="mt-1">
+          {confirming === null ? (
+            <>
+              <Button type="submit" size="lg" disabled={busy}>
+                {busy ? text.saving : text.save}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button type="button" variant="outline" size="lg" disabled={busy} onClick={() => setConfirming(null)}>
+                {/* Back to the edit form, not out of the dialog - so not "Tutup". */}
+                {copy.common.back}
+              </Button>
+              <Button
+                type="button"
+                variant={confirming === 'delete' ? 'destructive' : 'default'}
+                size="lg"
+                disabled={busy}
+                onClick={() =>
+                  void submit(
+                    () => (confirming === 'deactivate' ? setAccountInactiveOn(shown.id, todayISODate()) : deleteAccount(shown.id)),
+                    confirming === 'deactivate' ? text.deactivated : text.deleted,
+                  )
+                }
+              >
+                {confirming === 'deactivate'
+                  ? busy
+                    ? text.deactivating
+                    : text.deactivateConfirmAction
+                  : busy
+                    ? text.deleting
+                    : text.deleteConfirmAction}
+              </Button>
+            </>
+          )}
+        </DialogFooter>
+      </form>
+    </DialogContent>
   )
 }

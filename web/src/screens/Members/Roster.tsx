@@ -1,6 +1,6 @@
 import { MagnifyingGlass, PauseCircle, PlayCircle, Trash } from '@phosphor-icons/react'
 import SectionLabel from '@/components/SectionLabel'
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
 
 import DetailActions from '@/components/DetailActions'
@@ -21,7 +21,7 @@ import { parseDialogTarget } from '@/lib/dialogTarget'
 import { formatIDR } from '@/lib/money'
 import { type Member, type MembersPage, createMember, deleteMember, listMembersPage, updateMember } from '@/lib/members'
 import { type DuesTier, listDuesTiers } from '@/lib/duesTiers'
-import { useApi, useWrite } from '@/lib/useApi'
+import { type ApiState, useApi, useWrite } from '@/lib/useApi'
 import { useDialogParam } from '@/lib/useDialogParam'
 import { useResetWhen } from '@/lib/useResetWhen'
 import { useHeldRow } from '@/lib/useHeldRow'
@@ -415,17 +415,65 @@ function EditMemberDialog({
   onChanged: (message: string) => void
   refresh: () => Promise<void>
 }) {
-  const lastMemberRef = useRef<Member | null>(null)
-  if (member) lastMemberRef.current = member
-  const shown = member ?? lastMemberRef.current
+  // Keep the last known member for the close animation (state updated during
+  // render, not a ref read in render).
+  const [shown, setShown] = useState<Member | null>(member)
+  if (member && member !== shown) setShown(member)
+  // Each open is a fresh session: the form below is keyed on it, so reopening
+  // re-seeds every field and closes the confirm footer, while a refetched copy
+  // of the same record (same id) never remounts it or wipes the treasurer's edits.
+  const [wasOpen, setWasOpen] = useState(open)
+  const [session, setSession] = useState(0)
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    if (open) setSession((n) => n + 1)
+  }
 
   const [state, run] = useWrite<unknown>(refresh)
-  const [name, setName] = useState(shown?.name ?? '')
-  const [tierId, setTierId] = useState<number | null>(shown?.tier_id ?? null)
-  const [joinedOn, setJoinedOn] = useState(shown?.joined_on ?? '')
+
+  if (!shown) return null
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose()
+      }}
+    >
+      <EditMemberForm
+        key={`${session}:${shown.id}`}
+        shown={shown}
+        tiers={tiers}
+        state={state}
+        run={run}
+        onClose={onClose}
+        onChanged={onChanged}
+      />
+    </Dialog>
+  )
+}
+
+function EditMemberForm({
+  shown,
+  tiers,
+  state,
+  run,
+  onClose,
+  onChanged,
+}: {
+  shown: Member
+  tiers: DuesTier[]
+  state: ApiState<unknown>
+  run: (fn: () => Promise<unknown>) => Promise<void>
+  onClose: () => void
+  onChanged: (message: string) => void
+}) {
+  const [name, setName] = useState(shown.name)
+  const [tierId, setTierId] = useState<number | null>(shown.tier_id)
+  const [joinedOn, setJoinedOn] = useState(shown.joined_on)
   // The day she left (#803): the recorded one for a retired member, today as
   // the confirm's default for an active one. Dues are owed through its month.
-  const [inactiveOn, setInactiveOn] = useState(shown?.inactive_on ?? todayISODate())
+  const [inactiveOn, setInactiveOn] = useState(shown.inactive_on ?? todayISODate())
   // Null until she picks a month: the field then follows the ceiling (the
   // current month, or the join month if later), which moves with joinedOn.
   const [tierFromPick, setTierFromPick] = useState<string | null>(null)
@@ -435,31 +483,16 @@ function EditMemberDialog({
   // The tier start month belongs to a tier change, so it appears only when the tier
   // differs from the one the member has now. Its bounds read the join date as
   // edited, because the server reads the join month after this same save.
-  const tierChanged = shown !== null && tierId !== shown.tier_id
+  const tierChanged = tierId !== shown.tier_id
   const tierBounds = periodBounds.tierStart(joinedOn)
   const tierFrom = tierFromPick !== null && tierFromPick >= tierBounds.min && tierFromPick <= tierBounds.max ? tierFromPick : tierBounds.max
-  const inactive = shown?.inactive_on !== null && shown?.inactive_on !== undefined
+  const inactive = shown.inactive_on !== null
   // Leaving is a day that already happened, from the join day on; the server
   // refuses a leaving day before the join day. The later of today and either
   // recorded day keeps a date set ahead (the API allows a year) inside the field.
   const today = todayISODate()
-  const inactiveBounds = { min: joinedOn, max: [today, joinedOn, shown?.inactive_on ?? today].reduce((a, b) => (a > b ? a : b)) }
+  const inactiveBounds = { min: joinedOn, max: [today, joinedOn, shown.inactive_on ?? today].reduce((a, b) => (a > b ? a : b)) }
   const joinedBounds = inactive ? { ...dateBounds.membership(), max: inactiveOn } : dateBounds.membership()
-
-  // A fresh copy of the member's fields each time the dialog opens for it, and
-  // the confirm footer starts closed - reopening never shows a stale edit or a
-  // confirm left mid-flight.
-  useEffect(() => {
-    if (open && shown) {
-      setName(shown.name)
-      setTierId(shown.tier_id)
-      setJoinedOn(shown.joined_on)
-      setInactiveOn(shown.inactive_on ?? todayISODate())
-      setTierFromPick(null)
-      setConfirming(null)
-    }
-    // oxlint-disable-next-line react/exhaustive-deps -- seed once per open, keyed on the record's id; a refetched copy of the same record would wipe the treasurer's edits
-  }, [open, shown?.id])
 
   // onChanged closes the dialog, so it runs only once the request has
   // succeeded. useApi's run never throws - a 409 lands in `state` - and
@@ -474,7 +507,7 @@ function EditMemberDialog({
 
   function handleSave(event: FormEvent) {
     event.preventDefault()
-    if (!shown || confirming !== null) return
+    if (confirming !== null) return
     const trimmed = name.trim()
     if (trimmed === '') {
       onClose()
@@ -502,156 +535,141 @@ function EditMemberDialog({
     )
   }
 
-  if (!shown) return null
-
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) onClose()
+    <DialogContent
+      closeLabel={copy.common.close}
+      // As at this prop in Locations.tsx: most visits here are to deactivate
+      // or delete, so focus lands on the dialog rather than the name field,
+      // which would select its text and raise the keyboard unasked.
+      onOpenAutoFocus={(event) => {
+        event.preventDefault()
+        ;(event.currentTarget as HTMLElement).focus()
       }}
     >
-      <DialogContent
-        closeLabel={copy.common.close}
-        // As at this prop in Locations.tsx: most visits here are to deactivate
-        // or delete, so focus lands on the dialog rather than the name field,
-        // which would select its text and raise the keyboard unasked.
-        onOpenAutoFocus={(event) => {
-          event.preventDefault()
-          ;(event.currentTarget as HTMLElement).focus()
-        }}
-      >
-        <DialogHeader>
-          <DialogTitle>{text.editTitle}</DialogTitle>
-        </DialogHeader>
-        <form className="flex flex-col gap-3" onSubmit={handleSave} noValidate>
+      <DialogHeader>
+        <DialogTitle>{text.editTitle}</DialogTitle>
+      </DialogHeader>
+      <form className="flex flex-col gap-3" onSubmit={handleSave} noValidate>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="edit-member-name">{text.nameLabel}</Label>
+          <Input
+            id="edit-member-name"
+            type="text"
+            value={name}
+            disabled={confirming !== null}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </div>
+        <TierField id="edit-member-tier" tiers={tiers} tierId={tierId} disabled={confirming !== null} onChange={setTierId} />
+        {tierChanged && (
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="edit-member-name">{text.nameLabel}</Label>
-            <Input
-              id="edit-member-name"
-              type="text"
-              value={name}
-              disabled={confirming !== null}
-              onChange={(event) => setName(event.target.value)}
-            />
-          </div>
-          <TierField id="edit-member-tier" tiers={tiers} tierId={tierId} disabled={confirming !== null} onChange={setTierId} />
-          {tierChanged && (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="edit-member-tier-from">{text.tierFromLabel}</Label>
-              <MonthField
-                id="edit-member-tier-from"
-                value={tierFrom}
-                onChange={setTierFromPick}
-                bounds={tierBounds}
-                disabled={confirming !== null}
-              />
-            </div>
-          )}
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="edit-member-joined">{text.joinedOnLabel}</Label>
-            <DateField
-              id="edit-member-joined"
-              value={joinedOn}
-              onChange={setJoinedOn}
-              bounds={joinedBounds}
+            <Label htmlFor="edit-member-tier-from">{text.tierFromLabel}</Label>
+            <MonthField
+              id="edit-member-tier-from"
+              value={tierFrom}
+              onChange={setTierFromPick}
+              bounds={tierBounds}
               disabled={confirming !== null}
             />
           </div>
-          {/* A retired member's leaving day, fixed in place like the join day;
+        )}
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="edit-member-joined">{text.joinedOnLabel}</Label>
+          <DateField id="edit-member-joined" value={joinedOn} onChange={setJoinedOn} bounds={joinedBounds} disabled={confirming !== null} />
+        </div>
+        {/* A retired member's leaving day, fixed in place like the join day;
               an active member is asked it on the Nonaktifkan confirm below. */}
-          {(inactive || confirming === 'deactivate') && (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="edit-member-inactive">{text.inactiveOnLabel}</Label>
-              <DateField
-                id="edit-member-inactive"
-                value={inactiveOn}
-                onChange={setInactiveOn}
-                bounds={inactiveBounds}
-                disabled={confirming === 'delete'}
-              />
-            </div>
-          )}
+        {(inactive || confirming === 'deactivate') && (
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="edit-member-inactive">{text.inactiveOnLabel}</Label>
+            <DateField
+              id="edit-member-inactive"
+              value={inactiveOn}
+              onChange={setInactiveOn}
+              bounds={inactiveBounds}
+              disabled={confirming === 'delete'}
+            />
+          </div>
+        )}
 
-          {confirming === null ? (
-            // The record's own actions, laid out as every detail lays them
-            // out (DetailActions, #768): two columns, destructive last.
-            <div className="border-t border-border pt-3">
-              <DetailActions
-                actions={[
-                  inactive
-                    ? {
-                        key: 'reinstate',
-                        icon: PlayCircle,
-                        label: busy ? text.reinstating : text.reinstate,
-                        disabled: busy,
-                        onClick: () => void submit(() => updateMember(shown.id, { inactiveOn: null }), text.reactivated),
-                      }
-                    : { key: 'deactivate', label: text.deactivate, icon: PauseCircle, onClick: () => setConfirming('deactivate') },
-                  { key: 'delete', label: text.delete, icon: Trash, tone: 'destructive', onClick: () => setConfirming('delete') },
-                ]}
-              />
-            </div>
-          ) : (
-            <div className="flex flex-col gap-1 border-t border-border pt-3 text-sm text-attention-text">
-              {/* What the chosen day means, on its own line: the last month she owes. */}
-              {confirming === 'deactivate' && <p>{text.owedThrough(formatPeriod(inactiveOn.slice(0, 7)))}</p>}
-              <p>{confirming === 'deactivate' ? text.deactivateConfirm : text.deleteConfirm}</p>
-            </div>
-          )}
+        {confirming === null ? (
+          // The record's own actions, laid out as every detail lays them
+          // out (DetailActions, #768): two columns, destructive last.
+          <div className="border-t border-border pt-3">
+            <DetailActions
+              actions={[
+                inactive
+                  ? {
+                      key: 'reinstate',
+                      icon: PlayCircle,
+                      label: busy ? text.reinstating : text.reinstate,
+                      disabled: busy,
+                      onClick: () => void submit(() => updateMember(shown.id, { inactiveOn: null }), text.reactivated),
+                    }
+                  : { key: 'deactivate', label: text.deactivate, icon: PauseCircle, onClick: () => setConfirming('deactivate') },
+                { key: 'delete', label: text.delete, icon: Trash, tone: 'destructive', onClick: () => setConfirming('delete') },
+              ]}
+            />
+          </div>
+        ) : (
+          <div className="flex flex-col gap-1 border-t border-border pt-3 text-sm text-attention-text">
+            {/* What the chosen day means, on its own line: the last month she owes. */}
+            {confirming === 'deactivate' && <p>{text.owedThrough(formatPeriod(inactiveOn.slice(0, 7)))}</p>}
+            <p>{confirming === 'deactivate' ? text.deactivateConfirm : text.deleteConfirm}</p>
+          </div>
+        )}
 
-          {/* The 409 gets its own sentence rather than the shared error
+        {/* The 409 gets its own sentence rather than the shared error
               copy: "sudah punya catatan - nonaktifkan, bukan hapus" tells
               her what to do next. Everything else falls through to
               ErrorState. */}
-          {state.status === 'error' &&
-            state.error &&
-            (hasCode(state.error, 'referenced_by_other_records') ? (
-              <p role="alert" className="text-sm text-attention-text">
-                {text.deleteRefused}
-              </p>
-            ) : (
-              <ErrorState error={state.error} />
-            ))}
+        {state.status === 'error' &&
+          state.error &&
+          (hasCode(state.error, 'referenced_by_other_records') ? (
+            <p role="alert" className="text-sm text-attention-text">
+              {text.deleteRefused}
+            </p>
+          ) : (
+            <ErrorState error={state.error} />
+          ))}
 
-          <DialogFooter className="mt-1">
-            {confirming === null ? (
-              <>
-                <Button type="submit" size="lg" disabled={busy}>
-                  {busy ? text.saving : text.save}
-                </Button>
-              </>
-            ) : (
-              <>
-                <Button type="button" variant="outline" size="lg" disabled={busy} onClick={() => setConfirming(null)}>
-                  {/* Back to the edit form, not out of the dialog - so not "Tutup". */}
-                  {copy.common.back}
-                </Button>
-                <Button
-                  type="button"
-                  variant={confirming === 'delete' ? 'destructive' : 'default'}
-                  size="lg"
-                  disabled={busy}
-                  onClick={() =>
-                    void submit(
-                      () => (confirming === 'deactivate' ? updateMember(shown.id, { inactiveOn }) : deleteMember(shown.id)),
-                      confirming === 'deactivate' ? text.deactivated : text.deleted,
-                    )
-                  }
-                >
-                  {confirming === 'deactivate'
-                    ? busy
-                      ? text.deactivating
-                      : text.deactivateConfirmAction
-                    : busy
-                      ? text.deleting
-                      : text.deleteConfirmAction}
-                </Button>
-              </>
-            )}
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+        <DialogFooter className="mt-1">
+          {confirming === null ? (
+            <>
+              <Button type="submit" size="lg" disabled={busy}>
+                {busy ? text.saving : text.save}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button type="button" variant="outline" size="lg" disabled={busy} onClick={() => setConfirming(null)}>
+                {/* Back to the edit form, not out of the dialog - so not "Tutup". */}
+                {copy.common.back}
+              </Button>
+              <Button
+                type="button"
+                variant={confirming === 'delete' ? 'destructive' : 'default'}
+                size="lg"
+                disabled={busy}
+                onClick={() =>
+                  void submit(
+                    () => (confirming === 'deactivate' ? updateMember(shown.id, { inactiveOn }) : deleteMember(shown.id)),
+                    confirming === 'deactivate' ? text.deactivated : text.deleted,
+                  )
+                }
+              >
+                {confirming === 'deactivate'
+                  ? busy
+                    ? text.deactivating
+                    : text.deactivateConfirmAction
+                  : busy
+                    ? text.deleting
+                    : text.deleteConfirmAction}
+              </Button>
+            </>
+          )}
+        </DialogFooter>
+      </form>
+    </DialogContent>
   )
 }
