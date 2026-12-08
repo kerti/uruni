@@ -237,6 +237,41 @@ describe('Roster', () => {
     expect(currentSearch()).toBe('?edit=member%3A2')
   })
 
+  it('seeds fresh values on every open: an unsaved edit does not survive close and reopen', async () => {
+    const { fetchMock } = stubRoster([member(1, 'Warga Satu')])
+    vi.stubGlobal('fetch', fetchMock)
+    renderAt()
+    await userEvent.click(await screen.findByRole('button', { name: cardName(text.editVerb, 'Warga Satu') }))
+
+    let dialog = screen.getByRole('dialog', { name: text.editTitle })
+    await userEvent.clear(within(dialog).getByLabelText(text.nameLabel))
+    await userEvent.type(within(dialog).getByLabelText(text.nameLabel), 'Diubah')
+    await userEvent.click(within(dialog).getByRole('button', { name: copy.common.close }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    await userEvent.click(screen.getByRole('button', { name: cardName(text.editVerb, 'Warga Satu') }))
+    dialog = screen.getByRole('dialog', { name: text.editTitle })
+    expect(within(dialog).getByLabelText(text.nameLabel)).toHaveValue('Warga Satu')
+  })
+
+  it('keeps an unsaved edit when the list is re-read with a fresh copy of the same member', async () => {
+    const { fetchMock, getCalls } = stubRoster([member(1, 'Warga Satu')], () => {
+      throw new TypeError('Failed to fetch')
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    renderAt()
+    await userEvent.click(await screen.findByRole('button', { name: cardName(text.editVerb, 'Warga Satu') }))
+
+    const dialog = screen.getByRole('dialog', { name: text.editTitle })
+    await userEvent.clear(within(dialog).getByLabelText(text.nameLabel))
+    await userEvent.type(within(dialog).getByLabelText(text.nameLabel), 'Diubah')
+    await userEvent.click(within(dialog).getByRole('button', { name: text.save }))
+
+    // The settle re-read hands back a new object for the same record.
+    await waitFor(() => expect(getCalls.filter((url) => !url.includes('cursor='))).toHaveLength(2))
+    expect(within(dialog).getByLabelText(text.nameLabel)).toHaveValue('Diubah')
+  })
+
   it('opens the edit dialog from the card, addressed by ?edit=member:<id>', async () => {
     const { fetchMock } = stubRoster([member(1, 'Warga Satu')])
     vi.stubGlobal('fetch', fetchMock)

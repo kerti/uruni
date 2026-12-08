@@ -150,12 +150,14 @@ export default function RecordTransaction({
   // of this form means a transaction's direction by it, and switching to Iuran
   // and back leaves the transaction form as she left it.
   const [duesChosen, setDuesChosen] = useState(initialDues)
-  const [accountId, setAccountId] = useState<number | null>(null)
+  // The three fields below start `undefined` (untouched) and follow the loaded
+  // defaults; `null` means she cleared them, which stays cleared.
+  const [pickedAccountId, setAccountId] = useState<number | null | undefined>(undefined)
   // Only used by 'transfer': where the money lands. The single accountId above
   // is where it leaves from, as for an ordinary out - so the field she has
   // been using keeps its meaning and only the second is new.
   const [pickedToAccountId, setToAccountId] = useState<number | null>(null)
-  const [purposeId, setPurposeId] = useState<number | null>(null)
+  const [pickedPurposeId, setPurposeId] = useState<number | null | undefined>(undefined)
   // Only used by 'purpose' (ADR-036): where the money is for now, and where it
   // should be for. purposeId above is the ordinary entry's one tag.
   const [pickedFromPurposeId, setFromPurposeId] = useState<number | null>(null)
@@ -164,9 +166,9 @@ export default function RecordTransaction({
   const [occurredOn, setOccurredOn] = useState(todayISODate)
   const [note, setNote] = useState('')
   const [receiptFile, setReceiptFile] = useState<File | null>(null)
-  // "Dari siapa? (opsional)" (ADR-034) - seeded once below, alongside the
+  // "Dari siapa? (opsional)" (ADR-034) - defaulted below, alongside the
   // account/purpose defaults.
-  const [memberId, setMemberId] = useState<number | null>(null)
+  const [pickedMemberId, setMemberId] = useState<number | null | undefined>(undefined)
   // Who paid, for a claim. Apart from memberId: that is the optional
   // contributor of an incoming envelope entry and must never leak across.
   const [claimMemberId, setClaimMemberId] = useState<number | null>(null)
@@ -187,41 +189,29 @@ export default function RecordTransaction({
     // like App.tsx's session-probe effect.
   }, [loadRun])
 
-  // Applies the defaults once the form data has loaded: location only when the
-  // fund has a single active one (else blank until she picks), purpose the
-  // fund's one `kind: "main"` row.
-  useEffect(() => {
-    if (loadState.status !== 'success' || !loadState.data) return
-
-    if (accountId === null) {
-      const defaultId = defaultAccountId(loadState.data.accounts)
-      if (defaultId !== null) setAccountId(defaultId)
-    }
-
-    if (purposeId === null) {
-      // Only honour a seed the fund has: a stale link to a purpose that no
-      // longer exists would leave the picker on an id nothing matches, and the
-      // form unsubmittable for no visible reason.
-      const seeded = initialPurposeId == null ? undefined : loadState.data.purposes.find((p) => p.id === initialPurposeId)
-      // Opened from an amplop, its pos; otherwise blank unless the fund has
-      // only the one pos (lib/accountDefault.ts's rule, for pos too).
-      const startId = seeded?.id ?? soleCandidateId(loadState.data.purposes)
-      if (startId !== null) setPurposeId(startId)
-    }
-
-    // "Dari siapa?" (ADR-034) - the same "only honour a real one" guard as
-    // purposeId's seed: a stale link naming a member the fund no longer has (or
-    // has deactivated) leaves the field at its default rather than a picker
-    // showing nobody.
-    if (memberId === null && initialMemberId != null) {
-      const seeded = loadState.data.members.find((m) => m.id === initialMemberId && m.inactive_on === null)
-      if (seeded) setMemberId(seeded.id)
-    }
-    // Re-run only when the load itself changes - accountId/purposeId/memberId
-    // are this effect's output, and including them would fight its one-time
-    // default assignment on every keystroke that changes them.
-    // oxlint-disable-next-line react/exhaustive-deps -- seed the defaults once per load; clearing "Dari siapa?" back to null would otherwise re-seed it from initialMemberId
-  }, [loadState.status, loadState.data])
+  // The defaults, once the form data has loaded: location only when the fund
+  // has a single active one (else blank until she picks), purpose the fund's
+  // one `kind: "main"` row. Derived while rendering: a pick (even a cleared
+  // one, null) always wins over the default, so clearing "Dari siapa?" never
+  // re-seeds it from initialMemberId.
+  const loaded = loadState.status === 'success' ? loadState.data : null
+  const defaultAccount = loaded ? defaultAccountId(loaded.accounts) : null
+  // Only honour a seed the fund has: a stale link to a purpose that no
+  // longer exists would leave the picker on an id nothing matches, and the
+  // form unsubmittable for no visible reason. Opened from an amplop, its pos;
+  // otherwise blank unless the fund has only the one pos (lib/accountDefault.ts's
+  // rule, for pos too).
+  const seededPurpose = loaded && initialPurposeId != null ? loaded.purposes.find((p) => p.id === initialPurposeId) : undefined
+  const defaultPurpose = loaded ? (seededPurpose?.id ?? soleCandidateId(loaded.purposes)) : null
+  // "Dari siapa?" (ADR-034) - the same "only honour a real one" guard as the
+  // purpose seed: a stale link naming a member the fund no longer has (or has
+  // deactivated) leaves the field at its default rather than a picker showing
+  // nobody.
+  const defaultMember =
+    loaded && initialMemberId != null ? (loaded.members.find((m) => m.id === initialMemberId && m.inactive_on === null)?.id ?? null) : null
+  const accountId = pickedAccountId !== undefined ? pickedAccountId : defaultAccount
+  const purposeId = pickedPurposeId !== undefined ? pickedPurposeId : defaultPurpose
+  const memberId = pickedMemberId !== undefined ? pickedMemberId : defaultMember
 
   const submitting = submitState.status === 'loading'
   const isTransfer = direction === 'transfer'
