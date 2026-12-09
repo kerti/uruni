@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, useSearchParams } from 'react-router'
 
 /** The private tag this hook writes to `location.state` on the entry `open()`
  * pushes - a marker `close()` reads back to tell "this entry exists because a

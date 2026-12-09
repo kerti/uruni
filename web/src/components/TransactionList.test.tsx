@@ -1,6 +1,6 @@
 import { fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react'
 import type { ReactElement } from 'react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter } from 'react-router'
 import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 import { afterEach, describe, expect, it } from 'vitest'

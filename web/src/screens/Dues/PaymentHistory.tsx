@@ -1,7 +1,7 @@
 import { ArrowDownLeft, ArrowUpRight, MagnifyingGlass } from '@phosphor-icons/react'
 import SectionLabel from '@/components/SectionLabel'
 import { useCallback, useEffect, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router'
 
 import DuesEntryDialogs from '@/screens/Dues/DuesEntryDialogs'
 import { useDialogParam } from '@/lib/useDialogParam'

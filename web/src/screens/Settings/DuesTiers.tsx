@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import SectionLabel from '@/components/SectionLabel'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'

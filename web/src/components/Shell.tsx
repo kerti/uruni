@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { ClockCounterClockwise, GearSix, House, Plus, SignOut, Users } from '@phosphor-icons/react'
-import { Link, NavLink } from 'react-router-dom'
+import { Link, NavLink } from 'react-router'
 
 import AppVersion from '@/components/AppVersion'
 import { LogoMark } from '@/components/Logo'

@@ -1,6 +1,6 @@
 import { Funnel, MagnifyingGlass, X } from '@phosphor-icons/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router'
 
 import ErrorState from '@/components/states/ErrorState'
 import Loading from '@/components/states/Loading'
