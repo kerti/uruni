@@ -61,7 +61,7 @@ COPY --from=build /out/uruni /uruni
 # licence and notice, and the third-party notices, which the binary also serves
 # at /third-party-notices.
 COPY --from=build /src/LICENSE /src/NOTICE /src/THIRD-PARTY-NOTICES /licenses/
-EXPOSE 8080
+EXPOSE 16720
 USER nonroot:nonroot
 # No shell and no curl in distroless, so the binary checks itself (ADR-019).
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \

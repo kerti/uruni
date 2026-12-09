@@ -135,7 +135,7 @@ func TestSessionCookieSecureFollowsBaseURLScheme(t *testing.T) {
 		want    bool
 	}{
 		{"unset", "", false},
-		{"http", "http://localhost:5173", false},
+		{"http", "http://localhost:16720", false},
 		{"https", "https://uruni.example.org", true},
 	}
 

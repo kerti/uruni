@@ -24,7 +24,7 @@ import (
 // Defaults for the variables that have one; URUNI_BASE_URL is required.
 const (
 	DefaultDBPath    = "./uruni.db"
-	DefaultPort      = 8080
+	DefaultPort      = 16720
 	DefaultLogLevel  = slog.LevelInfo
 	DefaultLogFormat = LogFormatText
 	// DefaultUploadsDir is a dev-friendly relative default that the production

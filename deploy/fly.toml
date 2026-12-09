@@ -29,7 +29,7 @@ primary_region = "sin"
   URUNI_LOG_FORMAT = "json"
 
 [http_service]
-  internal_port = 8080
+  internal_port = 16720
   force_https = true
   # One machine stays up: Fly's idle stop fires minutes after the last open
   # connection, and every start is a fresh demo, so a visitor reading a screen

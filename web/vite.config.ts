@@ -11,11 +11,11 @@ import { copy } from './src/copy/id.ts'
 // In production the Go binary is the single origin (ADR-001). In dev the two
 // halves run apart for hot-reload, so vite proxies the server's routes - `/api`
 // (JSON) and `/report` (SSR public report) - to the Go server (ADR-020). Both
-// ports come from the environment, as the Makefile passes them: PORT is the Go
-// server's (the same variable it listens on, default 8080), WEB_PORT is this
-// dev server's (default 5173).
-const goServer = `http://localhost:${process.env.PORT ?? 8080}`
-const webPort = Number(process.env.WEB_PORT ?? 5173)
+// ports come from the environment, as the Makefile exports them, on the sibling
+// projects' port grid (ADR-052): WEB_PORT is this dev server's, the front door
+// (default 16720), SERVER_PORT is the Go server's behind it (default 16721).
+const goServer = `http://localhost:${process.env.SERVER_PORT ?? 16721}`
+const webPort = Number(process.env.WEB_PORT ?? 16720)
 
 // Vite rejects Host headers it doesn't recognise (DNS-rebinding protection), so
 // reaching the dev server through a tunnel or a LAN hostname needs that host
@@ -199,6 +199,9 @@ export default defineConfig({
   },
   server: {
     port: webPort,
+    // Fail rather than drift: vite's next free port would be 16721, the Go
+    // server's own (ADR-052), and the tunnel points at this one only.
+    strictPort: true,
     allowedHosts,
     proxy: {
       '/api': { target: goServer, changeOrigin: true },

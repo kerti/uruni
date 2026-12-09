@@ -298,7 +298,7 @@ func TestLoginSetsADeviceCookieWithTheSessionCookiesAttributes(t *testing.T) {
 		secure  bool
 	}{
 		{"https base URL", "https://uruni.example.org", true},
-		{"plain http dev", "http://localhost:5173", false},
+		{"plain http dev", "http://localhost:16720", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
