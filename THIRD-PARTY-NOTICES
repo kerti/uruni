@@ -6,7 +6,7 @@ its own licence, reproduced here as those licences require.
 
 This file is generated - do not edit it by hand. Regenerate it with:
 
-    make notices
+    make gen-notices
 
 It lists components by name only, with no version numbers, so a dependency
 update that adds, removes or relicenses nothing leaves it unchanged. The Go

@@ -39,8 +39,8 @@ If an ecosystem's checks fail and the cause isn't obvious within that ecosystem,
 ## 4. Regenerate and gate
 
 ```sh
-make notices   # THIRD-PARTY-NOTICES from the built bundle and the linked Go modules
-make check     # the strict gate, includes the notices diff
+make gen-notices   # THIRD-PARTY-NOTICES from the built bundle and the linked Go modules
+make check         # the strict gate, includes the notices diff
 ```
 
 Report whether `THIRD-PARTY-NOTICES` changed and why (a package added or dropped from the bundle, a licence text changed, or a modernc bump - its own third-party file lists versions).

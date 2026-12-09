@@ -42,13 +42,13 @@ Production build embeds the SPA into the Go binary — `make build` does it in t
 4. **Label the PR** with one type (`enhancement` / `bug` / `documentation` / `dependencies`) when you open it, and assign it to its milestone — the auto-generated release notes depend on both, and unlabeled PRs fall through them.
 5. **Migrations** stay in the same PR as their feature. Through all of `0.x` there is exactly **one** file — `internal/db/migrations/00001_schema.sql`, edited in place, never a second one before `v1.0.0` ([ADR-025](./docs/ADR/025-one-migration-file-until-1.0.md)). It must always read as the complete current schema. Migrations are embedded in the binary — `serve` applies what's pending on boot, so an operator never runs a migration step.
 6. **After pulling a schema change, run `make db-reset`.** goose records applied migrations by number, so it cannot tell that `00001` was edited. `serve` compares the live schema with the one the binary creates and refuses to start when they differ, naming what does; `make db-reset` is the fix. Resetting is the normal loop, not a recovery step; there is no data to lose before `v1.0.0`.
-7. **Touching SQL means regenerating.** Queries live in `internal/store/queries/*.sql`; `make sqlc` regenerates `internal/store/`, and **the generated code is committed** so a reviewer sees exactly what the generator produced. sqlc is a separate install — `make doctor` says whether you have the exact version CI pins, since another version writes different code. Name every projected expression (`SELECT 1 AS ok`, not `SELECT 1`): sqlc's SQLite engine mangles unnamed ones.
+7. **Touching SQL means regenerating.** Queries live in `internal/store/queries/*.sql`; `make gen-sqlc` regenerates `internal/store/`, and **the generated code is committed** so a reviewer sees exactly what the generator produced. sqlc is a separate install — `make doctor` says whether you have the exact version CI pins, since another version writes different code. Name every projected expression (`SELECT 1 AS ok`, not `SELECT 1`): sqlc's SQLite engine mangles unnamed ones.
 
 ## Before you open a PR
 
 - **Tests.** Backend → `make test`; frontend → `make web-test`. The **money and reconciliation logic is the trust core — it must be covered.**
 - **`make check`** mirrors CI step for step: Go lint + test, `go mod tidy -diff`, `sqlc diff` and govulncheck, then frontend lint/format/typecheck/test and the build. Green locally ≈ green in CI. govulncheck reads the vulnerability database, so it needs network access; the Go steps run on `go.mod`'s `toolchain` line, not whatever Go is on your `PATH`.
-- **Dependencies change the licences we ship.** `THIRD-PARTY-NOTICES` is generated from the Go modules linked into the binary and the packages in the built web bundle (names only, no versions), and `make check` fails when it is stale. If it does, run `make notices` and commit the result.
+- **Dependencies change the licences we ship.** `THIRD-PARTY-NOTICES` is generated from the Go modules linked into the binary and the packages in the built web bundle (names only, no versions), and `make check` fails when it is stale. If it does, run `make gen-notices` and commit the result.
 - **Scrub the diff.** No real names, real figures, or absolute local paths — this is a public repo. Use neutral fixtures and toy amounts. The pre-commit guard blocks additions matching your local `.pii-patterns`; add your own real-world terms to it (the file is gitignored — the terms themselves are the PII). Don't reach for `--no-verify`.
 - **Copy is Bahasa Indonesia**, sentence case, warm (see `docs/Design-System.md`).
 
@@ -60,7 +60,7 @@ Uruni is AGPL-3.0, and section 13 says: if you modify it and let people use it o
 docker build --build-arg URUNI_SOURCE_URL=https://github.com/you/uruni -t uruni .
 ```
 
-The value becomes `VITE_SOURCE_URL` for the web build (`web/src/lib/project.ts`). Keep `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES` in the image (the Dockerfile already copies them), and run `make notices` if your fork changes a dependency.
+The value becomes `VITE_SOURCE_URL` for the web build (`web/src/lib/project.ts`). Keep `LICENSE`, `NOTICE` and `THIRD-PARTY-NOTICES` in the image (the Dockerfile already copies them), and run `make gen-notices` if your fork changes a dependency.
 
 ## Reporting bugs / requesting features
 
