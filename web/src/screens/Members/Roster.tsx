@@ -1,7 +1,7 @@
 import { MagnifyingGlass, PauseCircle, PlayCircle, Trash } from '@phosphor-icons/react'
 import SectionLabel from '@/components/SectionLabel'
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router'
 
 import DetailActions from '@/components/DetailActions'
 import DateField from '@/components/DateField'

@@ -1,4 +1,4 @@
-import type { Location } from 'react-router-dom'
+import type { Location } from 'react-router'
 
 /**
  * Catat opened from a screen other than its own nav button (#745): Status

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useSearchParams } from 'react-router'
 import { CaretDown, CheckCircle, Circle, CircleDashed, RadioButton, type Icon } from '@phosphor-icons/react'
 
 import { Badge, type BadgeTone } from '@/components/Badge'

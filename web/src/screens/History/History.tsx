@@ -1,4 +1,4 @@
-import { NavLink, Outlet } from 'react-router-dom'
+import { NavLink, Outlet } from 'react-router'
 
 import { segmentedItemClass, segmentedTrackClass } from '@/components/segmented'
 import { buttonVariants } from '@/components/ui/button'

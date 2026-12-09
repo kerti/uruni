@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react'
-import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router'
 
 import StatusBanners, { BannerSlotProvider } from '@/components/states/StatusBanners'
 import { UpdateProvider } from '@/components/states/UpdateBanner'
