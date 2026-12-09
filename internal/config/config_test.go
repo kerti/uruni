@@ -70,7 +70,7 @@ func TestLoadDefaultsEverythingItCan(t *testing.T) {
 func TestLoadReadsEveryVariable(t *testing.T) {
 	env(t, map[string]string{
 		"URUNI_DB":          "/data/uruni.db",
-		"PORT":              "8099",
+		"PORT":              "16722",
 		"URUNI_UPLOADS_DIR": "/uploads",
 		"URUNI_BACKUP_DIR":  "/backups",
 		"URUNI_BASE_URL":    testBaseURL + "/",
@@ -87,7 +87,7 @@ func TestLoadReadsEveryVariable(t *testing.T) {
 
 	want := Config{
 		DBPath:     "/data/uruni.db",
-		Port:       8099,
+		Port:       16722,
 		UploadsDir: "/uploads",
 		BackupDir:  "/backups",
 		// The trailing slash is trimmed so callers can join paths without
@@ -350,14 +350,14 @@ func TestLoadRefusesABadTrustedProxy(t *testing.T) {
 func TestPlaintextPublicBaseURL(t *testing.T) {
 	for url, want := range map[string]bool{
 		"http://uruni.example.com":  true,
-		"http://192.168.1.20:8080":  true,
+		"http://192.168.1.20:16720": true,
 		"https://uruni.example.com": false,
 		"https://localhost":         false,
-		"http://localhost:5173":     false,
-		"http://127.0.0.1:8080":     false,
+		"http://localhost:16720":    false,
+		"http://127.0.0.1:16720":    false,
 		"http://127.1.2.3":          false,
 		"http://[::1]":              false,
-		"http://[::1]:8080":         false,
+		"http://[::1]:16720":        false,
 	} {
 		if got := PlaintextPublicBaseURL(url); got != want {
 			t.Errorf("PlaintextPublicBaseURL(%q) = %v, want %v", url, got, want)

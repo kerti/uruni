@@ -79,7 +79,7 @@ Toolchain quirks (easy to guess wrong):
 **The `Makefile` is the entry point — run `make` to list every target.** It was written before the scaffold and is the *contract* the scaffold implements (Tech-Design ADR-019/020), not a convenience wrapper. If a target's command doesn't exist yet, build it to match; don't rename the target.
 
 - First run: `make setup` (hooks + Claude Code hooks + web deps + `.env`), `make doctor` to see what's missing.
-- Run: `make run` (API on `:8080`) · `make web-dev` (Vite on `:5173`, proxying `/api` and `/report`).
+- Run: `make run` (API on `:16721`) · `make web-dev` (the app on `:16720`, proxying `/api` and `/report`). Ports follow the sibling projects' grid (ADR-052): Uruni owns `1672x`.
 - Background servers for agent work: `make restart` / `make servers-status` (logs and pid files in `.run/`, gitignored and scoped to the clone).
 - Build: `make build` — builds `web/dist` **then** the Go binary that embeds it. Never bare `go build` for a shippable artifact.
 - Tests: `make test` · `make web-test` (an agent runs these) · `make e2e` (**a human's target** — CI runs the `@smoke` journeys on every PR and the full suite nightly, ADR-039; see below — with one exception: the full suite before a release tag).

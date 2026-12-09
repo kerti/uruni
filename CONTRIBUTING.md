@@ -22,8 +22,8 @@ Prerequisites: Go (see `go.mod`), Node 26 (`.nvmrc`), `jq`. Docker is only neede
 ```sh
 make setup     # hooks + Claude Code hooks + pinned Go tools in ./bin + web deps + .env (idempotent)
 make doctor    # what's installed, what's missing
-make run       # API on :8080; applies pending migrations on boot
-make web-dev   # Vite on :5173 (WEB_PORT), proxies /api and /report -> :8080
+make run       # API on :16721; applies pending migrations on boot
+make web-dev   # the app on :16720 (WEB_PORT), proxies /api and /report -> :16721
 ```
 
 `make` with no target lists everything. `make setup` also arms the **pre-commit PII guard** — see "Scrub the diff" below; it's the mechanism behind that rule.

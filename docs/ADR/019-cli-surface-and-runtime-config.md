@@ -1,6 +1,6 @@
 # ADR-019 — CLI surface & runtime config (the scaffold's contract)
 
-**Status:** Accepted · implemented — change only by adding a superseding ADR · [ADR index](./README.md)
+**Status:** Accepted · implemented — change only by adding a superseding ADR · the `PORT` default superseded by [ADR-052](./052-one-port-grid-across-sibling-projects.md) · [ADR index](./README.md)
 
 **Context.** The `Makefile`, `ci.yml`, and the repo's hooks were written *before* the scaffold and already invoke a binary that doesn't exist yet. That inversion is deliberate — the tooling is easier to reason about than the code it will drive — but it only works if the surface it assumes is pinned down. Otherwise the scaffold invents subcommand names ad hoc and the tooling silently rots on day one. That inversion made this the one ADR that sat `draft` while tooling already invoked it; M1.1–M1.3 built the surface (`serve`, `version`, `healthcheck`, then `migrate`), and the tag came off with it.
 
@@ -23,7 +23,7 @@ Runtime config is environment variables only (no config file, no third-party con
 | Variable | Default | Meaning |
 |---|---|---|
 | `URUNI_DB` | `./uruni.db` | SQLite file path. The only store — there is no `DATABASE_URL` ([ADR-004](./004-database-sqlite-only.md)). |
-| `PORT` | `8080` | Listen port. |
+| `PORT` | `16720` | Listen port. Was `8080` until [ADR-052](./052-one-port-grid-across-sibling-projects.md) superseded it. |
 | `URUNI_BASE_URL` | — | Public origin: the shareable report link is built from it, and its scheme decides the session cookie's `Secure` flag ([ADR-007](./007-auth-local-email-password.md)). Must be absolute. **Required** — the server refuses to start unset or on the placeholder value. |
 | `URUNI_LOG_LEVEL` | `info` | `debug` \| `info` \| `warn` \| `error` ([ADR-022](./022-logging-slog.md)). |
 | `URUNI_LOG_FORMAT` | `text` | `text` \| `json` ([ADR-022](./022-logging-slog.md)). |

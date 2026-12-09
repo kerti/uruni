@@ -1,6 +1,6 @@
 # ADR-052 - One port grid across the sibling projects
 
-**Status:** `draft` · decided with the maintainer 2026-12-09 · supersedes in part [ADR-019](./019-cli-surface-and-runtime-config.md) (the `PORT` default `8080`) · [ADR index](./README.md)
+**Status:** Accepted · implemented at M12 ([#921](https://github.com/kerti/uruni/issues/921)) · decided with the maintainer 2026-12-09 · change only by adding a superseding ADR, or by amendment for a new role or project · supersedes in part [ADR-019](./019-cli-surface-and-runtime-config.md) (the `PORT` default `8080`) · [ADR index](./README.md)
 
 **Context.** Uruni listens on the ports every project reaches for first: `8080` for the Go server, Vite's `5173`. The maintainer runs three sibling projects on one machine (Balances, Uruni, Afloat, plus the Sites repository of Astro sites), and they are being aligned on one layout and one way of working, with Uruni as the canonical example the others copy. Their ports had already drifted three ways: Balances moved to `16701` with a `519x` block (its ADR-0059), Afloat to `16703` with `518x`, and Uruni stayed on the defaults. Two collisions were live: Uruni and Balances both run their e2e backend on `8099`, and any other project on `8080` or `5173` answers in Uruni's place.
 
@@ -42,7 +42,7 @@ Reading a port names its owner and its job: `16722` can only be Uruni's e2e serv
 - **The dev tunnel** moves its origin from `:5173` to `:16720`, a change on the tunnel host, outside this repository.
 - **An existing dev `.env`** that sets `PORT` or `WEB_PORT` keeps its old numbers until edited; nothing breaks, it just does not move.
 - **Balances and Afloat move their front doors**, which have shipped: Balances `16701` -> `16710` (its Fly config, its OAuth redirect URI, self-hosters' compose files and Caddyfiles, the tunnels), Afloat `16703` -> `16730` (its self-host docs and image). Each carries an upgrade note in its own repository. Accepted because all three are `0.x` and the cost only grows.
-- **This file is the grid's home.** Balances and Afloat point at this table from their own records rather than copying it, and Balances' ADR-0059 is superseded there. A new role or a new project is an edit to this table while it is `draft`, and an amendment after.
+- **This file is the grid's home.** Balances and Afloat point at this table from their own records rather than copying it, and Balances' ADR-0059 is superseded there. A new role or a new project in the table is an amendment.
 
 **Alternatives.**
 

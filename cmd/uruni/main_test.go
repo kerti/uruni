@@ -122,7 +122,7 @@ func TestNewLoggerHonoursFormatAndLevel(t *testing.T) {
 	var out bytes.Buffer
 
 	logger := newLogger(config.Config{LogLevel: slog.LevelInfo, LogFormat: config.LogFormatJSON}, &out)
-	logger.Info("listening", "port", 8080)
+	logger.Info("listening", "port", 16720)
 	if got := out.String(); !strings.HasPrefix(got, "{") {
 		t.Errorf("json format logged %q, want JSON", got)
 	}
@@ -133,8 +133,8 @@ func TestNewLoggerHonoursFormatAndLevel(t *testing.T) {
 	if got := out.String(); got != "" {
 		t.Errorf("debug at info level logged %q, want nothing", got)
 	}
-	logger.Info("listening", "port", 8080)
-	if got := out.String(); !strings.Contains(got, "port=8080") {
+	logger.Info("listening", "port", 16720)
+	if got := out.String(); !strings.Contains(got, "port=16720") {
 		t.Errorf("text format logged %q, want a key=value line", got)
 	}
 }

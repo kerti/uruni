@@ -21,7 +21,7 @@ export default async function globalSetup() {
   // seed-e2e and migrate never listen or write a dump, but migrate up records
   // the booted version (and any pre-upgrade snapshot) in the backup directory,
   // so that one has to exist.
-  const scratch = { backupDir: join(root, 'template-backups'), uploadsDir: join(root, 'unused-uploads'), port: 8099 }
+  const scratch = { backupDir: join(root, 'template-backups'), uploadsDir: join(root, 'unused-uploads'), port: 16722 }
   mkdirSync(scratch.backupDir, { recursive: true })
   for (const seeded of [true, false]) {
     const db = templatePath(seeded)

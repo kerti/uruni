@@ -33,7 +33,7 @@ services:
       - URUNI_UPLOADS_DIR=/uploads
       - URUNI_BACKUP_DIR=/backups
       # Caddy, on this stack's private network, is the proxy whose
-      # X-Forwarded-For names the client. Port 8080 is never published, so
+      # X-Forwarded-For names the client. Port 16720 is never published, so
       # nothing else on these ranges can reach the app.
       - URUNI_TRUSTED_PROXIES=172.16.0.0/12,192.168.0.0/16,10.0.0.0/8
     volumes:
@@ -41,7 +41,7 @@ services:
       - uruni-uploads:/uploads
       - uruni-backups:/backups
     expose:
-      - "8080"
+      - "16720"
     # The image ships its own HEALTHCHECK (`uruni healthcheck` against /healthz,
     # ADR-019); this only makes Caddy wait for it rather than for bare start.
 

@@ -44,13 +44,15 @@ SHELL_PID_FUNCS := \
   kill_tree() { for c in $$(pgrep -P "$$1" 2>/dev/null); do kill_tree "$$c" "$$2"; done; kill "$$2" "$$1" 2>/dev/null || true; }; \
   pid_alive() { p=$$(cat "$$1" 2>/dev/null); [ -n "$$p" ] && kill -0 "$$p" 2>/dev/null && ps -p "$$p" -o command= 2>/dev/null | grep -q -- "$$2"; }
 
-# Port the Go server listens on (the config default); used by the readiness
-# poll in `server-restart` and by vite's proxy. Override by setting PORT in .env.
-SERVER_PORT := $(or $(PORT),8080)
-
-# Port the vite dev server listens on (web/vite.config.ts reads WEB_PORT from
-# the environment). Override by setting WEB_PORT in .env or on the command line.
-WEB_PORT ?= 5173
+# Dev ports, from the sibling projects' port grid (ADR-052): Uruni owns 1672x.
+# WEB_PORT is the front door - vite in dev, the same origin a release serves -
+# and SERVER_PORT is the Go server behind vite's proxy. `run` and
+# `server-restart` pass SERVER_PORT to the server as PORT, so a PORT in .env
+# (which describes an instance, not the dev loop) never moves the dev server
+# onto the front door. vite reads both from the environment (`export` above).
+# Override either in .env or on the command line.
+WEB_PORT ?= 16720
+SERVER_PORT ?= 16721
 
 # The dev database `db-reset` deletes. Matches the binary's default
 # (config.DefaultDBPath); URUNI_DB in .env wins, as it does for `run`.
@@ -74,9 +76,9 @@ DEV_BACKUP_DIR := $(or $(URUNI_BACKUP_DIR),./backups)
 # builds the binary and gives each worker its own server, database, port,
 # backup and uploads directory under the OS temp dir (web/e2e/fixtures.ts).
 # These are the one instance `make e2e-server` runs for debugging by hand, on a
-# port away from the 8080/5173 dev servers.
+# port away from the dev servers (ADR-052, role 2).
 E2E_DB   := $(RUN_DIR)/e2e.db
-E2E_PORT := 8099
+E2E_PORT := 16722
 # Its own backup and uploads directories, not the dev ones: restore writes
 # dumps and receipts write photos, so sharing ./backups or ./uploads would mix
 # e2e files into the dev server's. Reset with the database.
@@ -206,13 +208,13 @@ NOTICES_CHECK_JSON := $(RUN_DIR)/check-web-notices.json
 # read, so the port need not match `make web-dev`'s.
 setup: hooks-install claude-install tools web-install
 	@if [ ! -f .env ]; then \
-	  sed -e "s|^URUNI_BASE_URL=.*|URUNI_BASE_URL=http://localhost:8080|" \
+	  sed -e "s|^URUNI_BASE_URL=.*|URUNI_BASE_URL=http://localhost:16720|" \
 	    .env.example > .env; \
 	  echo "setup: created .env from .env.example (base URL set to loopback)"; \
 	fi
 	@mkdir -p "$(DEV_UPLOADS_DIR)"
 	@mkdir -p "$(DEV_BACKUP_DIR)"
-	@echo "ok setup complete - next: make run (API on :$(SERVER_PORT), applies migrations on boot), and make web-dev (Vite on :$(WEB_PORT)) in a second terminal"
+	@echo "ok setup complete - next: make run (API on :$(SERVER_PORT), applies migrations on boot), and make web-dev (the app on :$(WEB_PORT)) in a second terminal"
 
 # Point git at the repo's hooks directory and seed the local, gitignored
 # .pii-patterns denylist from the template + your git identity, so the
@@ -285,7 +287,7 @@ doctor:
 run:
 	@mkdir -p "$(DEV_UPLOADS_DIR)"
 	@mkdir -p "$(DEV_BACKUP_DIR)"
-	go run ./cmd/uruni serve
+	PORT=$(SERVER_PORT) go run ./cmd/uruni serve
 
 # The embed pipeline (ADR-001): the React bundle must exist before the Go build
 # so embed.FS picks it up. Never `go build` alone for a shippable binary - it
@@ -392,10 +394,10 @@ server-stop:
 
 server-restart: server-stop
 	@if curl -fsS http://localhost:$(SERVER_PORT)/healthz >/dev/null 2>&1; then \
-	  echo "FAIL :$(SERVER_PORT) is already served by a process this clone did not start (no live $(SERVER_PID)) - stop it, or set PORT" >&2; exit 1; \
+	  echo "FAIL :$(SERVER_PORT) is already served by a process this clone did not start (no live $(SERVER_PID)) - stop it, or set SERVER_PORT" >&2; exit 1; \
 	fi
 	@mkdir -p "$(RUN_DIR)" "$(DEV_UPLOADS_DIR)" "$(DEV_BACKUP_DIR)"
-	@( exec nohup go run ./cmd/uruni serve ) > $(SERVER_LOG) 2>&1 < /dev/null & echo $$! > "$(SERVER_PID)"
+	@( PORT=$(SERVER_PORT) exec nohup go run ./cmd/uruni serve ) > $(SERVER_LOG) 2>&1 < /dev/null & echo $$! > "$(SERVER_PID)"
 	@$(SHELL_PID_FUNCS); \
 	for i in $$(seq 1 100); do \
 	  pid_alive "$(SERVER_PID)" 'cmd/uruni' || break; \
@@ -499,7 +501,7 @@ upgrade-rehearsal:
 	fi; \
 	echo "rehearsal directory: $$d"; \
 	URUNI_DB="$$d/data/uruni.db" URUNI_UPLOADS_DIR="$$d/uploads" URUNI_BACKUP_DIR="$$d/backups" \
-	URUNI_BASE_URL="$${URUNI_BASE_URL:-http://localhost:8080}" \
+	URUNI_BASE_URL="$${URUNI_BASE_URL:-http://localhost:16720}" \
 	go run ./cmd/uruni rebuild --from "$(BACKUP)"; \
 	echo "it holds a copy of real data: rm -rf $$d when done"
 
@@ -576,7 +578,7 @@ notices:
 # endpoints. Auth is local email/password (ADR-007), so there is no token to
 # mint - you log in and get a session cookie:
 #   make dev-user EMAIL=bendahara@example.com PASSWORD=rahasia123
-#   curl -c /tmp/uruni.jar -d '{"email":"...","password":"..."}' localhost:8080/api/login
+#   curl -c /tmp/uruni.jar -d '{"email":"...","password":"..."}' localhost:16720/api/login
 dev-user:
 	@if [ -z "$(EMAIL)" ] || [ -z "$(PASSWORD)" ]; then \
 	  echo "usage: make dev-user EMAIL=<email> PASSWORD=<password>" >&2; exit 1; \

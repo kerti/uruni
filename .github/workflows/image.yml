@@ -63,9 +63,9 @@ jobs:
       - name: Boot on fresh volumes (hardened as in docker-compose.yml)
         run: |
           for v in data uploads backups; do docker volume create "uruni-ci-$v"; done
-          docker run -d --name uruni-ci -p 127.0.0.1:8080:8080 \
+          docker run -d --name uruni-ci -p 127.0.0.1:16720:16720 \
             --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
-            -e URUNI_BASE_URL=http://localhost:8080 \
+            -e URUNI_BASE_URL=http://localhost:16720 \
             -e URUNI_DB=/data/uruni.db \
             -e URUNI_UPLOADS_DIR=/uploads \
             -e URUNI_BACKUP_DIR=/backups \
@@ -83,7 +83,7 @@ jobs:
           exit 1
       - name: Healthz answers ok and the boot dump landed
         run: |
-          curl -fsS http://127.0.0.1:8080/healthz | tee /tmp/healthz.json
+          curl -fsS http://127.0.0.1:16720/healthz | tee /tmp/healthz.json
           grep -q '"status":[[:space:]]*"ok"' /tmp/healthz.json
           # Distroless has no shell or ls: list the volume from a throwaway image.
           docker run --rm -v uruni-ci-backups:/b:ro busybox:1.38.0@sha256:fd7dc98638c8e305f4dc34e979f1c0fdfdcaeb0fbf8fcff77ae834b6da3d7e6e ls /b | tee /tmp/dumps.txt
@@ -99,14 +99,14 @@ jobs:
           mkdir -p /tmp/rebuild-in && chmod 755 /tmp/rebuild-in
           curl -fsS -c /tmp/rebuild-jar -H 'Content-Type: application/json' \
             -d '{"email":"ci@example.org","password":"ci-rebuild-password"}' \
-            http://127.0.0.1:8080/api/register
-          curl -fsS -b /tmp/rebuild-jar -o /tmp/rebuild-in/backup.zip http://127.0.0.1:8080/api/backup
+            http://127.0.0.1:16720/api/register
+          curl -fsS -b /tmp/rebuild-jar -o /tmp/rebuild-in/backup.zip http://127.0.0.1:16720/api/backup
           chmod 644 /tmp/rebuild-in/backup.zip
           docker stop uruni-ci
           docker volume create uruni-ci-data2
           rebuild() {
             docker run --rm --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
-              -e URUNI_BASE_URL=http://localhost:8080 \
+              -e URUNI_BASE_URL=http://localhost:16720 \
               -e URUNI_DB=/data/uruni.db \
               -e URUNI_UPLOADS_DIR=/uploads \
               -e URUNI_BACKUP_DIR=/backups \

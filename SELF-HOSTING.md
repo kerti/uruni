@@ -85,9 +85,9 @@ With the email of the existing login it sets the new password and signs out ever
 | `URUNI_LOG_LEVEL` | Optional — `debug`, `info` (default), `warn`, `error`. |
 | `URUNI_LOG_FORMAT` | Optional — `text` (default) or `json`. |
 
-The compose file also sets `URUNI_DB`, `URUNI_UPLOADS_DIR` and `URUNI_BACKUP_DIR` to paths on its three volumes, and the app listens on `PORT` (8080); leave those alone unless you run the binary without compose.
+The compose file also sets `URUNI_DB`, `URUNI_UPLOADS_DIR` and `URUNI_BACKUP_DIR` to paths on its three volumes, and the app listens on `PORT` (16720); leave those alone unless you run the binary without compose.
 
-It also sets `URUNI_TRUSTED_PROXIES` to the private ranges, so the app believes Caddy's `X-Forwarded-For` when it keys its per-address limits (login, registration and restore confirmation) on the real client. Set it to the address of the proxy in front of the app and nothing wider: with a proxy in front and the variable unset, every visitor looks like the proxy and they all share one limit, and if it trusts addresses a caller can reach directly, that caller can name a fresh address per request and is never counted. The compose default is right while port 8080 stays unpublished, as the compose file ships it. If you run the binary behind a different proxy, set it to that proxy's address. With no proxy, leave it unset.
+It also sets `URUNI_TRUSTED_PROXIES` to the private ranges, so the app believes Caddy's `X-Forwarded-For` when it keys its per-address limits (login, registration and restore confirmation) on the real client. Set it to the address of the proxy in front of the app and nothing wider: with a proxy in front and the variable unset, every visitor looks like the proxy and they all share one limit, and if it trusts addresses a caller can reach directly, that caller can name a fresh address per request and is never counted. The compose default is right while port 16720 stays unpublished, as the compose file ships it. If you run the binary behind a different proxy, set it to that proxy's address. With no proxy, leave it unset.
 
 The app expects the proxy to pass the browser's `Host` header through unchanged, as the bundled `Caddyfile` does; a proxy that rewrites it breaks saving from older browsers.
 
@@ -150,6 +150,8 @@ The version is your **upgrade contract**: patch = drop-in; minor = additive migr
 4. `docker compose up -d`, and sign in again.
 
 `make upgrade-rehearsal BACKUP=<backup.zip>` in a source checkout rehearses it on a copy first.
+
+**Upgrading to `v0.12.0` or later from an older release: the app's port moved.** The app listens on `16720`, not `8080` ([ADR-052](./docs/ADR/052-one-port-grid-across-sibling-projects.md)). Nothing on the host changes, because the compose file never publishes the port, but Caddy has to know: take `Caddyfile` and `docker-compose.yml` from the new release along with the new `URUNI_TAG`, or change `reverse_proxy app:8080` to `app:16720` in your own `Caddyfile`. Until then the site answers `502` while the app itself is healthy. If you cannot change Caddy's target, set `PORT=8080` in `.env` instead and the app stays where it was.
 
 **Backups across a format change.** A backup file carries a `format_version`. A build reads its own and every older one it has an upgrade step for, converting it as it reads (the in-app restore, the stored-dump list and `rebuild` all do), and refuses a newer one; the release notes say which formats a build reads. The release that moved the backup to format 2 (member tiers by month, the fund's time zone) reads the previous release's format-1 backups, so step 1 above works unchanged. It writes only format 2, which the previous release cannot restore: keep the backup from step 1 until you are sure of the upgrade.
 
