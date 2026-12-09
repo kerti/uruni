@@ -50,7 +50,7 @@ FROM build AS dirs
 RUN mkdir -p /stage/data /stage/uploads /stage/backups
 
 # 3) Minimal runtime
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 # 65532 is distroless' `nonroot` uid/gid - numeric so the chown never depends on
 # name lookup in the target image.
 COPY --from=dirs --chown=65532:65532 /stage/data /data
