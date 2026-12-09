@@ -1,5 +1,5 @@
 .PHONY: help setup hooks-install claude-install tools doctor \
-        run serve-bin build test test-cover lint fmt tidy sqlc migrate-up migrate-down migrate-status db-reset upgrade-rehearsal \
+        run preview preview-stop build test test-cover lint fmt tidy sqlc migrate-up migrate-down migrate-status db-reset upgrade-rehearsal \
         web-install web-dev web-build web-lint web-fmt web-fmt-check web-typecheck web-test \
         server-stop server-restart web-stop web-restart restart servers-status \
         e2e e2e-ci e2e-install e2e-reset e2e-server stack-up stack-up-local stack-down stack-logs stack-ps \
@@ -33,6 +33,14 @@ WEB_LOG    := $(RUN_DIR)/web.log
 # cannot tell this clone's server from another clone's, or another project's.
 SERVER_PID := $(RUN_DIR)/server.pid
 WEB_PID    := $(RUN_DIR)/web.pid
+
+# `make preview`: the built binary on its own port (ADR-052, role 4) with its
+# own database and directories under .run/preview/, so it runs beside the dev
+# servers and never opens the dev or household database.
+PREVIEW_PORT := 16724
+PREVIEW_DIR  := $(RUN_DIR)/preview
+PREVIEW_LOG  := $(RUN_DIR)/preview.log
+PREVIEW_PID  := $(RUN_DIR)/preview.pid
 
 # Shell helpers for those pid files, used inside recipes (each recipe line is
 # its own shell, so the functions are defined on the lines that call them).
@@ -130,7 +138,8 @@ help:
 	@echo "Go server (repo root):"
 	@echo "  run                     run the server in the foreground (:$(SERVER_PORT))"
 	@echo "  build                   build web/dist, then the embedding binary to bin/uruni"
-	@echo "  serve-bin               build, then run bin/uruni itself (real version stamp)"
+	@echo "  preview                 build, then run bin/uruni in the background on :$(PREVIEW_PORT) (log: $(PREVIEW_LOG))"
+	@echo "  preview-stop            stop the preview"
 	@echo "  test                    run all Go tests"
 	@echo "  test-cover              go test with race + coverage profile (as CI runs it)"
 	@echo "  lint                    golangci-lint"
@@ -295,15 +304,45 @@ run:
 build: web-build
 	go build -o bin/uruni ./cmd/uruni
 
-# Run the built artifact rather than `go run`, with .env exported: .env is a
+# Run the release build before a tag: the embedded SPA, its headers, the
+# service worker and caching as the binary serves them, with no vite in front.
+# The built artifact rather than `go run`, with .env exported: .env is a
 # Makefile convenience and the binary reads only real environment variables
-# (ADR-019), so a bare `./bin/uruni serve` fails on URUNI_BASE_URL. Also
-# `go run` binaries carry no VCS record, so `uruni version` and /healthz report
-# commit "unknown"; this reports the real SHA, as the image does.
-serve-bin: build
-	@mkdir -p "$(DEV_UPLOADS_DIR)"
-	@mkdir -p "$(DEV_BACKUP_DIR)"
-	./bin/uruni serve
+# (ADR-019). `go run` binaries carry no VCS record, so `uruni version` and
+# /healthz report commit "unknown"; this reports the real SHA, as the image
+# does. Its data under .run/preview/ persists between runs, like the dev
+# database (URUNI_DEMO in .env still applies, and demo mode reseeds on every
+# start); after a schema change it refuses to boot until that directory is
+# cleared by hand. The base URL is the preview's own origin, or the server
+# would refuse the browser's requests as cross-origin.
+preview: build preview-stop
+	@if curl -fsS http://localhost:$(PREVIEW_PORT)/healthz >/dev/null 2>&1; then \
+	  echo "FAIL :$(PREVIEW_PORT) is already served by a process this clone did not start (no live $(PREVIEW_PID)) - stop it" >&2; exit 1; \
+	fi
+	@mkdir -p "$(PREVIEW_DIR)/uploads" "$(PREVIEW_DIR)/backups"
+	@( PORT=$(PREVIEW_PORT) URUNI_BASE_URL=http://localhost:$(PREVIEW_PORT) \
+	   URUNI_DB="$(PREVIEW_DIR)/uruni.db" URUNI_UPLOADS_DIR="$(PREVIEW_DIR)/uploads" URUNI_BACKUP_DIR="$(PREVIEW_DIR)/backups" \
+	   exec nohup ./bin/uruni serve ) > $(PREVIEW_LOG) 2>&1 < /dev/null & echo $$! > "$(PREVIEW_PID)"
+	@$(SHELL_PID_FUNCS); \
+	for i in $$(seq 1 100); do \
+	  pid_alive "$(PREVIEW_PID)" 'bin/uruni' || break; \
+	  curl -fsS http://localhost:$(PREVIEW_PORT)/healthz >/dev/null 2>&1 && { echo "preview: http://localhost:$(PREVIEW_PORT) (log: $(PREVIEW_LOG))"; exit 0; }; \
+	  sleep 0.1; \
+	done; \
+	echo "FAIL preview failed to start (died or timed out) - tail of $(PREVIEW_LOG):" >&2; \
+	tail -n 20 $(PREVIEW_LOG) >&2; \
+	exit 1
+
+preview-stop:
+	@$(SHELL_PID_FUNCS); \
+	if pid_alive "$(PREVIEW_PID)" 'bin/uruni'; then \
+	  p=$$(cat "$(PREVIEW_PID)"); \
+	  kill_tree "$$p" -TERM; \
+	  for i in $$(seq 1 50); do kill -0 "$$p" 2>/dev/null || break; sleep 0.1; done; \
+	  kill -0 "$$p" 2>/dev/null && kill_tree "$$p" -KILL; \
+	fi; \
+	rm -f "$(PREVIEW_PID)"; \
+	echo "preview: stopped"
 
 test:
 	go test ./...
@@ -439,7 +478,8 @@ restart: server-restart web-restart
 servers-status:
 	@$(SHELL_PID_FUNCS); \
 	if pid_alive "$(SERVER_PID)" 'cmd/uruni'; then echo "server: running (pid $$(cat "$(SERVER_PID)"))"; else echo "server: stopped"; fi; \
-	if pid_alive "$(WEB_PID)" 'npm run dev'; then echo "web:    running (pid $$(cat "$(WEB_PID)"))"; else echo "web:    stopped"; fi
+	if pid_alive "$(WEB_PID)" 'npm run dev'; then echo "web:    running (pid $$(cat "$(WEB_PID)"))"; else echo "web:    stopped"; fi; \
+	if pid_alive "$(PREVIEW_PID)" 'bin/uruni'; then echo "preview: running on :$(PREVIEW_PORT) (pid $$(cat "$(PREVIEW_PID)"))"; else echo "preview: stopped"; fi
 
 # ---- e2e (Playwright; ADR-039) ---------------------------------------------
 # `make e2e` needs no reset step: Playwright's global setup builds the binary
