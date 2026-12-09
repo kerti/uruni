@@ -191,10 +191,10 @@ jobs:
         with:
           go-version-file: go.mod
       # Fails when a dependency change altered the licences we redistribute and
-      # nobody ran `make notices` (#521). Runs from the repo root: the generator
+      # nobody ran `make gen-notices` (#521). Runs from the repo root: the generator
       # reads the Go module cache and the committed licence texts.
       - name: THIRD-PARTY-NOTICES is up to date
         working-directory: .
         run: |
           go run ./cmd/uruni-notices -web "${{ runner.temp }}/web-notices.json" -out "${{ runner.temp }}/THIRD-PARTY-NOTICES"
-          diff -u THIRD-PARTY-NOTICES "${{ runner.temp }}/THIRD-PARTY-NOTICES" || { echo "::error::THIRD-PARTY-NOTICES is stale - run 'make notices' and commit it"; exit 1; }
+          diff -u THIRD-PARTY-NOTICES "${{ runner.temp }}/THIRD-PARTY-NOTICES" || { echo "::error::THIRD-PARTY-NOTICES is stale - run 'make gen-notices' and commit it"; exit 1; }

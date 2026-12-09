@@ -1,9 +1,9 @@
 .PHONY: help setup hooks-install claude-install tools doctor \
-        run preview preview-stop build test test-cover lint fmt tidy sqlc migrate-up migrate-down migrate-status db-reset upgrade-rehearsal \
+        run preview preview-stop build test test-cover lint fmt tidy gen gen-sqlc gen-notices migrate-up migrate-down migrate-status db-reset upgrade-rehearsal \
         web-install web-dev web-build web-lint web-fmt web-fmt-check web-typecheck web-test \
         server-stop server-restart web-stop web-restart restart servers-status \
         e2e e2e-ci e2e-install e2e-reset e2e-server stack-up stack-up-local stack-down stack-logs stack-ps \
-        dev-user start-task check notices
+        dev-user start-task check
 
 # `make` with no target prints help.
 .DEFAULT_GOAL := help
@@ -145,8 +145,9 @@ help:
 	@echo "  lint                    golangci-lint"
 	@echo "  fmt                     gofmt -w the tree"
 	@echo "  tidy                    go mod tidy"
-	@echo "  notices                 regenerate THIRD-PARTY-NOTICES (web build + Go modules)"
-	@echo "  sqlc                    regenerate sqlc code"
+	@echo "  gen                     run every generator below (output is committed)"
+	@echo "  gen-sqlc                regenerate internal/store from the queries and schema"
+	@echo "  gen-notices             regenerate THIRD-PARTY-NOTICES (web build + Go modules)"
 	@echo "  migrate-up              apply pending migrations"
 	@echo "  migrate-down            roll back the last migration"
 	@echo "  migrate-status          show migration status"
@@ -359,7 +360,11 @@ fmt:
 tidy:
 	go mod tidy
 
-sqlc:
+# Every generator whose output is committed, one target each as gen-<name>;
+# `make check` fails when any of them is stale.
+gen: gen-sqlc gen-notices
+
+gen-sqlc:
 	$(SQLC) generate
 
 migrate-up:
@@ -598,18 +603,18 @@ check:
 	printf '%-14s' 'golangci-lint'; $(GOLANGCI_LINT) run                >$(RUN_DIR)/check-go-lint.log 2>&1 && echo 'ok' || { echo 'FAIL -> $(RUN_DIR)/check-go-lint.log'; fail=1; }; \
 	printf '%-14s' 'go test';       go test ./... -race              >$(RUN_DIR)/check-go-test.log 2>&1 && echo 'ok' || { echo 'FAIL -> $(RUN_DIR)/check-go-test.log'; fail=1; }; \
 	printf '%-14s' 'go mod tidy';   go mod tidy -diff                >$(RUN_DIR)/check-go-tidy.log 2>&1 && echo 'ok' || { echo 'FAIL -> $(RUN_DIR)/check-go-tidy.log (make tidy)'; fail=1; }; \
-	printf '%-14s' 'sqlc diff';     $(SQLC) diff                        >$(RUN_DIR)/check-sqlc.log    2>&1 && echo 'ok' || { echo 'FAIL -> $(RUN_DIR)/check-sqlc.log (make sqlc; make doctor for the version)'; fail=1; }; \
+	printf '%-14s' 'sqlc diff';     $(SQLC) diff                        >$(RUN_DIR)/check-sqlc.log    2>&1 && echo 'ok' || { echo 'FAIL -> $(RUN_DIR)/check-sqlc.log (make gen-sqlc; make doctor for the version)'; fail=1; }; \
 	printf '%-14s' 'govulncheck';   $(GOVULNCHECK) ./... >$(RUN_DIR)/check-go-vuln.log 2>&1 && echo 'ok' || { echo 'FAIL -> $(RUN_DIR)/check-go-vuln.log'; fail=1; }; \
 	printf '%-14s' 'oxlint';        (cd web && npm run -s lint)      >$(RUN_DIR)/check-web-lint.log 2>&1 && echo 'ok' || { echo 'FAIL -> $(RUN_DIR)/check-web-lint.log'; fail=1; }; \
 	printf '%-14s' 'prettier';      (cd web && npm run -s fmt:check) >$(RUN_DIR)/check-web-fmt.log  2>&1 && echo 'ok' || { echo 'FAIL -> $(RUN_DIR)/check-web-fmt.log (make web-fmt)';  fail=1; }; \
 	printf '%-14s' 'tsc';           (cd web && npm run -s typecheck) >$(RUN_DIR)/check-web-tsc.log  2>&1 && echo 'ok' || { echo 'FAIL -> $(RUN_DIR)/check-web-tsc.log';  fail=1; }; \
 	printf '%-14s' 'vitest';        (cd web && npm run -s test)      >$(RUN_DIR)/check-web-test.log 2>&1 && echo 'ok' || { echo 'FAIL -> $(RUN_DIR)/check-web-test.log'; fail=1; }; \
 	printf '%-14s' 'web build';     (cd web && URUNI_WEB_NOTICES_JSON=$(NOTICES_CHECK_JSON) npm run -s build) >$(RUN_DIR)/check-web-build.log 2>&1 && echo 'ok' || { echo 'FAIL -> $(RUN_DIR)/check-web-build.log'; fail=1; }; \
-	printf '%-14s' 'notices';       go run ./cmd/uruni-notices -web $(NOTICES_CHECK_JSON) -out $(RUN_DIR)/check-notices.txt >$(RUN_DIR)/check-notices.log 2>&1 && diff -u THIRD-PARTY-NOTICES $(RUN_DIR)/check-notices.txt >>$(RUN_DIR)/check-notices.log 2>&1 && echo 'ok' || { echo 'FAIL -> $(RUN_DIR)/check-notices.log (make notices)'; fail=1; }; \
+	printf '%-14s' 'notices';       go run ./cmd/uruni-notices -web $(NOTICES_CHECK_JSON) -out $(RUN_DIR)/check-notices.txt >$(RUN_DIR)/check-notices.log 2>&1 && diff -u THIRD-PARTY-NOTICES $(RUN_DIR)/check-notices.txt >>$(RUN_DIR)/check-notices.log 2>&1 && echo 'ok' || { echo 'FAIL -> $(RUN_DIR)/check-notices.log (make gen-notices)'; fail=1; }; \
 	if [ $$fail -eq 0 ]; then echo 'all green'; else echo 'FAILED - read the FAIL log(s) above'; exit 1; fi
 
 # Regenerate THIRD-PARTY-NOTICES at the repo root and commit the result.
-notices:
+gen-notices:
 	@mkdir -p "$(RUN_DIR)"
 	( cd web && URUNI_WEB_NOTICES_JSON=$(NOTICES_JSON) npm run -s build )
 	go run ./cmd/uruni-notices -web $(NOTICES_JSON) -out THIRD-PARTY-NOTICES

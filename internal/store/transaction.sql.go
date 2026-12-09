@@ -1224,7 +1224,7 @@ type ListTransactionsPageRow struct {
 // v1.31.1 only registers the FIRST such clause in a query and silently leaves
 // every later one as literal text ("sqlc.narg('q_purpose')" verbatim) in the
 // emitted SQL. Nothing catches it: the compiler sees a struct missing fields,
-// `make sqlc` exits 0, and the query is valid SQL that returns rows; it is
+// `make gen-sqlc` exits 0, and the query is valid SQL that returns rows; it is
 // only wrong once a purpose- or member-name search runs on real data. INSTR
 // also treats % and _ as plain characters, so "LIKE wildcards in q are
 // literal" holds by construction, not by escaping.

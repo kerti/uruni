@@ -3,7 +3,7 @@
 // and the OFL require to travel with the binary and the image.
 //
 // It is a build tool, not part of the product: its own main package, so it is
-// never linked into cmd/uruni. Run it from the repo root via `make notices`.
+// never linked into cmd/uruni. Run it from the repo root via `make gen-notices`.
 //
 // The output names each component but never a version, so a routine
 // dependency bump that adds, removes or relicenses nothing leaves the file
@@ -41,7 +41,7 @@ func main() {
 
 func run(webJSON, out string) error {
 	if webJSON == "" {
-		return errors.New("-web is required (run `make notices`)")
+		return errors.New("-web is required (run `make gen-notices`)")
 	}
 
 	fonts, err := fontComponents(".")
@@ -312,7 +312,7 @@ its own licence, reproduced here as those licences require.
 
 This file is generated - do not edit it by hand. Regenerate it with:
 
-    make notices
+    make gen-notices
 
 It lists components by name only, with no version numbers, so a dependency
 update that adds, removes or relicenses nothing leaves it unchanged. The Go
