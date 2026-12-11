@@ -2,7 +2,7 @@ module github.com/kerti/uruni
 
 go 1.27
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	codeberg.org/go-pdf/fpdf v0.12.0
