@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"io"
@@ -374,4 +375,23 @@ func buildFixture(t *testing.T, sqlDB *sql.DB, uploadsDir string) {
 	}); err != nil {
 		t.Fatalf("CreateIncidentalRecipient: %v", err)
 	}
+}
+
+// buildZip marshals doc to uruni.json and assembles the finished zip in
+// memory, for tests that want a fixture archive as bytes. Production never
+// builds one this way: they marshal once (marshalDocument),
+// hash those bytes for the change-only check (planDump), and only then stream
+// the zip (assembleZip) from the same bytes, so an unchanged fund never builds
+// one (#501) and a changed one is never held in memory (#533).
+func buildZip(doc Document, receipts []store.Receipt, uploadsDir string) (zipBytes []byte, docBytes []byte, missing []string, err error) {
+	docBytes, err = marshalDocument(doc)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var buf bytes.Buffer
+	missing, err = assembleZip(&buf, docBytes, receipts, uploadsDir)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return buf.Bytes(), docBytes, missing, nil
 }

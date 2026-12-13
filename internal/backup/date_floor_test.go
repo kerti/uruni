@@ -70,9 +70,9 @@ func TestRestoreRefusesADateBelowTheFloorAndRollsBack(t *testing.T) {
 			destDB := newTestDB(t)
 			destUploads := t.TempDir()
 			buildFixture(t, destDB, destUploads)
-			before, _, err := BuildDocument(context.Background(), destDB)
+			before, _, err := buildDocument(context.Background(), destDB)
 			if err != nil {
-				t.Fatalf("BuildDocument(dest) = %v, want no error", err)
+				t.Fatalf("buildDocument(dest) = %v, want no error", err)
 			}
 
 			err = Restore(context.Background(), RestoreParams{DB: destDB, UploadsDir: destUploads, BackupDir: t.TempDir(), Parsed: parsed, Now: time.Unix(1800000000, 0), Logger: testDiscardLogger()})
@@ -83,9 +83,9 @@ func TestRestoreRefusesADateBelowTheFloorAndRollsBack(t *testing.T) {
 				t.Errorf("Restore(%s below the floor) error = %q, want the floor CHECK (it quotes 2000-01)", m.column, msg)
 			}
 
-			after, _, err := BuildDocument(context.Background(), destDB)
+			after, _, err := buildDocument(context.Background(), destDB)
 			if err != nil {
-				t.Fatalf("BuildDocument(dest) after the refusal = %v, want no error", err)
+				t.Fatalf("buildDocument(dest) after the refusal = %v, want no error", err)
 			}
 			assertDocumentsEqual(t, after, before)
 		})

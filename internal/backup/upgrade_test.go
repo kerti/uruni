@@ -300,9 +300,9 @@ func TestRestoreKeepsSupersededTierRowsAndTheirUpdateTrigger(t *testing.T) {
 	if len(wantDoc.MemberTiers) != 3 {
 		t.Fatalf("fixture exports %d member_tier rows, want 3 (one superseded)", len(wantDoc.MemberTiers))
 	}
-	gotDoc, _, err := BuildDocument(t.Context(), destDB)
+	gotDoc, _, err := buildDocument(t.Context(), destDB)
 	if err != nil {
-		t.Fatalf("BuildDocument() = %v, want no error", err)
+		t.Fatalf("buildDocument() = %v, want no error", err)
 	}
 	assertDocumentsEqual(t, gotDoc, wantDoc)
 

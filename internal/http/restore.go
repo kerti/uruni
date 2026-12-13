@@ -27,7 +27,7 @@ package http
 // restoreStage owns a file once an inspect stages it, replacing the previous
 // one under its mutex, so "one slot" is restoreStage's bookkeeping, not a
 // filesystem path two requests could collide on. A restart drops the
-// in-memory half (the file is swept by RemoveStaleTemps at boot), which just
+// in-memory half (the file is swept by backup.removeStaleTemps at boot), which just
 // means the upload step runs again. An abandoned stage - inspected, never
 // confirmed, never replaced - is removed by its own timer when it expires
 // (#531), so up to 256 MB does not sit on disk until the next inspect.

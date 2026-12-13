@@ -1,7 +1,7 @@
 // totals.go is the one place a backup's numbers are compared with its rows
 // (ADR-012's "a restore proves its numbers", #496). Every path that makes or
 // accepts a backup goes through compareTotals: the download and dumps
-// (CheckTotals on the document just read, before a byte is written), the
+// (checkTotals on the document just read, before a byte is written), the
 // restore inspect step (ParseUpload, before the password prompt), and the
 // restore (verifyTotals, against the rows just inserted). Integers, compared
 // exactly: no tolerance, no float (ADR-015, CLAUDE.md rule 2).
@@ -14,7 +14,7 @@ import (
 	"github.com/kerti/uruni/internal/money"
 )
 
-// CheckTotals recomputes doc's fund, account and purpose balances from doc's
+// checkTotals recomputes doc's fund, account and purpose balances from doc's
 // transaction rows and compares them exactly with doc.Totals. A document whose
 // totals disagree with its rows, or fail to cover every fund, account and
 // purpose it lists, or name one it does not, is refused with ErrTotalsMismatch.
@@ -26,7 +26,7 @@ import (
 // export reads totals with those queries inside the transaction that read the
 // rows, and this check, having only the finished document, proves the two
 // agree before the document is trusted anywhere.
-func CheckTotals(doc Document) error {
+func checkTotals(doc Document) error {
 	got, err := totalsFromRows(doc)
 	if err != nil {
 		return err
@@ -36,7 +36,7 @@ func CheckTotals(doc Document) error {
 
 type scopedID struct{ fundID, id int64 }
 
-// totalsFromRows is the in-memory recompute behind CheckTotals: one total per
+// totalsFromRows is the in-memory recompute behind checkTotals: one total per
 // fund, account and purpose doc lists, in doc's row order.
 func totalsFromRows(doc Document) (Totals, error) {
 	byFund := make(map[int64]money.Amount, len(doc.Funds))

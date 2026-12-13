@@ -15,7 +15,7 @@ const goldenPath = "testdata/golden.json"
 
 // TestGoldenFixtureMatchesExport is that test. buildFixture's deterministic
 // data (fixed timestamps and receipt filename, one row per exported table) is
-// built fresh against a migrated database, run through BuildDocument,
+// built fresh against a migrated database, run through buildDocument,
 // marshaled as Export marshals it, and compared byte-for-byte with
 // testdata/golden.json.
 //
@@ -34,9 +34,9 @@ func TestGoldenFixtureMatchesExport(t *testing.T) {
 	buildFixture(t, sqlDB, uploadsDir)
 	ctx := context.Background()
 
-	doc, _, err := BuildDocument(ctx, sqlDB)
+	doc, _, err := buildDocument(ctx, sqlDB)
 	if err != nil {
-		t.Fatalf("BuildDocument() = %v, want no error", err)
+		t.Fatalf("buildDocument() = %v, want no error", err)
 	}
 
 	got, err := json.MarshalIndent(doc, "", "  ")

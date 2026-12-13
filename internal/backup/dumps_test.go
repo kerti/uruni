@@ -39,9 +39,9 @@ func TestBuildDumpNameAndParseDumpNameRoundTrip(t *testing.T) {
 		t.Fatalf("BuildDumpName() = %q, want %q", name, want)
 	}
 
-	info, ok := ParseDumpName(name)
+	info, ok := parseDumpName(name)
 	if !ok {
-		t.Fatalf("ParseDumpName(%q) ok = false, want true", name)
+		t.Fatalf("parseDumpName(%q) ok = false, want true", name)
 	}
 	if info.Kind != KindDaily {
 		t.Errorf("Kind = %q, want %q", info.Kind, KindDaily)
@@ -73,8 +73,8 @@ func TestParseDumpNameRejectsForeignAndTraversalNames(t *testing.T) {
 		"uruni-20260930-140501-daily-fv1-3f9a2c8e10b4.zip.bak",
 	}
 	for _, name := range cases {
-		if _, ok := ParseDumpName(name); ok {
-			t.Errorf("ParseDumpName(%q) ok = true, want false", name)
+		if _, ok := parseDumpName(name); ok {
+			t.Errorf("parseDumpName(%q) ok = true, want false", name)
 		}
 		if ValidDumpName(name) {
 			t.Errorf("ValidDumpName(%q) = true, want false", name)
@@ -85,29 +85,29 @@ func TestParseDumpNameRejectsForeignAndTraversalNames(t *testing.T) {
 func TestChangeHashSameInputsSameHash(t *testing.T) {
 	t.Parallel()
 	docBytes := []byte(`{"format_version":1}`)
-	h1 := ChangeHash(docBytes, []string{"b.jpg", "a.jpg"})
-	h2 := ChangeHash(docBytes, []string{"a.jpg", "b.jpg"}) // order must not matter
+	h1 := changeHash(docBytes, []string{"b.jpg", "a.jpg"})
+	h2 := changeHash(docBytes, []string{"a.jpg", "b.jpg"}) // order must not matter
 	if h1 != h2 {
-		t.Errorf("ChangeHash differs by missing-list order: %q vs %q", h1, h2)
+		t.Errorf("changeHash differs by missing-list order: %q vs %q", h1, h2)
 	}
 }
 
 func TestChangeHashDiffersOnMissingReceiptChange(t *testing.T) {
 	t.Parallel()
 	docBytes := []byte(`{"format_version":1}`)
-	unchanged := ChangeHash(docBytes, nil)
-	oneMissing := ChangeHash(docBytes, []string{"a.jpg"})
+	unchanged := changeHash(docBytes, nil)
+	oneMissing := changeHash(docBytes, []string{"a.jpg"})
 	if unchanged == oneMissing {
-		t.Error("ChangeHash did not change when a receipt file went missing - a lost photo must count as a real change")
+		t.Error("changeHash did not change when a receipt file went missing - a lost photo must count as a real change")
 	}
 }
 
 func TestChangeHashDiffersOnDocBytesChange(t *testing.T) {
 	t.Parallel()
-	h1 := ChangeHash([]byte(`{"a":1}`), nil)
-	h2 := ChangeHash([]byte(`{"a":2}`), nil)
+	h1 := changeHash([]byte(`{"a":1}`), nil)
+	h2 := changeHash([]byte(`{"a":2}`), nil)
 	if h1 == h2 {
-		t.Error("ChangeHash did not change when docBytes changed")
+		t.Error("changeHash did not change when docBytes changed")
 	}
 }
 
@@ -145,7 +145,7 @@ func TestListDumpsSortsNewestFirstAndIgnoresForeignFiles(t *testing.T) {
 // TestRestoreStagingFileIsInvisibleToListDumpsAndRetention (#344): a
 // restore-staging file (CreateRestoreStagingTemp) sits in the backupDir every
 // dump lives in, and dumpNamePattern is the one gate keeping ListDumps,
-// ValidDumpName and so ApplyRetention from mistaking it for one.
+// ValidDumpName and so applyRetention from mistaking it for one.
 func TestRestoreStagingFileIsInvisibleToListDumpsAndRetention(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -175,11 +175,11 @@ func TestRestoreStagingFileIsInvisibleToListDumpsAndRetention(t *testing.T) {
 
 	// A retention pass small enough to prune everything else still leaves the
 	// staging file: it was never in ListDumps' result.
-	if err := ApplyRetention(dir, 0, 0); err != nil {
-		t.Fatalf("ApplyRetention() = %v, want no error", err)
+	if err := applyRetention(dir, 0, 0); err != nil {
+		t.Fatalf("applyRetention() = %v, want no error", err)
 	}
 	if _, err := os.Stat(stagingPath); err != nil {
-		t.Errorf("stat(staging file) after ApplyRetention = %v, want it to survive", err)
+		t.Errorf("stat(staging file) after applyRetention = %v, want it to survive", err)
 	}
 }
 
@@ -208,8 +208,8 @@ func TestApplyRetentionKeepsOnlyEachKindsOwnQuotaAndTouchesNothingElse(t *testin
 	const foreignName = "operators-own-file.txt"
 	writeDumpFile(t, dir, foreignName)
 
-	if err := ApplyRetention(dir, 2, 1); err != nil {
-		t.Fatalf("ApplyRetention() = %v, want no error", err)
+	if err := applyRetention(dir, 2, 1); err != nil {
+		t.Fatalf("applyRetention() = %v, want no error", err)
 	}
 
 	remaining, err := os.ReadDir(dir)
@@ -246,9 +246,9 @@ func TestApplyRetentionKeepsOnlyEachKindsOwnQuotaAndTouchesNothingElse(t *testin
 
 func TestNeedsFormatVersionDumpWhenNoDumpsExistYet(t *testing.T) {
 	t.Parallel()
-	needed, err := NeedsFormatVersionDump(t.TempDir())
+	needed, err := needsFormatVersionDump(t.TempDir())
 	if err != nil {
-		t.Fatalf("NeedsFormatVersionDump() = %v, want no error", err)
+		t.Fatalf("needsFormatVersionDump() = %v, want no error", err)
 	}
 	if !needed {
 		t.Error("needed = false with an empty backup directory, want true - a fresh instance has no restorable dump yet")
@@ -260,9 +260,9 @@ func TestNeedsFormatVersionDumpWhenNewestMatchesCurrentVersion(t *testing.T) {
 	dir := t.TempDir()
 	writeDumpFile(t, dir, BuildDumpName(jakartaTime(2026, 9, 30, 1, 0, 0), tz.Jakarta, KindDaily, FormatVersion, "aaaaaaaaaaaaaaaa"))
 
-	needed, err := NeedsFormatVersionDump(dir)
+	needed, err := needsFormatVersionDump(dir)
 	if err != nil {
-		t.Fatalf("NeedsFormatVersionDump() = %v, want no error", err)
+		t.Fatalf("needsFormatVersionDump() = %v, want no error", err)
 	}
 	if needed {
 		t.Error("needed = true when the newest dump already matches FormatVersion, want false")
@@ -275,9 +275,9 @@ func TestNeedsFormatVersionDumpWhenNewestIsAnOlderFormat(t *testing.T) {
 	writeDumpFile(t, dir, BuildDumpName(jakartaTime(2026, 9, 29, 1, 0, 0), tz.Jakarta, KindDaily, FormatVersion, "aaaaaaaaaaaaaaaa"))
 	writeDumpFile(t, dir, BuildDumpName(jakartaTime(2026, 9, 30, 1, 0, 0), tz.Jakarta, KindDaily, FormatVersion-1, "bbbbbbbbbbbbbbbb"))
 
-	needed, err := NeedsFormatVersionDump(dir)
+	needed, err := needsFormatVersionDump(dir)
 	if err != nil {
-		t.Fatalf("NeedsFormatVersionDump() = %v, want no error", err)
+		t.Fatalf("needsFormatVersionDump() = %v, want no error", err)
 	}
 	if !needed {
 		t.Error("needed = false when the newest dump is an older format, want true")
@@ -329,9 +329,9 @@ func TestWriteDailyIfNeededSkipsWhenTodaysDumpAlreadyExists(t *testing.T) {
 	// hash is compared.
 	writeDumpFile(t, backupDir, BuildDumpName(jakartaTime(2026, 9, 30, 1, 0, 0), tz.Jakarta, KindDaily, FormatVersion, "0000000000000000"))
 
-	name, written, err := WriteDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, now, testDiscardLogger())
+	name, written, err := writeDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, now, testDiscardLogger())
 	if err != nil {
-		t.Fatalf("WriteDailyIfNeeded() = %v, want no error", err)
+		t.Fatalf("writeDailyIfNeeded() = %v, want no error", err)
 	}
 	if written {
 		t.Errorf("written = true, want false (today already has a dump); name = %q", name)
@@ -355,18 +355,18 @@ func TestWriteDailyIfNeededSkipsWhenFundUnchangedSinceLastDailyDump(t *testing.T
 	ctx := context.Background()
 
 	yesterday := jakartaTime(2026, 9, 29, 3, 0, 0)
-	firstName, written, err := WriteDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, yesterday, testDiscardLogger())
+	firstName, written, err := writeDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, yesterday, testDiscardLogger())
 	if err != nil {
-		t.Fatalf("WriteDailyIfNeeded(yesterday) = %v, want no error", err)
+		t.Fatalf("writeDailyIfNeeded(yesterday) = %v, want no error", err)
 	}
 	if !written {
 		t.Fatal("written = false on the very first call, want true (backupDir was empty)")
 	}
 
 	today := jakartaTime(2026, 9, 30, 3, 0, 0)
-	secondName, written, err := WriteDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, today, testDiscardLogger())
+	secondName, written, err := writeDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, today, testDiscardLogger())
 	if err != nil {
-		t.Fatalf("WriteDailyIfNeeded(today) = %v, want no error", err)
+		t.Fatalf("writeDailyIfNeeded(today) = %v, want no error", err)
 	}
 	if written {
 		t.Errorf("written = true on an unchanged fund, want false; wrote %q on top of %q", secondName, firstName)
@@ -383,8 +383,8 @@ func TestWriteDailyIfNeededWritesWhenFundChangedAcrossTheDayBoundary(t *testing.
 	q := store.New(sqlDB)
 
 	yesterday := jakartaTime(2026, 9, 29, 3, 0, 0)
-	if _, written, err := WriteDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, yesterday, testDiscardLogger()); err != nil || !written {
-		t.Fatalf("WriteDailyIfNeeded(yesterday) = (written=%v, err=%v), want (true, nil)", written, err)
+	if _, written, err := writeDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, yesterday, testDiscardLogger()); err != nil || !written {
+		t.Fatalf("writeDailyIfNeeded(yesterday) = (written=%v, err=%v), want (true, nil)", written, err)
 	}
 
 	// The fund changes: a fresh transaction posted through store.Queries
@@ -412,15 +412,15 @@ func TestWriteDailyIfNeededWritesWhenFundChangedAcrossTheDayBoundary(t *testing.
 	}
 
 	today := jakartaTime(2026, 9, 30, 3, 0, 0)
-	name, written, err := WriteDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, today, testDiscardLogger())
+	name, written, err := writeDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, today, testDiscardLogger())
 	if err != nil {
-		t.Fatalf("WriteDailyIfNeeded(today) = %v, want no error", err)
+		t.Fatalf("writeDailyIfNeeded(today) = %v, want no error", err)
 	}
 	if !written {
 		t.Error("written = false after the fund changed, want true")
 	}
 	if !ValidDumpName(name) {
-		t.Errorf("WriteDailyIfNeeded returned %q, which is not a valid dump name", name)
+		t.Errorf("writeDailyIfNeeded returned %q, which is not a valid dump name", name)
 	}
 }
 
@@ -437,17 +437,17 @@ func TestWriteDailyIfNeededDateIsAsiaJakartaAcrossTheUTCMidnightBoundary(t *test
 	ctx := context.Background()
 
 	utcJustBeforeJakartaMidnight := time.Date(2026, 9, 29, 18, 0, 0, 0, time.UTC)
-	name, written, err := WriteDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, utcJustBeforeJakartaMidnight, testDiscardLogger())
+	name, written, err := writeDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, utcJustBeforeJakartaMidnight, testDiscardLogger())
 	if err != nil {
-		t.Fatalf("WriteDailyIfNeeded() = %v, want no error", err)
+		t.Fatalf("writeDailyIfNeeded() = %v, want no error", err)
 	}
 	if !written {
 		t.Fatal("written = false, want true (empty backupDir)")
 	}
 
-	info, ok := ParseDumpName(name)
+	info, ok := parseDumpName(name)
 	if !ok {
-		t.Fatalf("ParseDumpName(%q) ok = false", name)
+		t.Fatalf("parseDumpName(%q) ok = false", name)
 	}
 	wantDate := "2026-09-30"
 	gotDate := info.When.In(jakarta).Format("2006-01-02")
@@ -460,16 +460,16 @@ func TestWriteDailyIfNeededDateIsAsiaJakartaAcrossTheUTCMidnightBoundary(t *test
 	// same date) must not roll over early.
 	utcStillSameJakartaDay := time.Date(2026, 9, 29, 16, 0, 0, 0, time.UTC) // 23:00 WIB, 2026-09-29
 	backupDir2 := t.TempDir()
-	name2, written2, err := WriteDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir2, utcStillSameJakartaDay, testDiscardLogger())
+	name2, written2, err := writeDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir2, utcStillSameJakartaDay, testDiscardLogger())
 	if err != nil {
-		t.Fatalf("WriteDailyIfNeeded() (second) = %v, want no error", err)
+		t.Fatalf("writeDailyIfNeeded() (second) = %v, want no error", err)
 	}
 	if !written2 {
 		t.Fatal("written = false, want true (empty backupDir2)")
 	}
-	info2, ok := ParseDumpName(name2)
+	info2, ok := parseDumpName(name2)
 	if !ok {
-		t.Fatalf("ParseDumpName(%q) ok = false", name2)
+		t.Fatalf("parseDumpName(%q) ok = false", name2)
 	}
 	if got := info2.When.In(jakarta).Format("2006-01-02"); got != "2026-09-29" {
 		t.Errorf("dump dated %s, want 2026-09-29 (still the same WIB day)", got)
@@ -539,9 +539,9 @@ func TestRemoveStaleTempsClearsOnlyOwnTempFiles(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 
-	removed, err := RemoveStaleTemps(dir)
+	removed, err := removeStaleTemps(dir)
 	if err != nil {
-		t.Fatalf("RemoveStaleTemps() = %v, want no error", err)
+		t.Fatalf("removeStaleTemps() = %v, want no error", err)
 	}
 	if removed != 2 {
 		t.Errorf("removed = %d, want 2", removed)
@@ -596,7 +596,7 @@ func TestEnsureBootDumpWritesWhenNoneExistAndSkipsOnceCurrent(t *testing.T) {
 // TestEnsureBootDumpRemovesLeftoverRestoreStaging (#344): a restart between an
 // inspect and its confirm leaves a restore-staging file with no one to
 // confirm it. There is no separate sweep: CreateRestoreStagingTemp uses
-// RemoveStaleTemps' tempPrefix, so EnsureBootDump's RemoveStaleTemps call
+// removeStaleTemps' tempPrefix, so EnsureBootDump's removeStaleTemps call
 // removes it as any interrupted write.
 func TestEnsureBootDumpRemovesLeftoverRestoreStaging(t *testing.T) {
 	t.Parallel()
@@ -665,8 +665,8 @@ func TestDumpNameEdgeCases(t *testing.T) {
 		"uruni-20261340-140501-daily-fv1-3f9a2c8e10b4.zip",
 		"uruni-20260930-140501-daily-fv99999999999999999999-3f9a2c8e10b4.zip",
 	} {
-		if _, ok := ParseDumpName(name); ok {
-			t.Errorf("ParseDumpName(%q) = ok, want refused", name)
+		if _, ok := parseDumpName(name); ok {
+			t.Errorf("parseDumpName(%q) = ok, want refused", name)
 		}
 	}
 

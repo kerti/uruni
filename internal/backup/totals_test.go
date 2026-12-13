@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// totalsDoc is the smallest document CheckTotals can judge: one fund, one
+// totalsDoc is the smallest document checkTotals can judge: one fund, one
 // account, two purposes (main and an incidental envelope), and the case's
 // transactions. The caller computes its totals by hand, so the expectation is
 // never the code under test.
@@ -56,8 +56,8 @@ func TestCheckTotalsAcceptsADocumentThatAgreesWithItself(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if err := CheckTotals(totalsDoc(tc.txns, tc.want)); err != nil {
-				t.Errorf("CheckTotals() = %v, want nil", err)
+			if err := checkTotals(totalsDoc(tc.txns, tc.want)); err != nil {
+				t.Errorf("checkTotals() = %v, want nil", err)
 			}
 		})
 	}
@@ -88,8 +88,8 @@ func TestCheckTotalsRefusesAnyDisagreementExactly(t *testing.T) {
 			t.Parallel()
 			x := totals(good.Funds[0].Balance, good.Accounts[0].Balance, good.Purposes[0].Balance, good.Purposes[1].Balance)
 			tc.mutate(&x)
-			if err := CheckTotals(totalsDoc(income, x)); !errors.Is(err, ErrTotalsMismatch) {
-				t.Errorf("CheckTotals() = %v, want ErrTotalsMismatch", err)
+			if err := checkTotals(totalsDoc(income, x)); !errors.Is(err, ErrTotalsMismatch) {
+				t.Errorf("checkTotals() = %v, want ErrTotalsMismatch", err)
 			}
 		})
 	}
@@ -100,24 +100,24 @@ func TestCheckTotalsRefusesAnyDisagreementExactly(t *testing.T) {
 func TestCheckTotalsRefusesAnOverflowingSum(t *testing.T) {
 	t.Parallel()
 	doc := totalsDoc([]Transaction{txn(1, "in", math.MaxInt64, 20), txn(2, "in", 1, 20)}, totals(0, 0, 0, 0))
-	if err := CheckTotals(doc); !errors.Is(err, ErrMalformedBackup) {
-		t.Errorf("CheckTotals() = %v, want ErrMalformedBackup", err)
+	if err := checkTotals(doc); !errors.Is(err, ErrMalformedBackup) {
+		t.Errorf("checkTotals() = %v, want ErrMalformedBackup", err)
 	}
 }
 
-// The real fixture through the real export: what BuildDocument writes,
-// CheckTotals accepts (every table, a reversal, a transfer, an envelope, a
+// The real fixture through the real export: what buildDocument writes,
+// checkTotals accepts (every table, a reversal, a transfer, an envelope, a
 // reconciliation).
 func TestCheckTotalsAcceptsAnExportedFixture(t *testing.T) {
 	t.Parallel()
 	sqlDB := newTestDB(t)
 	buildFixture(t, sqlDB, t.TempDir())
-	doc, _, err := BuildDocument(context.Background(), sqlDB)
+	doc, _, err := buildDocument(context.Background(), sqlDB)
 	if err != nil {
-		t.Fatalf("BuildDocument() = %v, want no error", err)
+		t.Fatalf("buildDocument() = %v, want no error", err)
 	}
-	if err := CheckTotals(doc); err != nil {
-		t.Errorf("CheckTotals(exported fixture) = %v, want nil", err)
+	if err := checkTotals(doc); err != nil {
+		t.Errorf("checkTotals(exported fixture) = %v, want nil", err)
 	}
 }
 
@@ -133,15 +133,15 @@ func TestParseUploadChecksTheTotalsAgainstTheRows(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(uploadsDir, receiptFilename), realJPEGBytes(t), 0o600); err != nil {
 		t.Fatalf("replacing fixture receipt with a real image: %v", err)
 	}
-	doc, receipts, err := BuildDocument(context.Background(), sqlDB)
+	doc, receipts, err := buildDocument(context.Background(), sqlDB)
 	if err != nil {
-		t.Fatalf("BuildDocument() = %v, want no error", err)
+		t.Fatalf("buildDocument() = %v, want no error", err)
 	}
 
 	zipOf := func(d Document) []byte {
-		b, _, _, err := BuildZip(d, receipts, uploadsDir)
+		b, _, _, err := buildZip(d, receipts, uploadsDir)
 		if err != nil {
-			t.Fatalf("BuildZip() = %v, want no error", err)
+			t.Fatalf("buildZip() = %v, want no error", err)
 		}
 		return b
 	}

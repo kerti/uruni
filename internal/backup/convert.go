@@ -5,7 +5,7 @@ import "github.com/kerti/uruni/internal/store"
 // toX below are thin maps from store's sqlc row types to this package's
 // exported shape (backup.go says why not the generated struct: json tags must
 // be stable snake_case). Each returns a non-nil (possibly empty) slice,
-// matching BuildDocument's "always an array" contract.
+// matching buildDocument's "always an array" contract.
 
 func toUsers(rows []store.User) []User {
 	out := make([]User, 0, len(rows))

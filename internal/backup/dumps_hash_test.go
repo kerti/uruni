@@ -35,8 +35,8 @@ func TestWriteDailyIfNeededUnchangedFundBuildsNoZip(t *testing.T) {
 	read := readDocumentFrom(sqlDB)
 	assemble, built := countingAssembler()
 
-	if _, written, err := writeDailyIfNeeded(ctx, read, assemble, nil, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 29, 3, 0, 0)); err != nil || !written {
-		t.Fatalf("writeDailyIfNeeded(yesterday) = (written=%v, err=%v), want (true, nil)", written, err)
+	if _, written, err := writeDailyIfNeededWith(ctx, read, assemble, nil, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 29, 3, 0, 0)); err != nil || !written {
+		t.Fatalf("writeDailyIfNeededWith(yesterday) = (written=%v, err=%v), want (true, nil)", written, err)
 	}
 	if got := built.Load(); got != 1 {
 		t.Fatalf("zips built after the first dump = %d, want 1", got)
@@ -44,9 +44,9 @@ func TestWriteDailyIfNeededUnchangedFundBuildsNoZip(t *testing.T) {
 
 	// Every hourly tick of the next day: no dump of its own yet, fund unchanged.
 	for hour := 0; hour < 24; hour++ {
-		_, written, err := writeDailyIfNeeded(ctx, read, assemble, nil, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 30, hour, 0, 0))
+		_, written, err := writeDailyIfNeededWith(ctx, read, assemble, nil, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 30, hour, 0, 0))
 		if err != nil || written {
-			t.Fatalf("writeDailyIfNeeded(hour %d) = (written=%v, err=%v), want (false, nil)", hour, written, err)
+			t.Fatalf("writeDailyIfNeededWith(hour %d) = (written=%v, err=%v), want (false, nil)", hour, written, err)
 		}
 	}
 	if got := built.Load(); got != 1 {
@@ -66,14 +66,14 @@ func TestWriteDailyIfNeededBuildsExactlyOneZipWhenTheFundChanged(t *testing.T) {
 	read := readDocumentFrom(sqlDB)
 	assemble, built := countingAssembler()
 
-	if _, written, err := writeDailyIfNeeded(ctx, read, assemble, nil, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 29, 3, 0, 0)); err != nil || !written {
+	if _, written, err := writeDailyIfNeededWith(ctx, read, assemble, nil, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 29, 3, 0, 0)); err != nil || !written {
 		t.Fatalf("first dump = (written=%v, err=%v), want (true, nil)", written, err)
 	}
 	// A receipt photo vanishing from disk (the row stays) is a real change.
 	if err := os.Remove(filepath.Join(uploadsDir, receiptFilename)); err != nil {
 		t.Fatalf("removing the receipt file: %v", err)
 	}
-	name, written, err := writeDailyIfNeeded(ctx, read, assemble, nil, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 30, 3, 0, 0))
+	name, written, err := writeDailyIfNeededWith(ctx, read, assemble, nil, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 30, 3, 0, 0))
 	if err != nil || !written {
 		t.Fatalf("second dump = (%q, written=%v, err=%v), want (_, true, nil)", name, written, err)
 	}
@@ -82,7 +82,7 @@ func TestWriteDailyIfNeededBuildsExactlyOneZipWhenTheFundChanged(t *testing.T) {
 	}
 }
 
-// TestRefusedDocumentBuildsNoZip: CheckTotals still runs before any zip.
+// TestRefusedDocumentBuildsNoZip: checkTotals still runs before any zip.
 func TestRefusedDocumentBuildsNoZip(t *testing.T) {
 	t.Parallel()
 	sqlDB := newTestDB(t)
@@ -91,9 +91,9 @@ func TestRefusedDocumentBuildsNoZip(t *testing.T) {
 	backupDir := t.TempDir()
 	assemble, built := countingAssembler()
 
-	_, _, err := writeDailyIfNeeded(context.Background(), tamperedReader(t, sqlDB), assemble, nil, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 30, 3, 0, 0))
+	_, _, err := writeDailyIfNeededWith(context.Background(), tamperedReader(t, sqlDB), assemble, nil, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 30, 3, 0, 0))
 	if err == nil {
-		t.Fatal("writeDailyIfNeeded() = nil, want ErrTotalsMismatch")
+		t.Fatal("writeDailyIfNeededWith() = nil, want ErrTotalsMismatch")
 	}
 	if got := built.Load(); got != 0 {
 		t.Errorf("zips built for a refused document = %d, want 0", got)
@@ -210,14 +210,14 @@ func TestPlanHashMatchesTheHashOfTheZipPath(t *testing.T) {
 	if m.hash != planned {
 		t.Errorf("second plan's hash %s != first plan's %s", m.hash, planned)
 	}
-	zipBytes, docBytes, missing, err := BuildZip(m.doc, m.receipts, uploadsDir)
+	zipBytes, docBytes, missing, err := buildZip(m.doc, m.receipts, uploadsDir)
 	if err != nil {
-		t.Fatalf("BuildZip() = %v", err)
+		t.Fatalf("buildZip() = %v", err)
 	}
-	if got := ChangeHash(docBytes, missing); got != planned {
-		t.Errorf("ChangeHash over BuildZip's output = %s, want the plan's %s (hash definition drifted)", got, planned)
+	if got := changeHash(docBytes, missing); got != planned {
+		t.Errorf("changeHash over buildZip's output = %s, want the plan's %s (hash definition drifted)", got, planned)
 	}
 	if len(zipBytes) == 0 {
-		t.Error("BuildZip returned an empty zip")
+		t.Error("buildZip returned an empty zip")
 	}
 }

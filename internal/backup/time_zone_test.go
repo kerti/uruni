@@ -66,13 +66,13 @@ func TestDumpNameCarriesAZoneTokenOutsideWIB(t *testing.T) {
 		if !ValidDumpName(name) {
 			t.Errorf("ValidDumpName(%q) = false", name)
 		}
-		info, ok := ParseDumpName(name)
+		info, ok := parseDumpName(name)
 		if !ok {
-			t.Fatalf("ParseDumpName(%q) ok = false", name)
+			t.Fatalf("parseDumpName(%q) ok = false", name)
 		}
 		// The parse reads the stamp in its own zone, so the instant is exact.
 		if !info.When.Equal(instant) || info.Zone != tc.zone || info.Kind != KindDaily || info.FormatVersion != 2 {
-			t.Errorf("ParseDumpName(%q) = %+v, want zone %s at the instant %v", name, info, tc.zone, instant)
+			t.Errorf("parseDumpName(%q) = %+v, want zone %s at the instant %v", name, info, tc.zone, instant)
 		}
 	}
 
@@ -86,9 +86,9 @@ func TestDumpNameCarriesAZoneTokenOutsideWIB(t *testing.T) {
 // WIB instance wrote before this change keeps its meaning.
 func TestADumpNameWithNoTokenIsJakarta(t *testing.T) {
 	t.Parallel()
-	info, ok := ParseDumpName("uruni-20260930-233000-daily-fv1-3f9a2c8e10b4.zip")
+	info, ok := parseDumpName("uruni-20260930-233000-daily-fv1-3f9a2c8e10b4.zip")
 	if !ok {
-		t.Fatal("ParseDumpName(old WIB name) ok = false")
+		t.Fatal("parseDumpName(old WIB name) ok = false")
 	}
 	if info.Zone != tz.Jakarta || !info.When.Equal(time.Date(2026, 9, 30, 16, 30, 0, 0, time.UTC)) {
 		t.Errorf("old name parsed as %+v, want Asia/Jakarta, 16:30Z", info)
@@ -105,7 +105,7 @@ func TestOnlyUTC8AndUTC9AreZoneTokens(t *testing.T) {
 		"uruni-20261001-223005-daily-utc8-fv2-3f9a2c8e10b4.zip", // the token sits after the time
 		"uruni-20261001-223005-utc8-utc9-daily-fv2-3f9a2c8e10b4.zip",
 	} {
-		if _, ok := ParseDumpName(name); ok || ValidDumpName(name) {
+		if _, ok := parseDumpName(name); ok || ValidDumpName(name) {
 			t.Errorf("%q parses/validates, want it refused", name)
 		}
 	}
@@ -144,7 +144,7 @@ func TestTheNewestOrderFollowsInstantsAcrossAZoneChange(t *testing.T) {
 
 	// Retention keeps the newest by the same order: with a quota of one, the
 	// older instant goes whatever its wall clock says.
-	if err := ApplyRetention(dir, 1, 1); err != nil {
+	if err := applyRetention(dir, 1, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, later)); err != nil {
@@ -170,9 +170,9 @@ func TestWriteDumpIsStampedInTheFundsZone(t *testing.T) {
 			sqlDB := newTestDB(t)
 			buildFixture(t, sqlDB, t.TempDir())
 			setZone(t, sqlDB, zone)
-			name, written, err := WriteDailyIfNeeded(context.Background(), sqlDB, t.TempDir(), t.TempDir(), instant, testDiscardLogger())
+			name, written, err := writeDailyIfNeeded(context.Background(), sqlDB, t.TempDir(), t.TempDir(), instant, testDiscardLogger())
 			if err != nil || !written {
-				t.Fatalf("WriteDailyIfNeeded() = %q, %v, %v", name, written, err)
+				t.Fatalf("writeDailyIfNeeded() = %q, %v, %v", name, written, err)
 			}
 			if !strings.HasPrefix(name, wantPrefix) {
 				t.Errorf("dump name = %q, want prefix %q", name, wantPrefix)
@@ -246,9 +246,9 @@ func TestHasTodayGotItsDumpIsReadInTheFundsZone(t *testing.T) {
 
 			// The fund's own hash differs from the placeholder, so the change check
 			// never hides the day check.
-			_, written, err := writeDailyIfNeeded(context.Background(), readDocumentFrom(sqlDB), assembleZip, nil, t.TempDir(), dir, tc.zone, tc.now)
+			_, written, err := writeDailyIfNeededWith(context.Background(), readDocumentFrom(sqlDB), assembleZip, nil, t.TempDir(), dir, tc.zone, tc.now)
 			if err != nil {
-				t.Fatalf("writeDailyIfNeeded() = %v", err)
+				t.Fatalf("writeDailyIfNeededWith() = %v", err)
 			}
 			if written != tc.wantWritten {
 				t.Errorf("written = %v, want %v", written, tc.wantWritten)
@@ -261,8 +261,8 @@ func TestWriteDailyIfNeededRefusesAZoneOutsideTheThree(t *testing.T) {
 	t.Parallel()
 	sqlDB := newTestDB(t)
 	buildFixture(t, sqlDB, t.TempDir())
-	if _, _, err := writeDailyIfNeeded(context.Background(), readDocumentFrom(sqlDB), assembleZip, nil, t.TempDir(), t.TempDir(), "UTC", time.Now()); err == nil {
-		t.Error("writeDailyIfNeeded(zone=UTC) = nil error, want a refusal")
+	if _, _, err := writeDailyIfNeededWith(context.Background(), readDocumentFrom(sqlDB), assembleZip, nil, t.TempDir(), t.TempDir(), "UTC", time.Now()); err == nil {
+		t.Error("writeDailyIfNeededWith(zone=UTC) = nil error, want a refusal")
 	}
 	if _, err := writeDump(context.Background(), readDocumentFrom(sqlDB), assembleZip, t.TempDir(), t.TempDir(), "", KindDaily, time.Now()); err == nil {
 		t.Error("writeDump(zone=\"\") = nil error, want a refusal")
@@ -277,15 +277,15 @@ func TestWriteDailyIfNeededRefusesAZoneOutsideTheThree(t *testing.T) {
 func TestOperatorFilesAreStampedInWIBWhateverTheInstantsZone(t *testing.T) {
 	t.Parallel()
 	instant := zoneTime(jakarta, 2026, 10, 14, 23, 30, 0) // 01:30 WIT on the 15th
-	if got := BuildPreUpgradeName(instant.In(jayapura), "v0.9.0", "v0.10.0"); got != "uruni-pre-upgrade-20261014-233000_from-v0.9.0_to-v0.10.0.sqlite" {
-		t.Errorf("BuildPreUpgradeName = %q, want the WIB stamp", got)
+	if got := buildPreUpgradeName(instant.In(jayapura), "v0.9.0", "v0.10.0"); got != "uruni-pre-upgrade-20261014-233000_from-v0.9.0_to-v0.10.0.sqlite" {
+		t.Errorf("buildPreUpgradeName = %q, want the WIB stamp", got)
 	}
 	if got := PreRebuildName("/data/uruni.db", "v0.10.0", instant.In(makassar)); got != "uruni.db.pre-v0.10.0-20261014-233000" {
 		t.Errorf("PreRebuildName = %q, want the WIB stamp", got)
 	}
-	info, ok := ParsePreUpgradeName("uruni-pre-upgrade-20261014-233000_from-v0.9.0_to-v0.10.0.sqlite")
+	info, ok := parsePreUpgradeName("uruni-pre-upgrade-20261014-233000_from-v0.9.0_to-v0.10.0.sqlite")
 	if !ok || !info.When.Equal(instant) {
-		t.Errorf("ParsePreUpgradeName = %+v, %v, want the WIB instant", info, ok)
+		t.Errorf("parsePreUpgradeName = %+v, %v, want the WIB instant", info, ok)
 	}
 }
 
@@ -319,7 +319,7 @@ func TestExportCarriesTheFundsZoneAndItRoundTripsThroughRestore(t *testing.T) {
 			if err != nil || len(funds) != 1 || funds[0].TimeZone != zone {
 				t.Errorf("restored funds = %+v, %v, want one fund in %q", funds, err, zone)
 			}
-			got, _, err := BuildDocument(context.Background(), destDB)
+			got, _, err := buildDocument(context.Background(), destDB)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -384,7 +384,7 @@ func TestRestoreRefusesAZoneOutsideTheThreeThroughTheCheck(t *testing.T) {
 	t.Parallel()
 	destDB := newTestDB(t)
 	buildFixture(t, destDB, t.TempDir())
-	before, _, err := BuildDocument(context.Background(), destDB)
+	before, _, err := buildDocument(context.Background(), destDB)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -398,7 +398,7 @@ func TestRestoreRefusesAZoneOutsideTheThreeThroughTheCheck(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "CHECK") {
 		t.Fatalf("Restore(time_zone=Asia/Tokyo) = %v, want the CHECK to refuse it", err)
 	}
-	after, _, err := BuildDocument(context.Background(), destDB)
+	after, _, err := buildDocument(context.Background(), destDB)
 	if err != nil {
 		t.Fatal(err)
 	}

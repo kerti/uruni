@@ -103,39 +103,39 @@ func at(minute int) time.Time { return jakartaTime(2026, 10, 14, 10, minute, 0) 
 
 func TestPreUpgradeNameRoundTripsAndCarriesBothVersions(t *testing.T) {
 	t.Parallel()
-	name := BuildPreUpgradeName(jakartaTime(2026, 10, 14, 10, 15, 0), "v0.9.0-alpha.2", "v0.9.0-alpha.3")
+	name := buildPreUpgradeName(jakartaTime(2026, 10, 14, 10, 15, 0), "v0.9.0-alpha.2", "v0.9.0-alpha.3")
 	if want := "uruni-pre-upgrade-20261014-101500_from-v0.9.0-alpha.2_to-v0.9.0-alpha.3.sqlite"; name != want {
-		t.Fatalf("BuildPreUpgradeName() = %q, want %q", name, want)
+		t.Fatalf("buildPreUpgradeName() = %q, want %q", name, want)
 	}
-	info, ok := ParsePreUpgradeName(name)
+	info, ok := parsePreUpgradeName(name)
 	if !ok || info.From != "v0.9.0-alpha.2" || info.To != "v0.9.0-alpha.3" || !info.When.Equal(jakartaTime(2026, 10, 14, 10, 15, 0)) {
-		t.Errorf("ParsePreUpgradeName(%q) = %+v, %v", name, info, ok)
+		t.Errorf("parsePreUpgradeName(%q) = %+v, %v", name, info, ok)
 	}
 }
 
 func TestPreUpgradeNameKeepsUnsafeVersionsOutOfTheFilename(t *testing.T) {
 	t.Parallel()
-	name := BuildPreUpgradeName(at(0), "../etc/pass_wd", "1.0.0+build 5\n"+strings.Repeat("x", 100))
+	name := buildPreUpgradeName(at(0), "../etc/pass_wd", "1.0.0+build 5\n"+strings.Repeat("x", 100))
 	if strings.ContainsAny(name, "/\\ \n") || len(name) > 150 {
-		t.Errorf("BuildPreUpgradeName() = %q, want a plain, short filename", name)
+		t.Errorf("buildPreUpgradeName() = %q, want a plain, short filename", name)
 	}
-	if _, ok := ParsePreUpgradeName(name); !ok {
-		t.Errorf("ParsePreUpgradeName(%q) ok = false, want true", name)
+	if _, ok := parsePreUpgradeName(name); !ok {
+		t.Errorf("parsePreUpgradeName(%q) ok = false, want true", name)
 	}
-	if got := BuildPreUpgradeName(at(0), "", "dev"); !strings.Contains(got, "_from-unknown_to-dev.") {
+	if got := buildPreUpgradeName(at(0), "", "dev"); !strings.Contains(got, "_from-unknown_to-dev.") {
 		t.Errorf("empty from = %q, want it named unknown", got)
 	}
 }
 
 func TestPreUpgradeAndDumpNamesNeverMatchEachOther(t *testing.T) {
 	t.Parallel()
-	snap := BuildPreUpgradeName(at(0), "a", "b")
+	snap := buildPreUpgradeName(at(0), "a", "b")
 	dump := BuildDumpName(at(0), tz.Jakarta, KindDaily, 1, "3f9a2c8e10b4deadbeef")
 	if ValidDumpName(snap) {
 		t.Errorf("ValidDumpName(%q) = true, want false", snap)
 	}
-	if _, ok := ParsePreUpgradeName(dump); ok {
-		t.Errorf("ParsePreUpgradeName(%q) ok = true, want false", dump)
+	if _, ok := parsePreUpgradeName(dump); ok {
+		t.Errorf("parsePreUpgradeName(%q) ok = true, want false", dump)
 	}
 	for _, foreign := range []string{
 		"uruni-pre-upgrade-20261014-101500_from-a_to-b.zip",
@@ -144,8 +144,8 @@ func TestPreUpgradeAndDumpNamesNeverMatchEachOther(t *testing.T) {
 		bootMarkerName,
 		preUpgradeTempPrefix + "123",
 	} {
-		if _, ok := ParsePreUpgradeName(foreign); ok {
-			t.Errorf("ParsePreUpgradeName(%q) ok = true, want false", foreign)
+		if _, ok := parsePreUpgradeName(foreign); ok {
+			t.Errorf("parsePreUpgradeName(%q) ok = true, want false", foreign)
 		}
 	}
 }
@@ -156,9 +156,9 @@ func TestWritePreUpgradeSnapshotIsAnOpenableCopyOfTheDatabase(t *testing.T) {
 	sqlDB := migratedDB(t)
 	dir := t.TempDir()
 
-	name, err := WritePreUpgradeSnapshot(ctx, sqlDB, dir, "v1", "v2", at(1))
+	name, err := writePreUpgradeSnapshot(ctx, sqlDB, dir, "v1", "v2", at(1))
 	if err != nil {
-		t.Fatalf("WritePreUpgradeSnapshot() = %v", err)
+		t.Fatalf("writePreUpgradeSnapshot() = %v", err)
 	}
 	snap := openSnapshot(t, dir, name)
 	if err := db.QuickCheck(ctx, snap); err != nil {
@@ -518,7 +518,7 @@ func fillDir(t *testing.T) (dir string, snapshots, others []string) {
 	t.Helper()
 	dir = t.TempDir()
 	for i := range 5 {
-		snapshots = append(snapshots, BuildPreUpgradeName(at(i), "a", fmt.Sprintf("b%d", i)))
+		snapshots = append(snapshots, buildPreUpgradeName(at(i), "a", fmt.Sprintf("b%d", i)))
 	}
 	others = []string{
 		BuildDumpName(at(0), tz.Jakarta, KindDaily, 1, "3f9a2c8e10b4aaaa"),
@@ -543,8 +543,8 @@ func TestApplyPreUpgradeRetentionKeepsTheNewestAndTouchesNothingElse(t *testing.
 	t.Parallel()
 	dir, snapshots, others := fillDir(t)
 
-	if err := ApplyPreUpgradeRetention(dir, 3); err != nil {
-		t.Fatalf("ApplyPreUpgradeRetention() = %v", err)
+	if err := applyPreUpgradeRetention(dir, 3); err != nil {
+		t.Fatalf("applyPreUpgradeRetention() = %v", err)
 	}
 	exists := func(n string) bool { _, err := os.Stat(filepath.Join(dir, n)); return err == nil }
 	for i, n := range snapshots { // oldest first
@@ -563,8 +563,8 @@ func TestDumpRetentionAndListingNeverSeeSnapshots(t *testing.T) {
 	t.Parallel()
 	dir, snapshots, _ := fillDir(t)
 
-	if err := ApplyRetention(dir, 1, 1); err != nil {
-		t.Fatalf("ApplyRetention() = %v", err)
+	if err := applyRetention(dir, 1, 1); err != nil {
+		t.Fatalf("applyRetention() = %v", err)
 	}
 	for _, n := range snapshots {
 		if _, err := os.Stat(filepath.Join(dir, n)); err != nil {
@@ -593,7 +593,7 @@ func TestAMarkerFailureAfterTheSnapshotNeverEvictsAnOlderCopy(t *testing.T) {
 	sqlDB := migratedDB(t)
 	dir := t.TempDir()
 	for i := range PreUpgradeRetention {
-		name := BuildPreUpgradeName(at(i), "a", fmt.Sprintf("b%d", i))
+		name := buildPreUpgradeName(at(i), "a", fmt.Sprintf("b%d", i))
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}

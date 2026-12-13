@@ -24,9 +24,9 @@ func TestDailyDumpOfADamagedDatabaseIsRefused(t *testing.T) {
 		return fmt.Errorf("%w: page 7 is never used", db.ErrIntegrity)
 	}
 
-	_, written, err := writeDailyIfNeeded(context.Background(), readDocumentFrom(sqlDB), assemble, damaged, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 30, 3, 0, 0))
+	_, written, err := writeDailyIfNeededWith(context.Background(), readDocumentFrom(sqlDB), assemble, damaged, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 30, 3, 0, 0))
 	if !errors.Is(err, db.ErrIntegrity) || written {
-		t.Fatalf("writeDailyIfNeeded with a failing check = (written=%v, err=%v), want (false, ErrIntegrity)", written, err)
+		t.Fatalf("writeDailyIfNeededWith with a failing check = (written=%v, err=%v), want (false, ErrIntegrity)", written, err)
 	}
 	if got := built.Load(); got != 0 {
 		t.Errorf("zips built = %d, want 0", got)
@@ -57,12 +57,12 @@ func TestDailyDumpSkipsTheIntegrityCheckWhenNothingChanged(t *testing.T) {
 		return db.QuickCheck(ctx, sqlDB)
 	}
 
-	if _, written, err := writeDailyIfNeeded(ctx, read, assembleZip, check, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 29, 3, 0, 0)); err != nil || !written {
+	if _, written, err := writeDailyIfNeededWith(ctx, read, assembleZip, check, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 29, 3, 0, 0)); err != nil || !written {
 		t.Fatalf("first dump = (written=%v, err=%v), want (true, nil)", written, err)
 	}
 	for hour := 0; hour < 24; hour++ {
-		if _, written, err := writeDailyIfNeeded(ctx, read, assembleZip, check, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 30, hour, 0, 0)); err != nil || written {
-			t.Fatalf("writeDailyIfNeeded(hour %d) = (written=%v, err=%v), want (false, nil)", hour, written, err)
+		if _, written, err := writeDailyIfNeededWith(ctx, read, assembleZip, check, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 30, hour, 0, 0)); err != nil || written {
+			t.Fatalf("writeDailyIfNeededWith(hour %d) = (written=%v, err=%v), want (false, nil)", hour, written, err)
 		}
 	}
 	if checks != 1 {
