@@ -31,6 +31,7 @@ Cut an **`alpha.N`** whenever a slice (or a coherent batch within one) lands gre
 | **M10 Production readiness** | `v0.10.0` | — | Everything a real treasurer's instance needs before `v1.0.0`: code health (strict decoding, bounded uploads, streaming backups, a wire contract), an attested release build with SBOM and provenance, the 12-month dues grid ([ADR-044](./ADR/044-twelve-months-of-dues.md)), the public demo on Fly ([ADR-045](./ADR/045-a-public-demo-on-fly.md)), and words any group would recognise. |
 | **M11 One way to do each thing** | `v0.11.0` | — | The alpha.6 UX sweep: one row per movement, dues status you can act on, one confirm, cancel, toast and back pattern, and a reconciliation status scoped to the count it came from. |
 | **M12 Cross-project conventions** | `v0.12.0` | — | Uruni as the canonical example its sibling projects copy: one port grid across all of them ([ADR-052](./ADR/052-one-port-grid-across-sibling-projects.md)), `react-router` 8, one `make gen`, a `make preview` of the release build, and the same runtime image. |
+| **M13 Off-site backups** | `v0.13.0` | — | The daily dumps leave the host from inside the app: age-encrypted client-side and uploaded to the treasurer's own S3-compatible bucket, caught up after any outage, restorable from the bucket, with no cron job or shell work on the host ([ADR-053](./ADR/053-off-site-backups-to-s3.md)). |
 | **Production** | `v1.0.0` | — | First real, maintained deployment for a live treasurer. Migration immutability begins; upgrade contract goes live. **Gate:** the backup importer's format upgrade chain ships in or before this release ([ADR-012](./ADR/012-backup-and-export.md)). |
 
 ★ **M6 is the real milestone to aim for** — everything before it is scaffolding toward the moment the treasurer can record → see balance → reconcile on her phone. The private pilot started at `v0.6.0` and has run on real data since.
@@ -79,4 +80,4 @@ There is **no `HANDOFF.md`** and no standalone status doc. The live board is **G
 - **Standing decisions no issue or ADR owns** → [`Decisions.md`](./Decisions.md).
 - **You-are-here** → the one status line below (changes ~once per milestone; never holds shipped detail).
 
-**Status:** M12 (cross-project conventions) is in flight, then **Production**. M11 — one way to do each thing — is done (`v0.11.0`). What is in flight lives on the board, not in this line.
+**Status:** M13 (off-site backups) is in flight, then **Production**. M12 — cross-project conventions — is done (`v0.12.0`). What is in flight lives on the board, not in this line.

@@ -6,13 +6,14 @@ Uruni is one small Go binary (API + public report + the embedded web app) behind
 
 ## Before you start
 
-**The host.** Any Linux machine with Docker Engine and Compose v2 (`docker compose`, not `docker-compose`), amd64 or arm64. A domain name whose DNS `A` (and `AAAA`, if the host has IPv6) record points at it, and ports 80, 443/tcp and 443/udp reachable from the internet: Caddy needs 80 and 443 to fetch the TLS certificate. The smallest VPS most providers sell (1 vCPU, 1 GB RAM) is plenty; the app's worst moment is four password hashes at once, about 80 MB.
+**The host.** Any Linux machine with Docker Engine and Compose v2 (`docker compose`, not `docker-compose`), amd64 or arm64. A domain name whose DNS `A` (and `AAAA`, if the host has IPv6) record points at it, and ports 80, 443/tcp and 443/udp reachable from the internet: Caddy needs 80 and 443 to fetch the TLS certificate. The smallest VPS most providers sell (1 vCPU, 1 GB RAM) is plenty; the app's worst moment is four password hashes at once, about 80 MB. With off-site backups set up, add one passphrase derivation, about 128 MB (uploads, restores and the connection test share one, so never two at once): about 210 MB at the worst moment, well inside 1 GB.
 
 **Disk.** Budget the database plus about **12 times the receipt photos**, and 256 MB on top:
 
 - the live photos, and a copy of every one inside each of the 7 daily and 3 pre-restore backups the app keeps (see [Data & backups](#data--backups));
 - one more backup's worth while a backup is being written or downloaded: each zip is built in a temporary file in `uruni-backups` and removed once it is renamed or sent;
-- up to 256 MB while a restore upload waits for its confirmation (it is removed after 10 minutes if nobody confirms).
+- up to 256 MB while a restore upload waits for its confirmation (it is removed after 10 minutes if nobody confirms);
+- one more backup's worth while an off-site upload runs: the encrypted copy is written to a temporary file in `uruni-backups` and removed once it is sent.
 
 The database itself is small; three pre-upgrade copies of it are kept as well. Memory does not grow with the photos: a backup copies each photo from disk into the zip, holding only the data file in memory.
 
@@ -22,9 +23,8 @@ The database itself is small; three pre-upgrade copies of it are kept as well. M
 - unattended security upgrades
 - Docker log rotation for every container (the compose file rotates its own two)
 - a little swap, so a memory spike slows the host instead of killing the app
-- off-site copies of the backups (see [Copy them off the machine](#data--backups))
 
-[`deploy/cloud-init.example.yaml`](./deploy/cloud-init.example.yaml) does the first four on a fresh Ubuntu 24.04 VPS and fetches the release's files into `/opt/uruni`: paste it as the provider's "user data" when you create the machine.
+[`deploy/cloud-init.example.yaml`](./deploy/cloud-init.example.yaml) does all four on a fresh Ubuntu 24.04 VPS and fetches the release's files into `/opt/uruni`: paste it as the provider's "user data" when you create the machine.
 
 ## First run
 
@@ -109,7 +109,37 @@ A dump's name is stamped in the fund's time zone. A fund in WITA or WIT has `utc
 
 The dump list in Pengaturan > Cadangan shows the zips; download one there, and **restore happens in the app** from the same screen. The pre-upgrade copies are for rolling an upgrade back (see [Upgrading](#upgrading)) and do not appear in the app.
 
-**Copy them off the machine.** The backups volume sits on the same disk as the database, so a dead disk or a deleted server takes both. Uruni deliberately does not ship backups anywhere ([ADR-012](./docs/ADR/012-backup-and-export.md)); syncing `uruni-backups` off the host is your job. Downloading a backup from Pengaturan and keeping it somewhere safe also counts as an off-site copy, just a manual one. A worked example with [restic](https://restic.net) to any S3-compatible bucket, run from the host's root crontab:
+**Copy them off the machine.** The backups volume sits on the same disk as the database, so a dead disk or a deleted server takes both. Uruni can send its daily dumps to your own S3-compatible bucket (AWS S3, Cloudflare R2, Backblaze B2, Tigris, Wasabi, MinIO and the like) by itself, with no tool installed on the host, no cron job and no shell work ([ADR-053](./docs/ADR/053-off-site-backups-to-s3.md)). It is off until you set it up, and it is the only way on a host with no root crontab. Downloading a backup from Pengaturan and keeping it somewhere safe also counts as an off-site copy, just a manual one.
+
+1. Create a bucket for this instance alone, and an access key limited to it that can put, get and list objects (`s3:PutObject`, `s3:GetObject`, `s3:ListBucket`). Where your provider can make the key **unable to delete**, make it so: Uruni never deletes remote backups, and a key that cannot delete means a stolen server cannot wipe them. Check that your provider offers this (and bucket versioning or Object Lock, below) before you rely on it; Cloudflare R2, for one, documents neither a delete-less token nor versioning.
+2. In Pengaturan, open the off-site section (*Cadangan di luar server*) and enter the endpoint, bucket, region, the access key and secret key, and a passphrase of at least 12 characters. Changing the endpoint, either key or the passphrase asks for your password, and so does removing the settings. Press *Tes koneksi*: it writes a small test file, lists the bucket and reads the file back. `https://` is required; plain `http://` works only for an address on your own network (a MinIO next to the app), and nothing that resolves to a link-local or metadata address is ever contacted.
+3. Nothing is sent when you save. The next hourly check, or *Cadangkan sekarang*, uploads every daily dump the bucket lacks, newest first, so a day the bucket was unreachable heals itself. *Cadangkan sekarang* first writes a fresh dump if anything changed since the newest one (a second dump on the same day is normal then), and says plainly when there is nothing new. The local folder keeps only the newest seven daily dumps, so an outage longer than that loses the oldest ones for good. The Cadangan card shows the last off-site backup that landed, or why one failed.
+4. To watch it from outside, read `/healthz`: it carries `last_offsite_at` (the newest daily dump the bucket holds) and `last_daily_dump_at` (the newest daily dump on the server), and **when they are equal the newest daily dump is off-site**. That is all it proves: uploads go newest first, so older dumps may still be missing until the run finishes, and a run that keeps failing part-way leaves exactly that. Do not compare against `last_dump_at`: that counts every kind of dump, including the safety net a restore writes, which is never uploaded.
+
+What leaves the host: each daily dump, including the one written at boot, **encrypted on the server with your passphrase** in the standard [age](https://age-encryption.org) format and named like the dump, with `.k<N>.zip.age` in place of `.zip`. `N` counts passphrases: change the passphrase and the next run uploads every dump still on the server again under the new one, and the older ones stay in the bucket until your expiry rule removes them. On a new server with no settings file, the first save looks at the bucket and starts above the highest `N` it finds, so the dumps on the new server are uploaded once more even if you type the same passphrase. The pre-restore safety nets and the pre-upgrade `.sqlite` copies stay local. The settings sit in one file, `offsite/settings.json` on the `uruni-data` volume (mode 0600), never in the database or in a backup, so a restore never changes where backups go. The app now makes outbound HTTPS requests to the endpoint; allow them if you restrict the container's egress.
+
+- **Keep the passphrase somewhere other than this server.** There is no way to recover it: without it the backups cannot be read, and a backup whose only key died with the server is no backup. Backups written under an older passphrase still need that one.
+- **Set a lifecycle rule on the bucket, or it grows forever.** Uruni never deletes, so expiry is the bucket's job. In the provider's console this is usually "expire objects after N days"; the S3 API form is:
+
+  ```json
+  {
+    "Rules": [
+      {
+        "ID": "uruni-expire-old-dumps",
+        "Status": "Enabled",
+        "Filter": { "Prefix": "uruni-" },
+        "Expiration": { "Days": 90 },
+        "NoncurrentVersionExpiration": { "NoncurrentDays": 30 }
+      }
+    ]
+  }
+  ```
+
+  Choose the days by how far back you would want to go: a mistake found a month later needs more than a month of backups. `NoncurrentVersionExpiration` matters only with versioning on. A key that can write can also overwrite an object, so the only protection against a stolen key that destroys backups is a provider that offers a key without delete and either versioning or Object Lock; encryption keeps a thief from reading them, not from damaging them.
+- **Restore from the bucket** in Pengaturan > Cadangan: the bucket's backups are listed beside the local dumps, and choosing one goes through the same preview, password and safety-net dump as any restore. A file you downloaded from the provider by hand shows a passphrase field when you pick it in *Pulihkan dari cadangan*. A file you encrypted yourself with `age -p` is refused there (its work factor is higher than Uruni's own files use); open it with `age -d` and upload the zip.
+- **If the app will not start**, the backups do not need Uruni to be opened: download the object from your provider, run `age -d -o backup.zip <object>` (the [age](https://age-encryption.org) tool is packaged by most Linux distributions and Homebrew) and enter the passphrase, then `rebuild --from backup.zip` as in [Upgrading](#upgrading) or [Disaster recovery](#disaster-recovery). That is the way back when the database fails its boot check and the backups folder is gone too.
+
+**From the host instead.** For a destination that is not S3 (SFTP, WebDAV, another machine), or if you already run restic or rclone, syncing `uruni-backups` off the host still works, alongside the setting above or instead of it. A worked example with [restic](https://restic.net) to any S3-compatible bucket, run from the host's root crontab:
 
 ```sh
 #!/bin/sh
@@ -128,11 +158,12 @@ restic backup "$DIR" \
 30 3 * * * /usr/local/bin/uruni-offsite.sh
 ```
 
-- **restic encrypts the copy**, and that matters (see below). Keep `RESTIC_PASSWORD` somewhere other than this server too: without it the copy cannot be read, and a copy whose only key died with the server is no copy. With rclone instead, use a `crypt` remote.
+- **restic encrypts the copy**, and that matters (see below). Keep `RESTIC_PASSWORD` somewhere other than this server too. With rclone instead, use a `crypt` remote.
 - **The last line pings a dead-man's switch** (for example healthchecks.io) only when the backup and prune succeed, so a backup that silently stops landing raises an alert.
-- **Aim for** losing at most a day of entries (RPO 24 h) and being back within four hours (RTO 4 h). Once a quarter, restore the newest off-site dump into a throwaway instance and check its balances match the live one; a backup you have never restored is a hope.
 
-**Treat every backup as sensitive.** A zip holds every member's name and amount, the treasurer's password hash, and the public report's link (`report_slug`). The link is the only thing guarding the report, so anyone holding a backup can read the live report. Keep copies encrypted and off any public location. If one leaks, renew the link in Pengaturan (Buat tautan baru) and set a new treasurer password (see [Getting back in](#getting-back-in)).
+Either way, **aim for** losing at most a day of entries (RPO 24 h) and being back within four hours (RTO 4 h). Once a quarter, restore the newest off-site dump into a throwaway instance and check its balances match the live one; a backup you have never restored is a hope.
+
+**Treat every backup as sensitive.** A zip holds every member's name and amount, the treasurer's password hash, and the public report's link (`report_slug`). The link is the only thing guarding the report, so anyone holding a backup can read the live report. The backups Uruni sends off-site are encrypted; the zips in the backups volume, a download from Pengaturan and any file you copy off by hand are not, so keep those encrypted and off any public location. The off-site settings file holds the bucket keys and the passphrase in plain text (mode 0600, on the `uruni-data` volume): treat it, and any snapshot of that volume, the same way. If a backup leaks, renew the link in Pengaturan (Buat tautan baru) and set a new treasurer password (see [Getting back in](#getting-back-in)).
 
 **Replacing the database file by hand.** Stop the app first (`docker compose stop app`). A file swapped under a running server is detected and the app reports itself unhealthy ([#278](https://github.com/kerti/uruni/issues/278)), but anything written in between is lost. When you put a file in place, delete `uruni.db-wal` and `uruni.db-shm` beside it if they exist, or SQLite may replay the old file's pending writes onto it.
 
@@ -186,6 +217,11 @@ The host is gone, and you have an off-site backup zip:
 4. `docker compose up -d`, sign in with the password the treasurer had when the backup was taken, and check the balances against the bank.
 
 If you would rather not use `rebuild`: start only the app, run `create-user` as in [First run](#first-run), then `docker compose up -d`, sign in, and restore the zip from Pengaturan > Cadangan. That keeps the new login instead of the backup's.
+
+**If your copy is an encrypted `.zip.age`** (what the in-app off-site setting writes), there are two ways in, and either keeps the new login.
+
+- **Through the app**, which needs no extra tool: do steps 1 and 2 above (no backup file needed), start only the app, run `create-user` as in [First run](#first-run), then `docker compose up -d` and sign in. A fund-less instance shows the setup screen first, so create a placeholder fund (any name; the restore replaces it). Then in Pengaturan enter the same bucket, keys and passphrase (you kept the passphrase somewhere else, as above) and restore from the bucket's list in Pengaturan > Cadangan. Or download the file from your provider and restore it with *Pulihkan dari cadangan*, which shows a passphrase field.
+- **By hand**, with `rebuild`: `age -d -o backup.zip <the .zip.age file>`, enter the passphrase, then steps 2 and 3 above with that `backup.zip`. This is the way when the app itself will not start.
 
 ## Checking what runs
 
