@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/kerti/uruni/internal/backup"
@@ -256,24 +255,4 @@ func backupTotal(doc backup.Document) (int64, error) {
 		}
 	}
 	return total.Int64(), nil
-}
-
-// formatRupiah renders whole rupiah for the operator's terminal: "Rp1.250.000",
-// "-Rp40.000". Integer only; it works on the decimal digits, so the most
-// negative int64 needs no negation.
-func formatRupiah(v int64) string {
-	digits := strconv.FormatInt(v, 10)
-	neg := strings.HasPrefix(digits, "-")
-	digits = strings.TrimPrefix(digits, "-")
-	var b strings.Builder
-	for i, c := range digits {
-		if i > 0 && (len(digits)-i)%3 == 0 {
-			b.WriteByte('.')
-		}
-		b.WriteRune(c)
-	}
-	if neg {
-		return "-Rp" + b.String()
-	}
-	return "Rp" + b.String()
 }

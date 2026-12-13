@@ -218,7 +218,7 @@ func runRebuild(ctx context.Context, r rebuildRun) (err error) {
 		return err
 	}
 	if rebuiltSum != backupSum {
-		return fmt.Errorf("%w: the backup says %s, the rebuilt database says %s", backup.ErrTotalsMismatch, formatRupiah(backupSum), formatRupiah(rebuiltSum))
+		return fmt.Errorf("%w: the backup says %s, the rebuilt database says %s", backup.ErrTotalsMismatch, money.FormatIDR(money.FromDB(backupSum)), money.FormatIDR(money.FromDB(rebuiltSum)))
 	}
 
 	if err := backup.ReplaceDatabase(cfg.DBPath, readyPath, asidePath, r.hooks); err != nil {
@@ -232,11 +232,11 @@ func runRebuild(ctx context.Context, r rebuildRun) (err error) {
 
 	pr.f("")
 	pr.f("totals (all funds, rupiah):")
-	pr.f("  backup says   %s", formatRupiah(backupSum))
-	pr.f("  rebuilt says  %s", formatRupiah(rebuiltSum))
+	pr.f("  backup says   %s", money.FormatIDR(money.FromDB(backupSum)))
+	pr.f("  rebuilt says  %s", money.FormatIDR(money.FromDB(rebuiltSum)))
 	switch {
 	case oldSumOK:
-		pr.f("  old database  %s (raw sum of its ledger)", formatRupiah(oldSum))
+		pr.f("  old database  %s (raw sum of its ledger)", money.FormatIDR(money.FromDB(oldSum)))
 	case !old.exists:
 		pr.f("  old database  n/a (there was none)")
 	default:
