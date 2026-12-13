@@ -2,7 +2,6 @@ package backup
 
 import (
 	"archive/zip"
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -58,25 +57,6 @@ func Export(ctx context.Context, sqlDB *sql.DB, uploadsDir string, w io.Writer) 
 		return nil, err
 	}
 	return assembleZip(w, plan.docBytes, plan.receipts, uploadsDir)
-}
-
-// BuildZip marshals doc to uruni.json and assembles the finished zip in
-// memory, for a caller that wants the archive as bytes - tests building a
-// fixture. The producers never call it: they marshal once (marshalDocument),
-// hash those bytes for the change-only check (planDump), and only then stream
-// the zip (assembleZip) from the same bytes, so an unchanged fund never builds
-// one (#501) and a changed one is never held in memory (#533).
-func BuildZip(doc Document, receipts []store.Receipt, uploadsDir string) (zipBytes []byte, docBytes []byte, missing []string, err error) {
-	docBytes, err = marshalDocument(doc)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	var buf bytes.Buffer
-	missing, err = assembleZip(&buf, docBytes, receipts, uploadsDir)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return buf.Bytes(), docBytes, missing, nil
 }
 
 // marshalDocument is the one place uruni.json's bytes are produced. The
@@ -155,7 +135,7 @@ func addReceiptToZip(zw *zip.Writer, uploadsDir, path string) (found bool, err e
 	return true, nil
 }
 
-// BuildDocument reads every table but session and idempotency_key (ADR-012) and the totals
+// buildDocument reads every table but session and idempotency_key (ADR-012) and the totals
 // block, in the order of Document's comment. It is split out of Export so a
 // test can assert on the Document's shape without decoding a zip.
 //
@@ -173,7 +153,7 @@ func addReceiptToZip(zw *zip.Writer, uploadsDir, path string) (found bool, err e
 // It also returns the receipt rows it read: Export needs their Path for the
 // zip's receipts/ folder, and the golden fixture test needs them to seed the
 // uploads directory.
-func BuildDocument(ctx context.Context, sqlDB *sql.DB) (Document, []store.Receipt, error) {
+func buildDocument(ctx context.Context, sqlDB *sql.DB) (Document, []store.Receipt, error) {
 	tx, err := sqlDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return Document{}, nil, fmt.Errorf("backup: beginning the read transaction: %w", err)
@@ -190,11 +170,11 @@ type documentReader func(ctx context.Context) (Document, []store.Receipt, error)
 
 func readDocumentFrom(sqlDB *sql.DB) documentReader {
 	return func(ctx context.Context) (Document, []store.Receipt, error) {
-		return BuildDocument(ctx, sqlDB)
+		return buildDocument(ctx, sqlDB)
 	}
 }
 
-// readDocument is BuildDocument's body, over a Querier that must already be
+// readDocument is buildDocument's body, over a Querier that must already be
 // pinned to one transaction. It never opens one itself.
 func readDocument(ctx context.Context, q store.Querier) (Document, []store.Receipt, error) {
 	users, err := q.ListUsers(ctx)

@@ -35,11 +35,11 @@ package backup
 // upgraded in ParseUpload: the 2-to-3 step binds the dues rows by the rule in
 // upgrade.go.
 //
-// Still 3, with no bump, for the dues_waivers array (ADR-050): format 3 has not
-// been released, so no binary yet reads a 3 that lacks the array, and a file
-// without it decodes to no waivers, which is what every older file means. Like
-// transfers[].reason, an addition an older file reads as absent is no format
-// change. If format 3 ships before the array does, the array needs a 3-to-4 step.
+// The dues_waivers array (ADR-050) joined 3 without a bump because format 3 had
+// not shipped yet: no released binary ever read a 3 that lacked it, and a file
+// without it decodes to no waivers, which is what every older file means.
+// Format 3 has shipped since (v0.11.0), so that window is closed: the next
+// added array or field needs its own bump decision under the 0.x rule above.
 const FormatVersion int64 = 3
 
 // Document is uruni.json's root object: every table but session and

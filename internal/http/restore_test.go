@@ -31,7 +31,7 @@ const restoreStagingTempPrefix = ".uruni-backup-tmp-restore-"
 
 // restoreStagingFilesIn lists every file currently staged in backupDir, by
 // name: never a real dump (ValidDumpName's pattern shares nothing with this
-// prefix) and never a RemoveStaleTemps leftover from a dump write (those
+// prefix) and never a backup.removeStaleTemps leftover from a dump write (those
 // carry no "restore-").
 func restoreStagingFilesIn(t *testing.T, backupDir string) []string {
 	t.Helper()

@@ -3,7 +3,7 @@
 // rollback, so before `serve` migrates on a new version it copies the database
 // file as it is, in a form the previous binary opens. Like dumps.go it lives in
 // URUNI_BACKUP_DIR, but it is a different kind of file with its own name
-// pattern and quota, invisible to ListDumps and ApplyRetention and untouched
+// pattern and quota, invisible to ListDumps and applyRetention and untouched
 // by them.
 
 package backup
@@ -46,7 +46,7 @@ var ErrPreUpgradeSnapshot = errors.New("backup: pre-upgrade snapshot failed")
 // nor end in .zip (dumpNamePattern's suffix).
 var preUpgradeNamePattern = regexp.MustCompile(`^uruni-pre-upgrade-(\d{8})-(\d{6})_from-([0-9A-Za-z.-]+)_to-([0-9A-Za-z.-]+)\.sqlite$`)
 
-// preUpgradeTempPrefix is tempPrefix plus a tag: RemoveStaleTemps sweeps an
+// preUpgradeTempPrefix is tempPrefix plus a tag: removeStaleTemps sweeps an
 // interrupted VACUUM INTO like any other interrupted write, while the tag says
 // whose it was.
 const preUpgradeTempPrefix = tempPrefix + "pre-upgrade-"
@@ -103,15 +103,15 @@ func cleanVersion(v string) string {
 	return v
 }
 
-// BuildPreUpgradeName renders a snapshot's filename; see preUpgradeNamePattern.
-func BuildPreUpgradeName(when time.Time, from, to string) string {
+// buildPreUpgradeName renders a snapshot's filename; see preUpgradeNamePattern.
+func buildPreUpgradeName(when time.Time, from, to string) string {
 	t := when.In(operatorLocation())
 	return fmt.Sprintf("uruni-pre-upgrade-%s-%s_from-%s_to-%s.sqlite", t.Format("20060102"), t.Format("150405"), cleanVersion(from), cleanVersion(to))
 }
 
-// ParsePreUpgradeName is BuildPreUpgradeName's inverse; ok is false for
+// parsePreUpgradeName is buildPreUpgradeName's inverse; ok is false for
 // anything that does not fully match the pattern.
-func ParsePreUpgradeName(name string) (PreUpgradeInfo, bool) {
+func parsePreUpgradeName(name string) (PreUpgradeInfo, bool) {
 	m := preUpgradeNamePattern.FindStringSubmatch(name)
 	if m == nil {
 		return PreUpgradeInfo{}, false
@@ -135,7 +135,7 @@ func ListPreUpgradeSnapshots(backupDir string) ([]PreUpgradeInfo, error) {
 		if !e.Type().IsRegular() {
 			continue
 		}
-		if info, ok := ParsePreUpgradeName(e.Name()); ok {
+		if info, ok := parsePreUpgradeName(e.Name()); ok {
 			snaps = append(snaps, info)
 		}
 	}
@@ -148,10 +148,10 @@ func ListPreUpgradeSnapshots(backupDir string) ([]PreUpgradeInfo, error) {
 	return snaps, nil
 }
 
-// ApplyPreUpgradeRetention deletes every snapshot beyond the newest keep. Like
-// ApplyRetention it removes only names ListPreUpgradeSnapshots matched, never
+// applyPreUpgradeRetention deletes every snapshot beyond the newest keep. Like
+// applyRetention it removes only names ListPreUpgradeSnapshots matched, never
 // a glob.
-func ApplyPreUpgradeRetention(backupDir string, keep int) error {
+func applyPreUpgradeRetention(backupDir string, keep int) error {
 	snaps, err := ListPreUpgradeSnapshots(backupDir)
 	if err != nil {
 		return err
@@ -167,7 +167,7 @@ func ApplyPreUpgradeRetention(backupDir string, keep int) error {
 	return nil
 }
 
-// WritePreUpgradeSnapshot copies the live database into backupDir with VACUUM
+// writePreUpgradeSnapshot copies the live database into backupDir with VACUUM
 // INTO and returns the new file's name. It is the reusable half (EnsurePreUpgradeSnapshot
 // decides whether to call it): one consistent, defragmented SQLite file, WAL
 // folded in, which the binary that wrote the database opens as it is.
@@ -176,8 +176,8 @@ func ApplyPreUpgradeRetention(backupDir string, keep int) error {
 // partial copy and a crash leaves only a swept temp file. SQLite writes the
 // file itself, by path; the temp file WriteFileAtomic creates is empty, which
 // VACUUM INTO accepts, and its fsync before the rename covers SQLite's bytes.
-func WritePreUpgradeSnapshot(ctx context.Context, sqlDB *sql.DB, backupDir, from, to string, now time.Time) (string, error) {
-	name := BuildPreUpgradeName(now, from, to)
+func writePreUpgradeSnapshot(ctx context.Context, sqlDB *sql.DB, backupDir, from, to string, now time.Time) (string, error) {
+	name := buildPreUpgradeName(now, from, to)
 	err := WriteFileAtomic(backupDir, preUpgradeTempPrefix+"*", name, func(w io.Writer) error {
 		f, ok := w.(*os.File)
 		if !ok {
@@ -311,10 +311,10 @@ func ensurePreUpgradeSnapshot(ctx context.Context, sqlDB *sql.DB, backupDir, run
 	}
 	// Free what an interrupted earlier attempt left before asking for the
 	// space; nothing of this process is in flight yet.
-	if _, err := RemoveStaleTemps(backupDir); err != nil {
+	if _, err := removeStaleTemps(backupDir); err != nil {
 		logger.Warn("backup: could not clear stale temp files", "error", err)
 	}
-	name, err := WritePreUpgradeSnapshot(ctx, sqlDB, backupDir, from, running, now)
+	name, err := writePreUpgradeSnapshot(ctx, sqlDB, backupDir, from, running, now)
 	if err != nil {
 		return err
 	}
@@ -323,7 +323,7 @@ func ensurePreUpgradeSnapshot(ctx context.Context, sqlDB *sql.DB, backupDir, run
 		return err
 	}
 	// The snapshot and the marker are down; a failed prune only leaves an extra file.
-	if err := ApplyPreUpgradeRetention(backupDir, PreUpgradeRetention); err != nil {
+	if err := applyPreUpgradeRetention(backupDir, PreUpgradeRetention); err != nil {
 		logger.Warn("backup: could not prune old pre-upgrade snapshots", "error", err)
 	}
 	return nil

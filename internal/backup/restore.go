@@ -61,7 +61,7 @@ var (
 // CreateDownloadTemp opens a uniquely-named temp file inside backupDir for the
 // fresh-backup download to stream Export into before serving it (#533), under
 // tempPrefix like every in-flight file here: never a dump name, never listed,
-// and swept by RemoveStaleTemps at boot if a crash leaves one behind. The
+// and swept by removeStaleTemps at boot if a crash leaves one behind. The
 // caller removes it once the response is written.
 func CreateDownloadTemp(backupDir string) (*os.File, error) {
 	f, err := os.CreateTemp(backupDir, tempPrefix+"download-*")
@@ -79,7 +79,7 @@ func CreateDownloadTemp(backupDir string) (*os.File, error) {
 // a successful inspect stages it; a failed inspect removes only this file.
 //
 // It uses dumps.go's tempPrefix, so a crash before restoreStage takes
-// ownership leaves a stale temp that RemoveStaleTemps sweeps at boot. The
+// ownership leaves a stale temp that removeStaleTemps sweeps at boot. The
 // prefix starts with "." and never "uruni-", so it cannot match
 // dumpNamePattern: a staged file never appears in a backup listing, is never
 // pruned by retention, and never perturbs the daily-dump change hash.
@@ -160,7 +160,7 @@ type ParsedUpload struct {
 // reading; format_version is checked next against the raw bytes, so a newer
 // or older file gets its distinct error before DisallowUnknownFields sees a
 // shape this server may not recognise; the strict decode runs once the
-// version matches; then CheckTotals, so a self-contradicting document is
+// version matches; then checkTotals, so a self-contradicting document is
 // refused with ErrTotalsMismatch before the password prompt (Restore proves
 // the same totals again against the database it fills); and every receipt
 // image is decode-checked last, one at a time, its bytes discarded after its
@@ -254,7 +254,7 @@ func ParseUpload(path string) (ParsedUpload, error) {
 	// from its transaction rows. A file torn by a write mid-export, or edited by
 	// hand, is refused here at inspect, before the password prompt. Restore
 	// proves the same totals again (verifyTotals).
-	if err := CheckTotals(doc); err != nil {
+	if err := checkTotals(doc); err != nil {
 		return ParsedUpload{}, err
 	}
 
@@ -419,7 +419,7 @@ func BuildPreview(ctx context.Context, q store.Querier, doc Document) (Preview, 
 		}
 	}
 
-	date, err := newestMoment(doc)
+	date, err := NewestDate(doc)
 	if err != nil {
 		return Preview{}, err
 	}
@@ -459,12 +459,13 @@ func BuildPreview(ctx context.Context, q store.Querier, doc Document) (Preview, 
 	return preview, nil
 }
 
-// newestMoment returns the latest timestamp Document carries (created_at, or
+// NewestDate returns the latest timestamp Document carries (created_at, or
 // a receipt's uploaded_at) as a calendar date in the file's own zone (the first
 // fund's; tz.Default for a file with no fund); see Preview.Date. A zone tz.Load
 // refuses is an error: ParseUpload already refused such a file, so this guards a
-// Document built another way.
-func newestMoment(doc Document) (string, error) {
+// Document built another way. It is the date the backup was taken, as
+// BuildPreview shows it and `uruni rebuild` prints it.
+func NewestDate(doc Document) (string, error) {
 	zone := tz.Default
 	if len(doc.Funds) > 0 {
 		zone = doc.Funds[0].TimeZone
@@ -600,7 +601,7 @@ type RestoreParams struct {
 // transaction instead.
 //
 // WritePreRestoreDump runs before the transaction opens, reads the live
-// state in its own read transaction (BuildDocument), and releases the
+// state in its own read transaction (buildDocument), and releases the
 // connection before the write transaction asks for it. Only a failure to write
 // that dump refuses the restore; an old dump it could not prune afterward is
 // logged on p.Logger and the restore goes on.

@@ -77,8 +77,8 @@ func postDuesLikeIncome(t *testing.T, writer *sql.DB, doc Document) {
 
 // TestWriteMidExportCannotTearTheDocument is #496's core claim, made
 // deterministic: the write is committed synchronously from the hook, not
-// raced. In BuildDocument's one read transaction the export keeps reading its
-// snapshot, so rows and totals describe one instant and CheckTotals passes;
+// raced. In buildDocument's one read transaction the export keeps reading its
+// snapshot, so rows and totals describe one instant and checkTotals passes;
 // the write is simply not in this backup.
 func TestWriteMidExportCannotTearTheDocument(t *testing.T) {
 	t.Parallel()
@@ -86,9 +86,9 @@ func TestWriteMidExportCannotTearTheDocument(t *testing.T) {
 	buildFixture(t, reader, t.TempDir())
 	ctx := context.Background()
 
-	before, _, err := BuildDocument(ctx, reader)
+	before, _, err := buildDocument(ctx, reader)
 	if err != nil {
-		t.Fatalf("BuildDocument(before) = %v, want no error", err)
+		t.Fatalf("buildDocument(before) = %v, want no error", err)
 	}
 
 	tx, err := reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -105,8 +105,8 @@ func TestWriteMidExportCannotTearTheDocument(t *testing.T) {
 	if got, want := len(doc.Transactions), len(before.Transactions); got != want {
 		t.Fatalf("the document holds %d transactions, want %d: a write made mid-read leaked into the snapshot", got, want)
 	}
-	if err := CheckTotals(doc); err != nil {
-		t.Errorf("CheckTotals() = %v, want nil: the rows and the totals must be one snapshot", err)
+	if err := checkTotals(doc); err != nil {
+		t.Errorf("checkTotals() = %v, want nil: the rows and the totals must be one snapshot", err)
 	}
 	if doc.Totals.Funds[0].Balance != before.Totals.Funds[0].Balance {
 		t.Errorf("fund total = %d, want the pre-write %d", doc.Totals.Funds[0].Balance, before.Totals.Funds[0].Balance)
@@ -114,22 +114,22 @@ func TestWriteMidExportCannotTearTheDocument(t *testing.T) {
 
 	// The write did land, and the next export carries it - consistently.
 	_ = tx.Rollback()
-	after, _, err := BuildDocument(ctx, reader)
+	after, _, err := buildDocument(ctx, reader)
 	if err != nil {
-		t.Fatalf("BuildDocument(after) = %v, want no error", err)
+		t.Fatalf("buildDocument(after) = %v, want no error", err)
 	}
 	if got, want := len(after.Transactions), len(before.Transactions)+1; got != want {
 		t.Errorf("the next export holds %d transactions, want %d", got, want)
 	}
-	if err := CheckTotals(after); err != nil {
-		t.Errorf("CheckTotals(after) = %v, want nil", err)
+	if err := checkTotals(after); err != nil {
+		t.Errorf("checkTotals(after) = %v, want nil", err)
 	}
 }
 
 // TestReadingWithoutATransactionTearsTheDocument is the control for the test
 // above: the same injected write and hook, read statement by statement as the
 // export did before #496. The document comes out torn (rows from before the
-// write, totals from after) and CheckTotals names it. Without this, the test
+// write, totals from after) and checkTotals names it. Without this, the test
 // above could pass for the wrong reason (a hook that never fires, a write that
 // never lands).
 func TestReadingWithoutATransactionTearsTheDocument(t *testing.T) {
@@ -138,9 +138,9 @@ func TestReadingWithoutATransactionTearsTheDocument(t *testing.T) {
 	buildFixture(t, reader, t.TempDir())
 	ctx := context.Background()
 
-	before, _, err := BuildDocument(ctx, reader)
+	before, _, err := buildDocument(ctx, reader)
 	if err != nil {
-		t.Fatalf("BuildDocument(before) = %v, want no error", err)
+		t.Fatalf("buildDocument(before) = %v, want no error", err)
 	}
 
 	hooked := &injectingQuerier{Querier: store.New(reader), inject: func() { postDuesLikeIncome(t, writer, before) }}
@@ -148,8 +148,8 @@ func TestReadingWithoutATransactionTearsTheDocument(t *testing.T) {
 	if err != nil {
 		t.Fatalf("readDocument() = %v, want no error", err)
 	}
-	if err := CheckTotals(torn); !errors.Is(err, ErrTotalsMismatch) {
-		t.Fatalf("CheckTotals(torn) = %v, want ErrTotalsMismatch: the hook must be able to tear a document that is not read in a transaction", err)
+	if err := checkTotals(torn); !errors.Is(err, ErrTotalsMismatch) {
+		t.Fatalf("checkTotals(torn) = %v, want ErrTotalsMismatch: the hook must be able to tear a document that is not read in a transaction", err)
 	}
 }
 
@@ -158,9 +158,9 @@ func TestReadingWithoutATransactionTearsTheDocument(t *testing.T) {
 func tamperedReader(t *testing.T, sqlDB *sql.DB) documentReader {
 	t.Helper()
 	return func(ctx context.Context) (Document, []store.Receipt, error) {
-		doc, receipts, err := BuildDocument(ctx, sqlDB)
+		doc, receipts, err := buildDocument(ctx, sqlDB)
 		if err != nil {
-			t.Fatalf("BuildDocument() = %v, want no error", err)
+			t.Fatalf("buildDocument() = %v, want no error", err)
 		}
 		doc.Totals.Funds[0].Balance++
 		return doc, receipts, nil
@@ -201,12 +201,12 @@ func TestDumpRefusesADocumentWhoseTotalsDisagreeWithItsRows(t *testing.T) {
 		}
 		assertDirEmpty(t, backupDir)
 	})
-	t.Run("WriteDailyIfNeeded", func(t *testing.T) {
+	t.Run("writeDailyIfNeeded", func(t *testing.T) {
 		t.Parallel()
 		backupDir := t.TempDir()
-		name, written, err := writeDailyIfNeeded(ctx, read, assembleZip, nil, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 30, 10, 0, 0))
+		name, written, err := writeDailyIfNeededWith(ctx, read, assembleZip, nil, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 30, 10, 0, 0))
 		if !errors.Is(err, ErrTotalsMismatch) || written {
-			t.Fatalf("writeDailyIfNeeded() = (%q, %v, %v), want (_, false, ErrTotalsMismatch)", name, written, err)
+			t.Fatalf("writeDailyIfNeededWith() = (%q, %v, %v), want (_, false, ErrTotalsMismatch)", name, written, err)
 		}
 		assertDirEmpty(t, backupDir)
 	})

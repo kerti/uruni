@@ -196,6 +196,3 @@ func copyAside(ops atomicOps, src, dst string) error {
 	}
 	return nil
 }
-
-// NewestDate is the date the backup was taken, as BuildPreview shows it.
-func NewestDate(doc Document) (string, error) { return newestMoment(doc) }

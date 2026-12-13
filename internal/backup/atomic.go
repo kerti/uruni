@@ -25,7 +25,7 @@ var osAtomicOps = atomicOps{
 }
 
 // WriteFileAtomic is the one durable-write shape every file this app must not
-// lose goes through: dump zips (writeDump, writeDailyIfNeeded), receipt
+// lose goes through: dump zips (writeDump, writeDailyIfNeededWith), receipt
 // uploads (internal/http) and receipts restored from a backup. fill writes the
 // content into a temp file created in dir (a rename across filesystems is not
 // atomic); the temp file is then

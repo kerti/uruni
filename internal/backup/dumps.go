@@ -1,6 +1,6 @@
 // dumps.go adds the daily server-side copy ADR-012 and ADR-013 describe, on
 // top of export.go's document and zip. Nothing here writes to the database
-// (as in export.go): it reads through BuildDocument and streams zip files
+// (as in export.go): it reads through buildDocument and streams zip files
 // (assembleZip) into URUNI_BACKUP_DIR.
 //
 // (A blank line separates this from `package backup` so revive does not read
@@ -55,7 +55,7 @@ const (
 
 // dumpNamePattern is the one definition of a dump's filename. ListDumps,
 // ValidDumpName (the download route's path-traversal guard) and
-// ApplyRetention (which must touch nothing this package did not write) all
+// applyRetention (which must touch nothing this package did not write) all
 // go through it.
 //
 // uruni-<date>-<time>[-<zone token>]-<kind>-fv<format version>-<hash12>.zip,
@@ -72,8 +72,8 @@ const (
 //   - kind: "daily" or "pre-restore", so retention can group by kind from
 //     the name alone.
 //   - format version: readable without opening the zip, so
-//     NeedsFormatVersionDump does not unzip every dump once per boot.
-//   - a 12-hex-char prefix of ChangeHash: lets ListDumps compare "did the
+//     needsFormatVersionDump does not unzip every dump once per boot.
+//   - a 12-hex-char prefix of changeHash: lets ListDumps compare "did the
 //     fund change since the last daily dump" without re-hashing old dumps.
 //
 // The character classes contain no path separator and no "..", so a full
@@ -123,14 +123,14 @@ func InstanceZone(ctx context.Context, q store.Querier) (string, error) {
 	return funds[0].TimeZone, nil
 }
 
-// hashPrefixLen is how much of ChangeHash's sha256 hex digest goes into a
+// hashPrefixLen is how much of changeHash's sha256 hex digest goes into a
 // dump's filename (BuildDumpName), the one place the truncation happens.
 // Every comparison against a hash parsed from a filename must go through
 // shortHash, or a 12-character prefix is compared with a 64-character digest
 // and never matches.
 const hashPrefixLen = 12
 
-// shortHash truncates ChangeHash's digest to the length a filename carries
+// shortHash truncates changeHash's digest to the length a filename carries
 // (dumpNamePattern's last group), so comparisons are between equal-length
 // values.
 func shortHash(hash string) string {
@@ -143,7 +143,7 @@ func shortHash(hash string) string {
 // BuildDumpName renders a DumpInfo's filename; see dumpNamePattern. when is
 // stamped in zone, one of tz.Names() (any other panics: every caller takes it
 // from a fund row or tz.Default).
-// hash is ChangeHash's full hex digest; only shortHash's prefix goes in the name.
+// hash is changeHash's full hex digest; only shortHash's prefix goes in the name.
 func BuildDumpName(when time.Time, zone string, kind Kind, formatVersion int64, hash string) string {
 	loc, err := tz.Load(zone)
 	if err != nil {
@@ -157,11 +157,11 @@ func BuildDumpName(when time.Time, zone string, kind Kind, formatVersion int64, 
 	return fmt.Sprintf("uruni-%s-%s%s-%s-fv%d-%s.zip", t.Format("20060102"), t.Format("150405"), token, kind, formatVersion, shortHash(hash))
 }
 
-// ParseDumpName is BuildDumpName's inverse. ok is false for anything that
+// parseDumpName is BuildDumpName's inverse. ok is false for anything that
 // does not fully match dumpNamePattern: a foreign file in the backup
 // directory, a half-written temp file a crash left behind, or a name from a
 // differently-shaped future version.
-func ParseDumpName(name string) (DumpInfo, bool) {
+func parseDumpName(name string) (DumpInfo, bool) {
 	m := dumpNamePattern.FindStringSubmatch(name)
 	if m == nil {
 		return DumpInfo{}, false
@@ -205,7 +205,7 @@ func ListDumps(backupDir string) ([]DumpInfo, error) {
 		if e.IsDir() {
 			continue
 		}
-		info, ok := ParseDumpName(e.Name())
+		info, ok := parseDumpName(e.Name())
 		if !ok {
 			continue
 		}
@@ -221,7 +221,7 @@ func ListDumps(backupDir string) ([]DumpInfo, error) {
 	return dumps, nil
 }
 
-// ChangeHash is the change-only check (ADR-012: "a hash of uruni.json plus
+// changeHash is the change-only check (ADR-012: "a hash of uruni.json plus
 // the receipt file list"): the exact bytes uruni.json is marshaled to
 // (docBytes, from marshalDocument, the same bytes the zip holds), plus which
 // of the document's receipt files are missing from the uploads volume
@@ -235,7 +235,7 @@ func ListDumps(backupDir string) ([]DumpInfo, error) {
 // still a real change to what the next dump holds. Receipt contents are not
 // hashed: a stored receipt is written once under a fresh random name and
 // never rewritten (ADR-011), so its name identifies its bytes.
-func ChangeHash(docBytes []byte, missing []string) string {
+func changeHash(docBytes []byte, missing []string) string {
 	sorted := append([]string(nil), missing...)
 	sort.Strings(sorted)
 
@@ -262,13 +262,13 @@ type dumpPlan struct {
 
 // planDump is the cheap half of every producer, and the only part the hourly
 // scheduler runs on an unchanged fund. The document is read in one
-// transaction (BuildDocument), then, before any zip is built or file
-// touched, its totals are recomputed from its rows (CheckTotals, #496): a
+// transaction (buildDocument), then, before any zip is built or file
+// touched, its totals are recomputed from its rows (checkTotals, #496): a
 // self-contradicting document is refused, so a bad dump is never written and
 // the caller's error log is the operator's signal. Restore is the worst
 // moment to learn a backup was torn; this is the cheapest.
 //
-// The hash is ChangeHash over the document bytes and the receipts whose file
+// The hash is changeHash over the document bytes and the receipts whose file
 // is missing from the uploads volume, found by os.Stat. Receipt paths are
 // inside docBytes, so a receipt added, removed or replaced changes the hash
 // through the document; the stat adds the one fact the document cannot carry.
@@ -277,7 +277,7 @@ func planDump(ctx context.Context, read documentReader, uploadsDir string) (dump
 	if err != nil {
 		return dumpPlan{}, err
 	}
-	if err := CheckTotals(doc); err != nil {
+	if err := checkTotals(doc); err != nil {
 		return dumpPlan{}, fmt.Errorf("backup: refusing to write a document that disagrees with its own totals: %w", err)
 	}
 	docBytes, err := marshalDocument(doc)
@@ -288,7 +288,7 @@ func planDump(ctx context.Context, read documentReader, uploadsDir string) (dump
 	if err != nil {
 		return dumpPlan{}, err
 	}
-	return dumpPlan{doc: doc, docBytes: docBytes, receipts: receipts, missing: missing, hash: ChangeHash(docBytes, missing)}, nil
+	return dumpPlan{doc: doc, docBytes: docBytes, receipts: receipts, missing: missing, hash: changeHash(docBytes, missing)}, nil
 }
 
 // missingReceipts names the receipts whose file is absent from uploadsDir, by
@@ -321,16 +321,16 @@ func (p dumpPlan) writeTo(assemble zipAssembler, uploadsDir, backupDir, name str
 	})
 }
 
-// tempPrefix names writeThenRename's in-flight files. RemoveStaleTemps
+// tempPrefix names writeThenRename's in-flight files. removeStaleTemps
 // matches exactly this prefix.
 const tempPrefix = ".uruni-backup-tmp-"
 
-// RemoveStaleTemps deletes what a crash between writeThenRename's write and
+// removeStaleTemps deletes what a crash between writeThenRename's write and
 // rename leaves behind: regular files in backupDir with tempPrefix, nothing
 // else. Called only at boot, before EnsureBootDump and RunScheduler, so no
 // write of this process can be in flight. It returns how many it removed; a
 // file it cannot remove is an error.
-func RemoveStaleTemps(backupDir string) (int, error) {
+func removeStaleTemps(backupDir string) (int, error) {
 	entries, err := os.ReadDir(backupDir)
 	if err != nil {
 		return 0, fmt.Errorf("backup: reading %s: %w", backupDir, err)
@@ -361,7 +361,7 @@ func writeThenRename(backupDir, name string, fill func(io.Writer) error) error {
 }
 
 // WriteDump writes one fresh dump of kind unconditionally; the change-only
-// check is WriteDailyIfNeeded's job. The boot-time format-version dump and
+// check is writeDailyIfNeeded's job. The boot-time format-version dump and
 // the restore safety net call this because both always want a fresh dump.
 func WriteDump(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, kind Kind, now time.Time) (name string, err error) {
 	zone, err := InstanceZone(ctx, store.New(sqlDB))
@@ -388,7 +388,7 @@ func writeDump(ctx context.Context, read documentReader, assemble zipAssembler, 
 	return name, nil
 }
 
-// WriteDailyIfNeeded is the scheduler's tick (scheduler.go): write a fresh
+// writeDailyIfNeeded is the scheduler's tick (scheduler.go): write a fresh
 // "daily" dump exactly when both are true -
 //
 //  1. no daily dump exists yet for today in the fund's zone (not the most
@@ -397,7 +397,7 @@ func writeDump(ctx context.Context, read documentReader, assemble zipAssembler, 
 //     zone the fund has now, so a zone change never makes yesterday evening's
 //     dump count as today's); and
 //  2. the fund has changed since the most recent daily dump of any date
-//     (ChangeHash against that DumpInfo's Hash, parsed from its filename,
+//     (changeHash against that DumpInfo's Hash, parsed from its filename,
 //     never recomputed from the old dump).
 //
 // Both, not either: a restart on a day nothing changed since yesterday's dump
@@ -405,15 +405,15 @@ func writeDump(ctx context.Context, read documentReader, assemble zipAssembler, 
 // that changed twice in a day still gets one daily dump.
 //
 // A write that happens ends by pruning (pruneAfterWrite): the caller never
-// calls ApplyRetention itself, and a prune that fails is logged on logger, not
+// calls applyRetention itself, and a prune that fails is logged on logger, not
 // returned, because the dump it follows exists. logger must not be nil.
-func WriteDailyIfNeeded(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, now time.Time, logger *slog.Logger) (name string, written bool, err error) {
+func writeDailyIfNeeded(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, now time.Time, logger *slog.Logger) (name string, written bool, err error) {
 	zone, err := InstanceZone(ctx, store.New(sqlDB))
 	if err != nil {
 		return "", false, err
 	}
 	check := func(ctx context.Context) error { return db.QuickCheck(ctx, sqlDB) }
-	name, written, err = writeDailyIfNeeded(ctx, readDocumentFrom(sqlDB), assembleZip, check, uploadsDir, backupDir, zone, now)
+	name, written, err = writeDailyIfNeededWith(ctx, readDocumentFrom(sqlDB), assembleZip, check, uploadsDir, backupDir, zone, now)
 	if err != nil || !written {
 		return name, written, err
 	}
@@ -421,10 +421,10 @@ func WriteDailyIfNeeded(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDi
 	return name, true, nil
 }
 
-// writeDailyIfNeeded is WriteDailyIfNeeded over an injectable document reader,
+// writeDailyIfNeededWith is writeDailyIfNeeded over an injectable document reader,
 // zip assembler and integrity check (nil skips the check), with the fund's zone
 // already resolved.
-func writeDailyIfNeeded(ctx context.Context, read documentReader, assemble zipAssembler, check func(context.Context) error, uploadsDir, backupDir, zone string, now time.Time) (name string, written bool, err error) {
+func writeDailyIfNeededWith(ctx context.Context, read documentReader, assemble zipAssembler, check func(context.Context) error, uploadsDir, backupDir, zone string, now time.Time) (name string, written bool, err error) {
 	loc, err := tz.Load(zone)
 	if err != nil {
 		return "", false, fmt.Errorf("backup: %w", err)
@@ -478,7 +478,7 @@ func writeDailyIfNeeded(ctx context.Context, read documentReader, assemble zipAs
 // before it changes a row. Restore calls it before its transaction opens,
 // and `migrate down` before it rolls a step back. Unconditional, like
 // WriteDump, and it ends by pruning (pruneAfterWrite) so callers need not know
-// about ApplyRetention. A prune that fails is logged on logger and never
+// about applyRetention. A prune that fails is logged on logger and never
 // returned: once the dump is on disk the safety net exists, and an old dump
 // that cannot be deleted must not refuse the restore or rollback it was taken
 // for. An error here means no dump was written. logger must not be nil.
@@ -491,30 +491,30 @@ func WritePreRestoreDump(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupD
 	return name, nil
 }
 
-// removeOldDump deletes one dump file for ApplyRetention. It is os.Remove; a
+// removeOldDump deletes one dump file for applyRetention. It is os.Remove; a
 // variable only so a test can make one deletion fail, which no portable
 // filesystem trick does for a file its own process just created in a directory
 // it can write (ListDumps skips directories, and the write that precedes every
 // prune needs the same directory permission a delete does).
 var removeOldDump = os.Remove
 
-// pruneAfterWrite is the one prune every dump write ends with: ApplyRetention
+// pruneAfterWrite is the one prune every dump write ends with: applyRetention
 // at the standing quotas. A failure is a warning, never the write's failure:
 // the dump the caller asked for exists, repeated failures only pile dumps up
 // and keep warning, and a full disk fails the next write itself. logger must
 // not be nil.
 func pruneAfterWrite(backupDir string, logger *slog.Logger) {
-	if err := ApplyRetention(backupDir, DailyRetention, PreRestoreRetention); err != nil {
+	if err := applyRetention(backupDir, DailyRetention, PreRestoreRetention); err != nil {
 		logger.Warn("backup: pruning old dumps failed", "error", err, "backup_dir", backupDir)
 	}
 }
 
-// NeedsFormatVersionDump is serve's boot check (ADR-012: serve writes a fresh
+// needsFormatVersionDump is serve's boot check (ADR-012: serve writes a fresh
 // dump at boot when the newest dump's format_version differs from its own, so
 // a restorable backup in the current format always exists): true when
 // backupDir holds no dump, or the newest dump on disk (by write time, any
 // kind) was written by a different FormatVersion.
-func NeedsFormatVersionDump(backupDir string) (bool, error) {
+func needsFormatVersionDump(backupDir string) (bool, error) {
 	dumps, err := ListDumps(backupDir)
 	if err != nil {
 		return false, err
@@ -525,11 +525,11 @@ func NeedsFormatVersionDump(backupDir string) (bool, error) {
 	return dumps[0].FormatVersion != FormatVersion, nil
 }
 
-// ApplyRetention deletes every dump beyond each kind's quota, newest kept:
+// applyRetention deletes every dump beyond each kind's quota, newest kept:
 // dailyKeep for KindDaily, preRestoreKeep for KindPreRestore (ADR-012). It
 // only removes names ListDumps matched against dumpNamePattern, never globs,
 // so a foreign file in backupDir is safe.
-func ApplyRetention(backupDir string, dailyKeep, preRestoreKeep int) error {
+func applyRetention(backupDir string, dailyKeep, preRestoreKeep int) error {
 	dumps, err := ListDumps(backupDir) // newest first
 	if err != nil {
 		return err
@@ -551,7 +551,7 @@ func ApplyRetention(backupDir string, dailyKeep, preRestoreKeep int) error {
 }
 
 // EnsureBootDump is serve's boot-time call (cmd/uruni/main.go): write a fresh
-// dump, then prune (pruneAfterWrite), when NeedsFormatVersionDump says the
+// dump, then prune (pruneAfterWrite), when needsFormatVersionDump says the
 // newest one (or none) is not in the running binary's format. It returns an
 // error only when the dump was not written; a prune that fails is logged on
 // logger as a warning, not returned. main.go treats the error as non-fatal,
@@ -561,13 +561,13 @@ func EnsureBootDump(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir st
 	// Also sweeps any restore-staging file a restart between an inspect and its
 	// confirm left behind: CreateRestoreStagingTemp uses tempPrefix, so a
 	// leftover stage is just another interrupted write.
-	if removed, err := RemoveStaleTemps(backupDir); err != nil {
+	if removed, err := removeStaleTemps(backupDir); err != nil {
 		logger.Warn("backup: could not clear stale temp files", "error", err)
 	} else if removed > 0 {
 		logger.Info("backup: removed temp files left by an interrupted dump", "count", removed)
 	}
 
-	needed, err := NeedsFormatVersionDump(backupDir)
+	needed, err := needsFormatVersionDump(backupDir)
 	if err != nil {
 		return err
 	}
@@ -578,7 +578,7 @@ func EnsureBootDump(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir st
 	if err != nil {
 		return err
 	}
-	// One message for both triggers NeedsFormatVersionDump covers, so the log
+	// One message for both triggers needsFormatVersionDump covers, so the log
 	// never says a version changed when none did.
 	logger.Info("wrote boot backup dump (none yet in the current format)", "name", name, "format_version", FormatVersion)
 	pruneAfterWrite(backupDir, logger)

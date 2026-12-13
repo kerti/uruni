@@ -125,9 +125,9 @@ func TestRestoreRoundTripCarriesReversalsAcrossPosAndOutOfOrder(t *testing.T) {
 	restoreOrFatal(t, destDB, t.TempDir(), t.TempDir(), parsed)
 
 	assertBalancesMatch(t, destDB, wantDoc)
-	gotDoc, _, err := BuildDocument(context.Background(), destDB)
+	gotDoc, _, err := buildDocument(context.Background(), destDB)
 	if err != nil {
-		t.Fatalf("BuildDocument(dest) = %v, want no error", err)
+		t.Fatalf("buildDocument(dest) = %v, want no error", err)
 	}
 	assertDocumentsEqual(t, gotDoc, wantDoc)
 
@@ -151,9 +151,9 @@ func TestRestoreRefusesAReversalTheTriggerRejects(t *testing.T) {
 	srcUploads := t.TempDir()
 	buildFixture(t, srcDB, srcUploads)
 	useARealReceiptImage(t, srcUploads)
-	doc, receipts, err := BuildDocument(context.Background(), srcDB)
+	doc, receipts, err := buildDocument(context.Background(), srcDB)
 	if err != nil {
-		t.Fatalf("BuildDocument() = %v, want no error", err)
+		t.Fatalf("buildDocument() = %v, want no error", err)
 	}
 
 	// The golden's ordinary reversal is the last row. Make it go the same way as
@@ -169,9 +169,9 @@ func TestRestoreRefusesAReversalTheTriggerRejects(t *testing.T) {
 	}
 	doc.Totals = totals
 
-	zipBytes, _, _, err := BuildZip(doc, receipts, srcUploads)
+	zipBytes, _, _, err := buildZip(doc, receipts, srcUploads)
 	if err != nil {
-		t.Fatalf("BuildZip() = %v, want no error", err)
+		t.Fatalf("buildZip() = %v, want no error", err)
 	}
 	parsed, err := parseUploadBytes(t, zipBytes)
 	if err != nil {

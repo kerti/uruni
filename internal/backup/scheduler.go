@@ -15,7 +15,7 @@ import (
 // yet". An hour, not 24h: a fixed 24h ticker anchored at process start drifts
 // from local midnight over restarts and never re-aligns after downtime
 // (ADR-013 accepts that scheduled work pauses when the app is down, but
-// resuming promptly matters). Hourly polling against WriteDailyIfNeeded's
+// resuming promptly matters). Hourly polling against writeDailyIfNeeded's
 // idempotent "does today have a dump" check makes a restart notice the gap
 // within the hour.
 const schedulerInterval = time.Hour
@@ -26,7 +26,7 @@ const schedulerInterval = time.Hour
 // HTTP server.
 //
 // It never overlaps itself, by construction not a mutex: one goroutine runs
-// one sequential loop, and each tick's work (WriteDailyIfNeeded, which
+// one sequential loop, and each tick's work (writeDailyIfNeeded, which
 // prunes after a write it makes) completes before the loop waits again. A slow tick delays
 // the next; time.Ticker drops undeliverable ticks rather than queue them.
 //
@@ -47,7 +47,7 @@ const schedulerInterval = time.Hour
 // would take the whole process down, request handlers and all.
 func RunScheduler(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, logger *slog.Logger) {
 	tick := func() {
-		name, written, err := WriteDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, time.Now(), logger)
+		name, written, err := writeDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, time.Now(), logger)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				// Shutdown cut the tick short; the next boot's dump picks the day up.
@@ -73,7 +73,7 @@ func RunScheduler(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir stri
 func runLoop(ctx context.Context, interval time.Duration, tick func(), logger *slog.Logger) {
 	// Fires once immediately, not only on the first hourly tick: a treasurer who
 	// restarts after days down should not wait up to an hour for the day's dump.
-	// WriteDailyIfNeeded is cheap when there is nothing to do (one directory
+	// writeDailyIfNeeded is cheap when there is nothing to do (one directory
 	// listing, no write) and idempotent either way.
 	safeTick(tick, logger)
 

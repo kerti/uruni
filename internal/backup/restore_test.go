@@ -38,18 +38,18 @@ func realJPEGBytes(t testing.TB) []byte {
 }
 
 // exportFixture is the golden test's recipe (golden_test.go): a deterministic
-// fund built through store.Queries, exported through BuildDocument/BuildZip,
+// fund built through store.Queries, exported through buildDocument/buildZip,
 // ready to feed back into ParseUpload/Restore as if just uploaded.
 func exportFixture(t *testing.T, sqlDB *sql.DB, uploadsDir string) (zipBytes []byte, doc Document) {
 	t.Helper()
 	ctx := context.Background()
-	doc, receipts, err := BuildDocument(ctx, sqlDB)
+	doc, receipts, err := buildDocument(ctx, sqlDB)
 	if err != nil {
-		t.Fatalf("BuildDocument() = %v, want no error", err)
+		t.Fatalf("buildDocument() = %v, want no error", err)
 	}
-	zipBytes, _, _, err = BuildZip(doc, receipts, uploadsDir)
+	zipBytes, _, _, err = buildZip(doc, receipts, uploadsDir)
 	if err != nil {
-		t.Fatalf("BuildZip() = %v, want no error", err)
+		t.Fatalf("buildZip() = %v, want no error", err)
 	}
 	return zipBytes, doc
 }
@@ -159,9 +159,9 @@ func TestRestoreRoundTripGoldenFixture(t *testing.T) {
 	assertBalancesMatch(t, destDB, wantDoc)
 
 	ctx := context.Background()
-	gotDoc, _, err := BuildDocument(ctx, destDB)
+	gotDoc, _, err := buildDocument(ctx, destDB)
 	if err != nil {
-		t.Fatalf("BuildDocument(dest) = %v, want no error", err)
+		t.Fatalf("buildDocument(dest) = %v, want no error", err)
 	}
 	assertDocumentsEqual(t, gotDoc, wantDoc)
 
@@ -217,9 +217,9 @@ func TestRestoreRoundTripWithClosedEnvelope(t *testing.T) {
 	restoreOrFatal(t, destDB, t.TempDir(), t.TempDir(), parsed)
 
 	assertBalancesMatch(t, destDB, wantDoc)
-	gotDoc, _, err := BuildDocument(context.Background(), destDB)
+	gotDoc, _, err := buildDocument(context.Background(), destDB)
 	if err != nil {
-		t.Fatalf("BuildDocument(dest) = %v, want no error", err)
+		t.Fatalf("buildDocument(dest) = %v, want no error", err)
 	}
 	assertDocumentsEqual(t, gotDoc, wantDoc)
 }
@@ -258,8 +258,8 @@ func minimalDocJSON(t testing.TB, formatVersion int64) []byte {
 }
 
 // zipOf builds a zip in memory holding jsonBytes under uruni.json plus one
-// entry per key in receipts, the shape BuildZip produces, built by hand so a
-// refusal test can hand it what BuildZip never writes (an unknown field, a
+// entry per key in receipts, the shape buildZip produces, built by hand so a
+// refusal test can hand it what buildZip never writes (an unknown field, a
 // bad image, a mismatched format_version, junk entries).
 // parseUploadBytes stands in for the staging file stageAndInspect
 // (internal/http/restore.go) writes: tests build zips in memory, but
@@ -657,7 +657,7 @@ func TestRestoreClearsIdempotencyKeys(t *testing.T) {
 }
 
 // TestRestoreRecreatesImmutableTriggers is the drift guard immutableTriggers
-// promises: after a restore, each of the eight recreated triggers still
+// promises: after a restore, each of the ten recreated triggers still
 // refuses the same update/delete with the same message.
 func TestRestoreRecreatesImmutableTriggers(t *testing.T) {
 	t.Parallel()
@@ -841,8 +841,8 @@ func TestBuildPreviewReportsKeptRemovedAndAddedFunds(t *testing.T) {
 // for a document with no rows.
 func TestNewestMomentPicksTheLatestRowOfAnyTable(t *testing.T) {
 	t.Parallel()
-	if got, err := newestMoment(Document{}); err != nil || got != "" {
-		t.Errorf("newestMoment(empty) = (%q, %v), want empty", got, err)
+	if got, err := NewestDate(Document{}); err != nil || got != "" {
+		t.Errorf("NewestDate(empty) = (%q, %v), want empty", got, err)
 	}
 
 	// 2026-09-30 23:30 UTC is already 1 October in Jakarta (UTC+7).
@@ -878,8 +878,8 @@ func TestNewestMomentPicksTheLatestRowOfAnyTable(t *testing.T) {
 			if doc.Funds == nil {
 				doc.Funds = []Fund{{ID: 1, TimeZone: tz.Jakarta}}
 			}
-			if got, err := newestMoment(doc); err != nil || got != "2026-10-01" {
-				t.Errorf("newestMoment() = (%q, %v), want %q", got, err, "2026-10-01")
+			if got, err := NewestDate(doc); err != nil || got != "2026-10-01" {
+				t.Errorf("NewestDate() = (%q, %v), want %q", got, err, "2026-10-01")
 			}
 		})
 	}
@@ -894,8 +894,8 @@ func TestNewestMomentReadsTheFilesOwnZone(t *testing.T) {
 	instant := time.Date(2026, 9, 30, 22, 30, 0, 0, jakarta).Unix() // 22:30 WIB = 23:30 WITA = 00:30 WIT
 	for zone, want := range map[string]string{tz.Jakarta: "2026-09-30", tz.Makassar: "2026-09-30", tz.Jayapura: "2026-10-01"} {
 		doc := Document{Funds: []Fund{{ID: 1, TimeZone: zone, CreatedAt: instant}}}
-		if got, err := newestMoment(doc); err != nil || got != want {
-			t.Errorf("%s: newestMoment() = (%q, %v), want %q", zone, got, err, want)
+		if got, err := NewestDate(doc); err != nil || got != want {
+			t.Errorf("%s: NewestDate() = (%q, %v), want %q", zone, got, err, want)
 		}
 		if got, err := NewestDate(doc); err != nil || got != want {
 			t.Errorf("%s: NewestDate() = (%q, %v), want %q", zone, got, err, want)
@@ -903,8 +903,8 @@ func TestNewestMomentReadsTheFilesOwnZone(t *testing.T) {
 	}
 	for _, bad := range []string{"", "UTC", "Asia/Tokyo"} {
 		doc := Document{Funds: []Fund{{ID: 1, TimeZone: bad, CreatedAt: instant}}}
-		if got, err := newestMoment(doc); err == nil {
-			t.Errorf("zone %q: newestMoment() = %q, want an error", bad, got)
+		if got, err := NewestDate(doc); err == nil {
+			t.Errorf("zone %q: NewestDate() = %q, want an error", bad, got)
 		}
 	}
 }

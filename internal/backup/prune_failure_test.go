@@ -35,7 +35,7 @@ func seedStubDumps(t *testing.T, dir string, kind Kind, count int, formatVersion
 	names := make([]string, 0, count)
 	for day := 1; day <= count; day++ {
 		name := stubDumpName(kind, day, formatVersion, day)
-		if _, ok := ParseDumpName(name); !ok {
+		if _, ok := parseDumpName(name); !ok {
 			t.Fatalf("stub name %q is not a valid dump name", name)
 		}
 		writeDumpFile(t, dir, name)
@@ -44,7 +44,7 @@ func seedStubDumps(t *testing.T, dir string, kind Kind, count int, formatVersion
 	return names
 }
 
-// failRemovingOnly makes ApplyRetention's deletion of the file called name fail
+// failRemovingOnly makes applyRetention's deletion of the file called name fail
 // with a permission error for the rest of the test; every other deletion is the
 // real one.
 func failRemovingOnly(t *testing.T, name string) {
@@ -151,9 +151,9 @@ func TestWriteDailyIfNeededSucceedsWhenAnOldDumpCannotBePruned(t *testing.T) {
 	failRemovingOnly(t, old[0])
 	logger, logs := capturedLogger()
 
-	name, written, err := WriteDailyIfNeeded(context.Background(), sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 30, 12, 0, 0), logger)
+	name, written, err := writeDailyIfNeeded(context.Background(), sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 30, 12, 0, 0), logger)
 	if err != nil || !written {
-		t.Fatalf("WriteDailyIfNeeded() = (%q, %v, %v), want (name, true, nil)", name, written, err)
+		t.Fatalf("writeDailyIfNeeded() = (%q, %v, %v), want (name, true, nil)", name, written, err)
 	}
 	assertExists(t, backupDir, name, true)
 	assertExists(t, backupDir, old[0], true)
@@ -165,7 +165,7 @@ func TestEnsureBootDumpSucceedsWhenAnOldDumpCannotBePruned(t *testing.T) {
 	uploadsDir := t.TempDir()
 	buildFixture(t, sqlDB, uploadsDir)
 	backupDir := t.TempDir()
-	// A newer format on disk makes NeedsFormatVersionDump true.
+	// A newer format on disk makes needsFormatVersionDump true.
 	old := seedStubDumps(t, backupDir, KindDaily, DailyRetention, FormatVersion+1)
 	failRemovingOnly(t, old[0])
 	logger, logs := capturedLogger()
@@ -188,7 +188,7 @@ func TestEnsureBootDumpSucceedsWhenAnOldDumpCannotBePruned(t *testing.T) {
 }
 
 // With deletion working, each write path still enforces its quota: the
-// scheduler and boot no longer call ApplyRetention themselves, so the writes
+// scheduler and boot no longer call applyRetention themselves, so the writes
 // have to.
 
 func TestWriteDailyIfNeededPrunesAfterItsWrite(t *testing.T) {
@@ -201,9 +201,9 @@ func TestWriteDailyIfNeededPrunesAfterItsWrite(t *testing.T) {
 	preRestore := seedStubDumps(t, backupDir, KindPreRestore, PreRestoreRetention, FormatVersion)
 	logger, logs := capturedLogger()
 
-	name, written, err := WriteDailyIfNeeded(context.Background(), sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 30, 12, 0, 0), logger)
+	name, written, err := writeDailyIfNeeded(context.Background(), sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 30, 12, 0, 0), logger)
 	if err != nil || !written {
-		t.Fatalf("WriteDailyIfNeeded() = (%q, %v, %v), want (name, true, nil)", name, written, err)
+		t.Fatalf("writeDailyIfNeeded() = (%q, %v, %v), want (name, true, nil)", name, written, err)
 	}
 	assertExists(t, backupDir, name, true)
 	assertExists(t, backupDir, old[0], false) // the eighth daily is over quota
@@ -247,13 +247,13 @@ func TestWriteDailyIfNeededThatWritesNothingDoesNotPrune(t *testing.T) {
 	backupDir := t.TempDir()
 	logger, _ := capturedLogger()
 	now := jakartaTime(2026, 9, 30, 12, 0, 0)
-	if _, written, err := WriteDailyIfNeeded(context.Background(), sqlDB, uploadsDir, backupDir, now, logger); err != nil || !written {
-		t.Fatalf("first WriteDailyIfNeeded() = (%v, %v), want (true, nil)", written, err)
+	if _, written, err := writeDailyIfNeeded(context.Background(), sqlDB, uploadsDir, backupDir, now, logger); err != nil || !written {
+		t.Fatalf("first writeDailyIfNeeded() = (%v, %v), want (true, nil)", written, err)
 	}
 	// Over quota by one, but today already has its dump, so nothing is written.
 	seedStubDumps(t, backupDir, KindPreRestore, PreRestoreRetention+1, FormatVersion)
-	if _, written, err := WriteDailyIfNeeded(context.Background(), sqlDB, uploadsDir, backupDir, now.Add(time.Hour), logger); err != nil || written {
-		t.Fatalf("second WriteDailyIfNeeded() = (%v, %v), want (false, nil)", written, err)
+	if _, written, err := writeDailyIfNeeded(context.Background(), sqlDB, uploadsDir, backupDir, now.Add(time.Hour), logger); err != nil || written {
+		t.Fatalf("second writeDailyIfNeeded() = (%v, %v), want (false, nil)", written, err)
 	}
 	assertExists(t, backupDir, stubDumpName(KindPreRestore, 1, FormatVersion, 1), true)
 }

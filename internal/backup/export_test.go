@@ -22,7 +22,7 @@ import (
 // TestBuildDocumentTotalsMatchLedgerBalances is CLAUDE.md rules 1 and 2 and
 // ADR-012's "a restore proves its numbers" on the export side: the totals
 // block equals an independent read of the ledger calls the home screen uses,
-// never a figure summed by hand here or in BuildDocument.
+// never a figure summed by hand here or in buildDocument.
 func TestBuildDocumentTotalsMatchLedgerBalances(t *testing.T) {
 	t.Parallel()
 	sqlDB := newTestDB(t)
@@ -30,9 +30,9 @@ func TestBuildDocumentTotalsMatchLedgerBalances(t *testing.T) {
 	ctx := context.Background()
 	l := ledger.New(sqlDB)
 
-	doc, _, err := BuildDocument(ctx, sqlDB)
+	doc, _, err := buildDocument(ctx, sqlDB)
 	if err != nil {
-		t.Fatalf("BuildDocument() = %v, want no error", err)
+		t.Fatalf("buildDocument() = %v, want no error", err)
 	}
 
 	if len(doc.Totals.Funds) != 1 {
@@ -105,9 +105,9 @@ func TestBuildDocumentExcludesSession(t *testing.T) {
 		t.Fatalf("CreateIdempotencyKey: %v", err)
 	}
 
-	doc, _, err := BuildDocument(ctx, sqlDB)
+	doc, _, err := buildDocument(ctx, sqlDB)
 	if err != nil {
-		t.Fatalf("BuildDocument() = %v, want no error", err)
+		t.Fatalf("buildDocument() = %v, want no error", err)
 	}
 
 	out, err := json.Marshal(doc)

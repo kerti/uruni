@@ -79,7 +79,7 @@ func (a *api) listBackups(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Always an array, never "null", for an instance with no dumps (as
-	// getBalances and BuildDocument's slices).
+	// getBalances and backup.buildDocument's slices).
 	items := make([]backupListItem, 0, len(dumps))
 	for _, d := range dumps {
 		info, err := os.Stat(filepath.Join(a.backupDir, d.Name))

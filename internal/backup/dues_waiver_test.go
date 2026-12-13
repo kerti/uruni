@@ -39,9 +39,9 @@ func TestWaiversRoundTripThroughABackup(t *testing.T) {
 	}
 	restoreOrFatal(t, destDB, t.TempDir(), t.TempDir(), parsed)
 
-	got, _, err := BuildDocument(ctx, destDB)
+	got, _, err := buildDocument(ctx, destDB)
 	if err != nil {
-		t.Fatalf("BuildDocument(dest) = %v", err)
+		t.Fatalf("buildDocument(dest) = %v", err)
 	}
 	if !reflect.DeepEqual(got.DuesWaivers, want.DuesWaivers) {
 		t.Errorf("restored waivers = %+v, want %+v (the destination's own waiver replaced)", got.DuesWaivers, want.DuesWaivers)
@@ -81,7 +81,7 @@ func TestAFileWithoutTheWaiversArrayRestoresWithNone(t *testing.T) {
 	destDB := newTestDB(t)
 	restoreOrFatal(t, destDB, t.TempDir(), t.TempDir(), parsed)
 
-	got, _, err := BuildDocument(ctx, destDB)
+	got, _, err := buildDocument(ctx, destDB)
 	if err != nil {
 		t.Fatal(err)
 	}
