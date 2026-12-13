@@ -791,19 +791,6 @@ func TestRebuildUsage(t *testing.T) {
 	}
 }
 
-func TestFormatRupiah(t *testing.T) {
-	t.Parallel()
-	for in, want := range map[int64]string{
-		0: "Rp0", 7: "Rp7", 999: "Rp999", 1000: "Rp1.000", 1_150_000: "Rp1.150.000",
-		-40_000: "-Rp40.000", 9_223_372_036_854_775_807: "Rp9.223.372.036.854.775.807",
-		-9_223_372_036_854_775_808: "-Rp9.223.372.036.854.775.808",
-	} {
-		if got := formatRupiah(in); got != want {
-			t.Errorf("formatRupiah(%d) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 // TestRebuildTakesThePreviousReleasesBackup is #516's guard on ADR-012's 0.x
 // rule: the backup the last tag wrote still goes through ParseUpload and
 // rebuilds into the current schema with its totals proven. The fixture is the
@@ -875,7 +862,7 @@ func TestRebuildTakesThePreviousReleasesBackup(t *testing.T) {
 	if got != want || want == 0 {
 		t.Errorf("rebuilt total = %d, backup total = %d, want them equal and non-zero", got, want)
 	}
-	if !strings.Contains(f.out.String(), "backup says   "+formatRupiah(want)) || !strings.Contains(f.out.String(), "rebuilt says  "+formatRupiah(want)) {
+	if !strings.Contains(f.out.String(), "backup says   "+money.FormatIDR(money.FromDB(want))) || !strings.Contains(f.out.String(), "rebuilt says  "+money.FormatIDR(money.FromDB(want))) {
 		t.Errorf("output does not show the proven totals:\n%s", f.out.String())
 	}
 }
