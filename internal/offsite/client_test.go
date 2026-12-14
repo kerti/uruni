@@ -22,7 +22,7 @@ import (
 
 const (
 	testAccess = "AKIATESTACCESSKEY"
-	testSecret = "testSecretKeyDoNotLeak/0123456789"
+	testSecret = "testSecretKeyDoNotLeak/0123456789" // gitleaks:allow - a fake test key
 	testBucket = "uruni-backups"
 )
 
@@ -112,7 +112,7 @@ func TestNewValidation(t *testing.T) {
 		{"secret key with a tab", func(c *Config) { c.SecretKey = "abc\tdef" }, false},
 		{"secret key with a control character", func(c *Config) { c.SecretKey = "abc\x00def" }, false},
 		{"secret key with a no-break space", func(c *Config) { c.SecretKey = "abc\u00a0def" }, false},
-		{"secret key with slash and plus is fine", func(c *Config) { c.SecretKey = "wJalr/XUtn+FEMI==" }, true},
+		{"secret key with slash and plus is fine", func(c *Config) { c.SecretKey = "wJalr/XUtn+FEMI==" }, true}, // gitleaks:allow - a fake key shape
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

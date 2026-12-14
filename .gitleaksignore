@@ -11,3 +11,8 @@
 # generic-api-key. Not credentials. The current lines use low-entropy values.
 417f0f5118e4087c21dd2f3829c34e1480b2a0fc:internal/http/idempotency_test.go:generic-api-key:18
 417f0f5118e4087c21dd2f3829c34e1480b2a0fc:internal/http/idempotency_test.go:generic-api-key:19
+#
+# Two fake S3 secret keys in the offsite client tests (#946), read as
+# generic-api-key. Not credentials. The current lines carry gitleaks:allow.
+e673ed3beb33939804e42cfef5c507a908f751b1:internal/offsite/client_test.go:generic-api-key:25
+e673ed3beb33939804e42cfef5c507a908f751b1:internal/offsite/client_test.go:generic-api-key:115
