@@ -61,6 +61,7 @@ A small, calm app that helps a reluctant, non-accountant **treasurer** keep a co
     lock/        single-writer DB lock
     txguard/     turns a pool call inside an open transaction into an error, not a deadlock
     backup/      backup zip export, restore, daily dumps (ADR-012)
+    offsite/     off-site backups: S3 transport (SigV4, address rules), settings file, age wrapper; no HTTP handlers (ADR-053)
     tz/          the three zones (WIB/WITA/WIT); each fund's day and month are read in its own zone
   web/           React + Vite app (embedded into the binary at build); e2e/ holds Playwright specs
   docs/          PRD, Tech-Design, ADR/, Design-System, Positioning, Decisions, ROADMAP
