@@ -5,6 +5,9 @@
 // It makes three calls and no others: PutObject, GetObject and ListObjectsV2.
 // Where it may connect is decided on the address actually dialled (dial.go), so
 // the client cannot be turned against the host's own network.
+//
+// age.go is the other half: encryption and decryption of the dump (filippo.io/age,
+// a passphrase recipient only), with the one process-wide scrypt slot.
 package offsite
 
 import (
