@@ -3,7 +3,7 @@ import { Link, Navigate, useLocation, useSearchParams } from 'react-router'
 
 import RowChevron from '@/components/RowChevron'
 import SectionLabel from '@/components/SectionLabel'
-import { tappableCard } from '@/components/cardClasses'
+import { cardSurface } from '@/components/cardClasses'
 import { copy } from '@/copy/id'
 import { listAccounts } from '@/lib/accounts'
 import { getUser } from '@/lib/auth'
@@ -33,18 +33,25 @@ const editPrefixPage: Record<string, string> = {
 }
 
 /** One row: the section's name, an optional state, and the chevron. The state
- * is part of the link's accessible name (it is visible text). */
+ * is part of the link's accessible name (it is visible text). Rows sit in their
+ * group's one card, so the row carries the padding and the tap answer, and the
+ * card's corners clip its hover fill. */
 function IndexRow({ to, label, state, attention }: { to: string; label: string; state?: string; attention?: boolean }) {
   return (
-    <Link to={to} className={`flex items-center justify-between gap-3 ${tappableCard}`}>
-      <span className="min-w-0 shrink-0">{label}</span>{' '}
-      <span className="flex min-w-0 items-center gap-2">
-        {state && (
-          <span className={`min-w-0 truncate text-sm ${attention ? 'text-attention-text' : 'text-muted-foreground'}`}>{state}</span>
-        )}
-        <RowChevron />
-      </span>
-    </Link>
+    <li>
+      <Link
+        to={to}
+        className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-3 text-left outline-none select-none transition-colors hover:bg-muted/40 focus-visible:bg-muted/40 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset active:bg-muted/40"
+      >
+        <span className="min-w-0 shrink-0">{label}</span>{' '}
+        <span className="flex min-w-0 items-center gap-2">
+          {state && (
+            <span className={`min-w-0 truncate text-sm ${attention ? 'text-attention-text' : 'text-muted-foreground'}`}>{state}</span>
+          )}
+          <RowChevron />
+        </span>
+      </Link>
+    </li>
   )
 }
 
@@ -55,15 +62,15 @@ function Group({ heading, body, children }: { heading: string; body: string; chi
         <SectionLabel>{heading}</SectionLabel>
         <p className="text-sm text-muted-foreground">{body}</p>
       </div>
-      <div className="flex flex-col gap-2">{children}</div>
+      <ul className={`flex flex-col divide-y divide-foreground/10 overflow-hidden ${cardSurface}`}>{children}</ul>
     </section>
   )
 }
 
 /**
  * Pengaturan: an index of sub-pages (ADR-054, superseding the one stacked screen
- * of ADR-032). Four groups - Kas ini, Laporan, Akun, Cadangan - each a heading,
- * one sentence and rows; a row is the section's name with a short state on the
+ * of ADR-032). Four groups - Akun, Kas ini, Laporan, Cadangan - each a heading,
+ * one sentence and one card of joined rows; a row is the section's name with a short state on the
  * right and opens the section's own page at `/settings/<section>`
  * (Settings/Pages.tsx). The footer's Pengaturan tab stays lit on every one.
  *
@@ -107,6 +114,10 @@ export default function Settings({ fund }: { fund: Fund }) {
     <div className="flex flex-col gap-6">
       <h1 className="text-xl font-semibold">{copy.settings.heading}</h1>
 
+      <Group heading={text.groups.account.heading} body={text.groups.account.body}>
+        <IndexRow to="/settings/account" label={copy.settings.user.heading} state={user.data?.email} />
+      </Group>
+
       <Group heading={text.groups.fund.heading} body={text.groups.fund.body}>
         <IndexRow to="/settings/fund" label={copy.settings.fund.heading} state={fund.name} />
         <IndexRow
@@ -128,10 +139,6 @@ export default function Settings({ fund }: { fund: Fund }) {
 
       <Group heading={text.groups.report.heading} body={text.groups.report.body}>
         <IndexRow to="/settings/report" label={copy.settings.report.heading} />
-      </Group>
-
-      <Group heading={text.groups.account.heading} body={text.groups.account.body}>
-        <IndexRow to="/settings/account" label={copy.settings.user.heading} state={user.data?.email} />
       </Group>
 
       <Group heading={text.groups.backup.heading} body={text.groups.backup.body}>

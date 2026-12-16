@@ -137,7 +137,7 @@ describe('Pengaturan index', () => {
 
     expect(await screen.findByRole('heading', { level: 1, name: copy.settings.heading })).toBeInTheDocument()
     const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
-    expect(headings).toEqual([idx.groups.fund.heading, idx.groups.report.heading, idx.groups.account.heading, idx.groups.backup.heading])
+    expect(headings).toEqual([idx.groups.account.heading, idx.groups.fund.heading, idx.groups.report.heading, idx.groups.backup.heading])
     expect(screen.getByText(idx.groups.fund.body)).toBeInTheDocument()
   })
 
