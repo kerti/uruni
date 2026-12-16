@@ -6,7 +6,7 @@
 // dumps and answers with the identical RestoreInspectResult, so confirmRestore
 // never needs to know which inspect call staged what it confirms.
 
-import { apiFetch, plainConnectionError } from '@/lib/api'
+import { UPLOAD_TIMEOUT_MS, apiFetch, plainConnectionError } from '@/lib/api'
 
 /** A file fund's place in the restore preview - kept (present on both sides),
  * removed (live only) or added (file only). Mirrors internal/backup's
@@ -43,8 +43,11 @@ export interface RestoreInspectResult {
  * is what confirmRestore sends back, so the (possibly large) file is never
  * uploaded twice.
  */
-export function inspectRestoreUpload(file: File): Promise<RestoreInspectResult> {
+export function inspectRestoreUpload(file: File, passphrase?: string): Promise<RestoreInspectResult> {
   const form = new FormData()
+  // The server reads a multipart body in order and must meet the passphrase
+  // before the (possibly large) file, so it goes first (ADR-053).
+  if (passphrase !== undefined) form.append('passphrase', passphrase)
   form.append('file', file)
   return apiFetch<RestoreInspectResult>('/api/restore/inspect', {
     method: 'POST',
@@ -63,6 +66,20 @@ export function inspectRestoreUpload(file: File): Promise<RestoreInspectResult> 
 export function inspectStoredRestore(name: string): Promise<RestoreInspectResult> {
   return apiFetch<RestoreInspectResult>(`/api/restore/inspect-stored/${encodeURIComponent(name)}`, {
     method: 'POST',
+  }).catch(plainConnectionError)
+}
+
+/**
+ * POST /api/restore/inspect-offsite/{name} - the bucket twin: name is an
+ * OffsiteBackup's `name`. The server tries the stored passphrase first; a
+ * passphrase typed in the dialog is used for this one call only. Fetching and
+ * decrypting take real time, so the wait is the upload one.
+ */
+export function inspectOffsiteRestore(name: string, passphrase?: string): Promise<RestoreInspectResult> {
+  return apiFetch<RestoreInspectResult>(`/api/restore/inspect-offsite/${encodeURIComponent(name)}`, {
+    method: 'POST',
+    ...(passphrase !== undefined && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ passphrase }) }),
+    timeoutMs: UPLOAD_TIMEOUT_MS,
   }).catch(plainConnectionError)
 }
 

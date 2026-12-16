@@ -53,7 +53,8 @@ func (a *api) refuseInDemo(next http.Handler) http.Handler {
 // code from a string literal at the writeAPIError call. Outside the demo it is a
 // pass-through; behind the session gate, like refuseInDemo, so a signed-out caller
 // learns nothing about the mode. 403 for the same reason. The `.age` upload the
-// restore route will accept (S5) is refused by the same code, where it lands.
+// restore route accepts is refused by the same code, where it lands
+// (refuseAgeUploadInDemo).
 func (a *api) refuseOffsiteInDemo(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if a.demo == nil {
@@ -62,4 +63,17 @@ func (a *api) refuseOffsiteInDemo(next http.Handler) http.Handler {
 		}
 		writeAPIError(w, http.StatusForbidden, "demo_offsite_locked", "Off-site backups cannot be set up in the demo.")
 	})
+}
+
+// refuseAgeUploadInDemo is refuseOffsiteInDemo for the one place it cannot sit in
+// front of the route: an encrypted file is only known for one when the upload's
+// first bytes have been read. Opening it runs scrypt at 128 MiB for anyone who can
+// reach the published login, so the demo refuses before it does. It answers and
+// reports true in the demo, and does nothing outside it.
+func (a *api) refuseAgeUploadInDemo(w http.ResponseWriter) bool {
+	if a.demo == nil {
+		return false
+	}
+	writeAPIError(w, http.StatusForbidden, "demo_offsite_locked", "Off-site backups cannot be set up in the demo.")
+	return true
 }

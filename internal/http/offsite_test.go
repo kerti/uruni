@@ -150,8 +150,10 @@ type offsiteFixture struct {
 	cookie string
 	dir    string // the settings directory (not yet created)
 	bucket *fakeBucket
-	built  []offsite.Config // every config the client factory was asked for
-	logs   *logBuffer
+	// store, when set, is the offsite.Store the client factory hands out instead of bucket.
+	store offsite.Store
+	built []offsite.Config // every config the client factory was asked for
+	logs  *logBuffer
 	// runner is the uploader the routes talk to; backupDir is URUNI_BACKUP_DIR.
 	runner    *fakeRunner
 	backupDir string
@@ -181,6 +183,9 @@ func newOffsiteFixtureWith(t *testing.T, demo bool, saveFile func(dir string, s 
 		OffsiteDir: f.dir, OffsiteSave: saveFile, Offsite: f.runner,
 		OffsiteStore: func(c offsite.Config) (offsite.Store, error) {
 			f.built = append(f.built, c)
+			if f.store != nil {
+				return f.store, nil
+			}
 			return f.bucket, nil
 		},
 	}

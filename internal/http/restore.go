@@ -32,6 +32,7 @@ package http
 // confirmed, never replaced - is removed by its own timer when it expires
 // (#531), so up to 256 MB does not sit on disk until the next inspect.
 import (
+	"bufio"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -48,6 +49,7 @@ import (
 
 	"github.com/kerti/uruni/internal/auth"
 	"github.com/kerti/uruni/internal/backup"
+	"github.com/kerti/uruni/internal/offsite"
 )
 
 // restoreStageTTL is how long an inspected upload stays valid for
@@ -164,7 +166,10 @@ type restoreInspectResponse struct {
 // "file" part into the staging file means this handler never holds more than
 // one io.Copy buffer.
 func (a *api) inspectRestoreUpload(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, backup.MaxUploadBytes)
+	// The ceiling is the largest thing this route accepts: an age file, which is
+	// its zip plus age's framing. A plain zip is held to MaxUploadBytes by
+	// capPlainUpload below, so the larger ceiling lets nothing more through.
+	r.Body = http.MaxBytesReader(w, r.Body, offsite.CiphertextLimit(backup.MaxUploadBytes)+restoreFormAllowance)
 
 	mr, err := r.MultipartReader()
 	if err != nil {
@@ -172,7 +177,15 @@ func (a *api) inspectRestoreUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var part *multipart.Part
+	// An encrypted file (ADR-053) travels with its passphrase in this one form
+	// body, never a URL or a header. The "passphrase" part must come BEFORE "file":
+	// the file is streamed, not held, so what opens it has to be known when it
+	// starts. A form that sends them the other way round is answered as one with
+	// no passphrase.
+	var (
+		part       *multipart.Part
+		passphrase string
+	)
 	for {
 		p, err := mr.NextPart()
 		if errors.Is(err, io.EOF) {
@@ -182,19 +195,86 @@ func (a *api) inspectRestoreUpload(w http.ResponseWriter, r *http.Request) {
 			writeRestoreStreamError(w, err)
 			return
 		}
-		if p.FormName() == "file" {
+		switch p.FormName() {
+		case "passphrase":
+			raw, err := io.ReadAll(io.LimitReader(p, maxPassphraseFieldBytes+1))
+			_ = p.Close()
+			if err != nil {
+				writeRestoreStreamError(w, err)
+				return
+			}
+			if len(raw) > maxPassphraseFieldBytes {
+				writeAPIError(w, http.StatusBadRequest, "invalid_argument", "The passphrase is too long.")
+				return
+			}
+			passphrase = string(raw)
+			continue
+		case "file":
 			part = p
-			break
+		default:
+			_ = p.Close()
+			continue
 		}
-		_ = p.Close()
+		break
 	}
 	if part == nil {
 		writeAPIError(w, http.StatusBadRequest, "invalid_argument", "A backup file is required.")
 		return
 	}
-	defer func() { _ = part.Close() }()
+	// No deferred part.Close(): it reads what is left of the part to its end, which
+	// would read an over-cap upload through after it was cut off. An unread rest is
+	// the server's to discard or hang up on.
 
-	a.stageAndInspect(w, r, part)
+	br := bufio.NewReaderSize(part, 4096)
+	head, err := br.Peek(len(ageHeaderPrefix))
+	if err != nil && !errors.Is(err, io.EOF) {
+		writeRestoreStreamError(w, err)
+		return
+	}
+	if string(head) == ageHeaderPrefix {
+		a.inspectAgeUpload(w, r, br, passphrase)
+		return
+	}
+	a.stageAndInspect(w, r, capPlainUpload(br))
+}
+
+// ageHeaderPrefix is what every age file starts with, armored or not being the
+// format's business: Uruni writes binary, which begins this way.
+const ageHeaderPrefix = "age-encryption.org/v1"
+
+// maxPassphraseFieldBytes bounds the passphrase part of the upload form. A
+// passphrase is typed; a part past this is not one.
+const maxPassphraseFieldBytes = 4096
+
+// restoreFormAllowance is what the upload form adds to its file: the multipart
+// framing and the passphrase part.
+const restoreFormAllowance = 64 << 10
+
+// capPlainUpload holds a plain zip to backup.MaxUploadBytes while it streams, as
+// the request body limit did before encrypted files raised that ceiling, failing
+// with the *http.MaxBytesError writeRestoreStreamError already answers.
+func capPlainUpload(r io.Reader) io.Reader {
+	return &plainCap{r: r, left: backup.MaxUploadBytes}
+}
+
+type plainCap struct {
+	r    io.Reader
+	left int64
+}
+
+func (c *plainCap) Read(p []byte) (int, error) {
+	if c.left < 0 {
+		return 0, &http.MaxBytesError{Limit: backup.MaxUploadBytes}
+	}
+	if int64(len(p)) > c.left+1 {
+		p = p[:c.left+1]
+	}
+	n, err := c.r.Read(p)
+	c.left -= int64(n)
+	if c.left < 0 {
+		return 0, &http.MaxBytesError{Limit: backup.MaxUploadBytes}
+	}
+	return n, err
 }
 
 // inspectStoredBackup is POST /api/restore/inspect-stored/{name}: the same
@@ -279,23 +359,38 @@ func (a *api) stageAndInspect(w http.ResponseWriter, r *http.Request, src io.Rea
 		return
 	}
 
+	staged = a.inspectParsed(w, r, parsed, "")
+}
+
+// inspectParsed is the tail every inspect route shares once ParseUpload has
+// proved a zip: build the preview against the live database, hand the parsed
+// result (staging path included) to restoreStage.stage, and answer with the token
+// and the preview. It answers an error itself and reports false, and then the
+// staging file is still the caller's to remove; on true restoreStage owns it.
+// source names where the zip came from in the security event ("" for an upload
+// or a stored dump).
+func (a *api) inspectParsed(w http.ResponseWriter, r *http.Request, parsed backup.ParsedUpload, source string) bool {
 	preview, err := backup.BuildPreview(r.Context(), a.queries, parsed.Document)
 	if err != nil {
 		a.log(r).Error("building restore preview", "error", err)
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
-		return
+		return false
 	}
 
 	token, err := a.restoreStage.stage(parsed)
 	if err != nil {
 		a.log(r).Error("staging restore upload", "error", err)
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
-		return
+		return false
 	}
-	staged = true
 
-	a.securityEvent(r, slog.LevelInfo, "restore_inspected")
+	if source == "" {
+		a.securityEvent(r, slog.LevelInfo, "restore_inspected")
+	} else {
+		a.securityEvent(r, slog.LevelInfo, "restore_inspected", "source", source)
+	}
 	writeJSON(w, http.StatusOK, restoreInspectResponse{Token: token, Preview: preview})
+	return true
 }
 
 // writeRestoreStreamError maps a streaming read failure (finding the "file"

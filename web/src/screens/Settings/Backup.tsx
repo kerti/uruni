@@ -10,8 +10,16 @@ import { copy } from '@/copy/id'
 import { ApiError, toApiError } from '@/lib/api'
 import { downloadBackup, downloadStoredBackup, listStoredBackups } from '@/lib/backup'
 import { formatIsoDate } from '@/lib/dates'
-import { OFFSITE_POLL_MS, formatOffsiteTime, runCategoryText, getOffsite, getOffsiteStatus } from '@/lib/offsite'
-import type { OffsiteStatus } from '@/lib/offsite'
+import {
+  OFFSITE_POLL_MS,
+  formatOffsiteTime,
+  getOffsite,
+  getOffsiteStatus,
+  listCategoryText,
+  listOffsiteBackups,
+  runCategoryText,
+} from '@/lib/offsite'
+import type { OffsiteBackup, OffsiteSettings, OffsiteStatus } from '@/lib/offsite'
 import { useApi } from '@/lib/useApi'
 import RestoreDialog from '@/screens/Settings/RestoreDialog'
 import type { RestoreDialogHandle } from '@/screens/Settings/RestoreDialog'
@@ -31,7 +39,7 @@ const text = copy.settings.backup
  * needs to disable itself while the zip is built and show the ErrorState a
  * failed save would.
  */
-/** `offsiteVersion` goes up when the off-site section below may have moved the status; the line reads it again. */
+/** `offsiteVersion` goes up when the off-site settings below may have moved the status; the line reads it again. */
 export default function Backup({ offsiteVersion = 0 }: { offsiteVersion?: number } = {}) {
   const [state, run] = useApi<void>()
   const busy = state.status === 'loading'
@@ -61,42 +69,65 @@ export default function Backup({ offsiteVersion = 0 }: { offsiteVersion?: number
 
       {state.status === 'error' && state.error && <ErrorState error={state.error} onRetry={() => void run(downloadBackup)} />}
 
-      <OffsiteLine version={offsiteVersion} />
-
       <RestoreDialog ref={restoreDialogRef} />
 
       <AutoBackupList onRestore={(name) => restoreDialogRef.current?.openForStoredBackup(name)} />
+
+      <OffsiteSection version={offsiteVersion} onRestore={(name) => restoreDialogRef.current?.openForOffsiteBackup(name)} />
     </section>
   )
 }
 
 /**
- * The off-site line (ADR-053): when the last dump reached the bucket, or since
- * when it has not. Hidden unless off-site backups are set up (the status of a fund
- * with nothing set up is the same blank as one that has sent nothing yet, so the
- * settings say which). Read again while a run is pending or running, so a press of
- * Cadangkan sekarang shows here too; a failed read hides the line rather than
- * adding an error to a card about something else.
+ * The off-site subsection (ADR-053), below the auto-backup list: the status line
+ * (when the last dump reached the bucket, or since when it has not), then what the
+ * bucket holds, with a restore control per row. Hidden unless off-site backups are
+ * set up (the status of a fund with nothing set up is the same blank as one that has
+ * sent nothing yet, so the settings say which). The status is read again while a run
+ * is pending or running, so a press of Cadangkan sekarang shows here too, and the
+ * list once that run has ended; a failed status read hides the line rather than
+ * adding an error to a card about something else. The bucket has no download
+ * control: the server has no route for one.
  */
-function OffsiteLine({ version }: { version: number }) {
+function OffsiteSection({ version, onRestore }: { version: number; onRestore: (name: string) => void }) {
+  const [settingsStatus, setSettingsStatus] = useState<OffsiteSettings['status']>('off')
   const [status, setStatus] = useState<OffsiteStatus | null>(null)
+  const [listState, listRun] = useApi<OffsiteBackup[]>()
 
   useEffect(() => {
     let alive = true
     let timer: ReturnType<typeof setTimeout> | undefined
+    let polled = false
+    let listRead = false
+    async function readList() {
+      await listRun(async () => (await listOffsiteBackups()).items)
+    }
     async function read() {
       try {
         const settings = await getOffsite()
+        if (!alive) return
+        setSettingsStatus(settings.status)
         if (settings.status !== 'ready') {
-          if (alive) setStatus(null)
+          setStatus(null)
           return
         }
         const next = await getOffsiteStatus()
         if (!alive) return
         setStatus(next)
-        if (next.pending || next.running) timer = setTimeout(() => void read(), OFFSITE_POLL_MS)
+        if (next.pending || next.running) {
+          polled = true
+          timer = setTimeout(() => void read(), OFFSITE_POLL_MS)
+        } else if (!listRead || polled) {
+          // First read, or the run just ended: what the bucket holds may have changed.
+          listRead = true
+          polled = false
+          await readList()
+        }
       } catch {
-        if (alive) setStatus(null)
+        if (alive) {
+          setSettingsStatus('off')
+          setStatus(null)
+        }
       }
     }
     void read()
@@ -104,21 +135,63 @@ function OffsiteLine({ version }: { version: number }) {
       alive = false
       clearTimeout(timer)
     }
-  }, [version])
+  }, [version, listRun])
 
-  if (!status) return null
+  if (settingsStatus === 'off') return null
+
+  const listError = listState.status === 'error' ? listState.error : undefined
   return (
-    <div className="flex flex-col gap-0.5">
-      <SubsectionLabel>{text.offsiteLabel}</SubsectionLabel>
-      {status.failure ? (
-        <p className="text-sm text-attention-text">
-          {text.offsiteFailing(formatOffsiteTime(status.failure.since))} {runCategoryText(status.failure.category)}
-        </p>
-      ) : (
-        <p className="text-sm text-muted-foreground">
-          {status.last_offsite_at ? text.offsiteSent(formatOffsiteTime(status.last_offsite_at)) : text.offsiteNone}
-        </p>
-      )}
+    <div className="flex flex-col gap-2 border-t border-border pt-3">
+      <div className="flex flex-col gap-1">
+        <SubsectionLabel>{text.offsiteLabel}</SubsectionLabel>
+        {settingsStatus === 'needs_attention' ? (
+          <p className="text-sm text-attention-text">{copy.common.errors.offsite_not_configured}</p>
+        ) : (
+          status &&
+          (status.failure ? (
+            <p className="text-sm text-attention-text">
+              {text.offsiteFailing(formatOffsiteTime(status.failure.since))} {runCategoryText(status.failure.category)}
+            </p>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              {status.last_offsite_at ? text.offsiteSent(formatOffsiteTime(status.last_offsite_at)) : text.offsiteNone}
+            </p>
+          ))
+        )}
+      </div>
+
+      {settingsStatus === 'ready' &&
+        (listState.status === 'idle' || listState.status === 'loading' ? (
+          <p className="text-sm text-muted-foreground">{text.offsiteListLoading}</p>
+        ) : listError ? (
+          <p className="text-sm text-attention-text">
+            {text.offsiteListFailed} {listCategoryText(listError.category)}
+          </p>
+        ) : !listState.data || listState.data.length === 0 ? (
+          <p className="text-muted-foreground">{text.offsiteListEmpty}</p>
+        ) : (
+          <ul className="flex flex-col gap-2">
+            {listState.data.map((item) => (
+              <li key={item.name} className={`flex items-center justify-between gap-3 ${card}`}>
+                <BackupRowText item={item} />
+                <div className="flex shrink-0 items-center">
+                  {item.can_restore && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="text-muted-foreground"
+                      aria-label={text.offsiteRestoreRowAria(formatIsoDate(item.date))}
+                      onClick={() => onRestore(item.name)}
+                    >
+                      <ArrowCounterClockwise aria-hidden="true" />
+                    </Button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        ))}
     </div>
   )
 }
@@ -134,6 +207,25 @@ function formatBytes(bytes: number): string {
 
 function kindLabel(kind: StoredBackup['kind']): string {
   return kind === 'pre-restore' ? text.kindPreRestore : text.kindDaily
+}
+
+/** The left half of a backup row, the same for a local dump and a bucket one: date, kind, size,
+ * and the older-format label. */
+function BackupRowText({ item }: { item: Pick<StoredBackup, 'date' | 'kind' | 'size_bytes' | 'is_current_format'> }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <span className="flex flex-wrap items-baseline gap-x-2">
+        <span>{formatIsoDate(item.date)}</span>
+        <span className="text-sm text-muted-foreground">{kindLabel(item.kind)}</span>
+      </span>
+      <span className="text-sm text-muted-foreground">
+        {formatBytes(item.size_bytes)}
+        {/* A hyphen, not a middle dot - CLAUDE.md rule 10: source
+            files are ASCII outside copy/id.ts. */}
+        {!item.is_current_format && ` - ${text.olderFormat}`}
+      </span>
+    </div>
+  )
 }
 
 /**
@@ -187,18 +279,7 @@ function AutoBackupList({ onRestore }: { onRestore: (name: string) => void }) {
         <ul className="flex flex-col gap-2">
           {listState.data.map((item) => (
             <li key={item.name} className={`flex items-center justify-between gap-3 ${card}`}>
-              <div className="flex min-w-0 flex-col gap-0.5">
-                <span className="flex flex-wrap items-baseline gap-x-2">
-                  <span>{formatIsoDate(item.date)}</span>
-                  <span className="text-sm text-muted-foreground">{kindLabel(item.kind)}</span>
-                </span>
-                <span className="text-sm text-muted-foreground">
-                  {formatBytes(item.size_bytes)}
-                  {/* A hyphen, not a middle dot - CLAUDE.md rule 10: source
-                      files are ASCII outside copy/id.ts. */}
-                  {!item.is_current_format && ` - ${text.olderFormat}`}
-                </span>
-              </div>
+              <BackupRowText item={item} />
               <div className="flex shrink-0 items-center">
                 {item.can_restore && (
                   <Button

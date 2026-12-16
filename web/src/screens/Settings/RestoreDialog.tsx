@@ -9,7 +9,8 @@ import { Label } from '@/components/ui/label'
 import { copy } from '@/copy/id'
 import { formatIsoDate } from '@/lib/dates'
 import { formatIDR } from '@/lib/money'
-import { confirmRestore, inspectRestoreUpload, inspectStoredRestore } from '@/lib/restore'
+import { ApiError, toApiError } from '@/lib/api'
+import { confirmRestore, inspectOffsiteRestore, inspectRestoreUpload, inspectStoredRestore } from '@/lib/restore'
 import { useWrite } from '@/lib/useApi'
 import type { FundRestorePreview, RestorePreview } from '@/lib/restore'
 
@@ -22,7 +23,14 @@ const confirmText = copy.restoreConfirm
  * backup's server-side name instead of an uploaded file. */
 export interface RestoreDialogHandle {
   openForStoredBackup: (name: string) => void
+  openForOffsiteBackup: (name: string) => void
 }
+
+/** What the inspect step reads from, kept so the passphrase step can run it again. */
+type Source = { kind: 'stored'; name: string } | { kind: 'offsite'; name: string } | { kind: 'upload'; file: File }
+
+/** An encrypted backup (ADR-053): the server needs, or did not accept, a passphrase. */
+const passphraseCodes = ['restore_passphrase_required', 'restore_wrong_passphrase']
 
 /**
  * The whole upload-then-restore flow (ADR-012), as one component the Cadangan
@@ -47,6 +55,10 @@ const RestoreDialog = forwardRef<RestoreDialogHandle>(function RestoreDialog(_pr
   const [confirmState, runConfirm] = useWrite<void>(null)
   const [password, setPassword] = useState('')
   const [open, setOpen] = useState(false)
+  // The passphrase step (ADR-053): opens on the server's "needs one", stays through a wrong one.
+  const [source, setSource] = useState<Source | null>(null)
+  const [needsPassphrase, setNeedsPassphrase] = useState(false)
+  const [passphrase, setPassphrase] = useState('')
   // useWrite has no reset, and this dialog instance outlives every restore it
   // runs: without this flag a wrong-password error from a cancelled attempt
   // would sit under the next preview's password field.
@@ -56,16 +68,36 @@ const RestoreDialog = forwardRef<RestoreDialogHandle>(function RestoreDialog(_pr
   const confirming = confirmState.status === 'loading'
   const staged = inspectState.status === 'success' ? inspectState.data : undefined
 
-  useImperativeHandle(ref, () => ({
-    openForStoredBackup(name: string) {
-      setPassword('')
-      setConfirmAttempted(false)
-      setOpen(true)
-      void runInspect(async () => {
-        const result = await inspectStoredRestore(name)
+  function inspect(next: Source, typed?: string) {
+    setSource(next)
+    void runInspect(async () => {
+      try {
+        const result =
+          next.kind === 'stored'
+            ? await inspectStoredRestore(next.name)
+            : next.kind === 'offsite'
+              ? await inspectOffsiteRestore(next.name, typed)
+              : await inspectRestoreUpload(next.file, typed)
         return { token: result.token, preview: result.preview }
-      })
-    },
+      } catch (err) {
+        if (err instanceof ApiError && passphraseCodes.includes(err.code)) setNeedsPassphrase(true)
+        throw err
+      }
+    })
+  }
+
+  function begin(first: Source) {
+    setPassword('')
+    setPassphrase('')
+    setNeedsPassphrase(false)
+    setConfirmAttempted(false)
+    setOpen(true)
+    inspect(first)
+  }
+
+  useImperativeHandle(ref, () => ({
+    openForStoredBackup: (name: string) => begin({ kind: 'stored', name }),
+    openForOffsiteBackup: (name: string) => begin({ kind: 'offsite', name }),
   }))
 
   function handleFileChosen(event: React.ChangeEvent<HTMLInputElement>) {
@@ -74,20 +106,21 @@ const RestoreDialog = forwardRef<RestoreDialogHandle>(function RestoreDialog(_pr
     // (after cancelling) still fires a change event.
     event.target.value = ''
     if (!file) return
+    begin({ kind: 'upload', file })
+  }
 
-    setPassword('')
-    setConfirmAttempted(false)
-    setOpen(true)
-    void runInspect(async () => {
-      const result = await inspectRestoreUpload(file)
-      return { token: result.token, preview: result.preview }
-    })
+  function handlePassphraseSubmit(event: FormEvent) {
+    event.preventDefault()
+    if (!source || passphrase === '' || inspecting) return
+    inspect(source, passphrase)
   }
 
   function handleClose() {
     if (confirming) return
     setOpen(false)
     setPassword('')
+    setPassphrase('')
+    setNeedsPassphrase(false)
   }
 
   function handleSubmit(event: FormEvent) {
@@ -109,7 +142,7 @@ const RestoreDialog = forwardRef<RestoreDialogHandle>(function RestoreDialog(_pr
       <input
         ref={fileInputRef}
         type="file"
-        accept=".zip"
+        accept=".zip,.age"
         // The button below is the visible control; this input only carries the
         // name for assistive tech and tests (as ReceiptPicker.tsx) and stays out
         // of the tab order so keyboard users meet one control, not two.
@@ -139,8 +172,39 @@ const RestoreDialog = forwardRef<RestoreDialogHandle>(function RestoreDialog(_pr
               so its progress and its failure - e.g. a stored backup pruned
               by retention since the list loaded - belong in here, not
               behind the overlay. */}
-          {inspecting && <p className="text-sm text-muted-foreground">{text.inspecting}</p>}
-          {inspectState.status === 'error' && inspectState.error && <ErrorState error={inspectState.error} />}
+          {inspecting && !needsPassphrase && <p className="text-sm text-muted-foreground">{text.inspecting}</p>}
+          {inspectState.status === 'error' && inspectState.error && !needsPassphrase && <ErrorState error={inspectState.error} />}
+
+          {needsPassphrase && !staged && (
+            <form className="flex flex-col gap-3" onSubmit={handlePassphraseSubmit} noValidate>
+              <p className="text-sm text-muted-foreground">
+                {source?.kind === 'offsite' ? text.passphraseHintBucket : text.passphraseHintUpload}
+              </p>
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="restore-passphrase">{text.passphraseLabel}</Label>
+                <PasswordInput
+                  id="restore-passphrase"
+                  autoComplete="off"
+                  // The step opens on purpose, so the field takes the keyboard at once.
+                  autoFocus
+                  value={passphrase}
+                  onChange={(event) => setPassphrase(event.target.value)}
+                  disabled={inspecting}
+                />
+              </div>
+              {inspectState.status === 'error' && inspectState.error && inspectState.error.code !== 'restore_passphrase_required' && (
+                <ErrorState error={toApiError(inspectState.error)} />
+              )}
+              <DialogFooter className="mt-1">
+                <Button type="button" variant="outline" size="lg" disabled={inspecting} onClick={handleClose}>
+                  {copy.common.close}
+                </Button>
+                <Button type="submit" size="lg" disabled={inspecting || passphrase === ''}>
+                  {inspecting ? text.passphraseOpening : text.passphraseOpen}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
 
           {staged && (
             <form className="flex flex-col gap-3" onSubmit={handleSubmit} noValidate>

@@ -61,6 +61,9 @@ export const WRITE_TIMEOUT_MS = 20_000
  */
 export const UPLOAD_TIMEOUT_MS = 120_000
 
+/** A request's init, plus how long a write may wait when its body is not a file but its work is (a restore's inspect). */
+export type ApiInit = RequestInit & { timeoutMs?: number }
+
 /** The header the server reads on its immutable write routes (ADR-043). */
 const IDEMPOTENCY_HEADER = 'Idempotency-Key'
 
@@ -174,7 +177,9 @@ function notifyConnectivity(online: boolean) {
  * 2xx; what its body is, JSON or a file, is the caller's to read. `idem` is
  * that write's key, still open: the caller settles it once the body is read.
  */
-async function send(path: string, init?: RequestInit): Promise<{ res: Response; isWrite: boolean; idem?: ReturnType<typeof writeKey> }> {
+async function send(path: string, request?: ApiInit): Promise<{ res: Response; isWrite: boolean; idem?: ReturnType<typeof writeKey> }> {
+  const { timeoutMs, ...rest } = request ?? {}
+  const init = request === undefined ? undefined : rest
   const method = (init?.method ?? 'GET').toUpperCase()
   const isWrite = method !== 'GET' && method !== 'HEAD'
 
@@ -193,7 +198,7 @@ async function send(path: string, init?: RequestInit): Promise<{ res: Response; 
       const caller = init?.signal
       if (caller?.aborted) controller.abort(caller.reason)
       else caller?.addEventListener('abort', () => controller.abort(caller.reason), { once: true })
-      const wait = init?.body instanceof FormData ? UPLOAD_TIMEOUT_MS : WRITE_TIMEOUT_MS
+      const wait = timeoutMs ?? (init?.body instanceof FormData ? UPLOAD_TIMEOUT_MS : WRITE_TIMEOUT_MS)
       timeout = setTimeout(() => controller.abort(new Error('write timed out')), wait)
       const headers = new Headers(init?.headers)
       if (idem) headers.set(IDEMPOTENCY_HEADER, idem.key)
@@ -240,7 +245,7 @@ async function send(path: string, init?: RequestInit): Promise<{ res: Response; 
  * (isNetworkError: true, code NETWORK_ERROR_CODE), or a non-2xx response,
  * decoded from the server's error envelope when present.
  */
-export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+export async function apiFetch<T>(path: string, init?: ApiInit): Promise<T> {
   const { res, isWrite, idem } = await send(path, init)
 
   if (res.status === 204) {
