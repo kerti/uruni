@@ -93,6 +93,14 @@ func (a *Auth) ChangePassword(ctx context.Context, userID int64, currentPassword
 	return user, nil
 }
 
+// VerifyCurrentPassword is the check the two changes above open with, for a caller
+// whose own change is not to the login but is just as much the treasurer's to make
+// (the off-site backup settings, ADR-053): nil when password is userID's, else
+// ErrWrongCurrentPassword, or ErrBusy when nothing was checked.
+func (a *Auth) VerifyCurrentPassword(ctx context.Context, userID int64, password string) error {
+	return a.verifyCurrent(ctx, userID, password)
+}
+
 // verifyCurrent checks password against the stored hash of userID's row.
 func (a *Auth) verifyCurrent(ctx context.Context, userID int64, password string) error {
 	user, err := a.q.GetUserByID(ctx, userID)

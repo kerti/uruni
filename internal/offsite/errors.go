@@ -24,7 +24,10 @@ const (
 	CategoryWrongRegion    Category = "wrong_region"
 	CategoryClockSkew      Category = "clock_skew"
 	CategoryNotFound       Category = "not_found" // the object does not exist
-	CategoryOther          Category = "other"
+	// CategoryBadPassphrase is the connection test's own: the object came back and
+	// the stored passphrase does not open it.
+	CategoryBadPassphrase Category = "bad_passphrase"
+	CategoryOther         Category = "other"
 )
 
 var categoryText = map[Category]string{
@@ -36,6 +39,7 @@ var categoryText = map[Category]string{
 	CategoryWrongRegion:    "wrong region",
 	CategoryClockSkew:      "clock skew",
 	CategoryNotFound:       "object not found",
+	CategoryBadPassphrase:  "bad passphrase",
 	CategoryOther:          "request failed",
 }
 
@@ -145,6 +149,22 @@ func categorize(op string, status int, code string, regionHint bool) Category {
 		// With no S3 Code, a 404 on a write or a listing can only be the bucket: only
 		// a read can ask for an object that is not there.
 		return CategoryBucketMissing
+	}
+	return CategoryOther
+}
+
+// CategoryOf is what to tell the treasurer about err from a call through this
+// package: the category of an *Error, bad_passphrase for ErrWrongPassphrase, and
+// other for anything else (a damaged file, a local failure).
+func CategoryOf(err error) Category {
+	var e *Error
+	switch {
+	case errors.As(err, &e):
+		if _, known := categoryText[e.Category]; known {
+			return e.Category
+		}
+	case errors.Is(err, ErrWrongPassphrase):
+		return CategoryBadPassphrase
 	}
 	return CategoryOther
 }

@@ -43,3 +43,22 @@ func (a *api) refuseInDemo(next http.Handler) http.Handler {
 		writeAPIError(w, http.StatusForbidden, "demo_login_locked", "The demo login cannot be changed.")
 	})
 }
+
+// refuseOffsiteInDemo refuses the off-site backup settings' three writes in the
+// demo (ADR-053): its login is published, so any visitor could otherwise make the
+// server send requests to an address of their choosing, and the test's two
+// encryptions would run scrypt at 128 MiB on a small machine. A sibling of
+// refuseInDemo rather than a parameter of it, because error_codes_test reads each
+// code from a string literal at the writeAPIError call. Outside the demo it is a
+// pass-through; behind the session gate, like refuseInDemo, so a signed-out caller
+// learns nothing about the mode. 403 for the same reason. The `.age` upload the
+// restore route will accept (S5) is refused by the same code, where it lands.
+func (a *api) refuseOffsiteInDemo(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a.demo == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		writeAPIError(w, http.StatusForbidden, "demo_offsite_locked", "Off-site backups cannot be set up in the demo.")
+	})
+}

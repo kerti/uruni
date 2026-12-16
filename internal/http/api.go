@@ -19,6 +19,7 @@ import (
 
 	"github.com/kerti/uruni/internal/auth"
 	"github.com/kerti/uruni/internal/ledger"
+	"github.com/kerti/uruni/internal/offsite"
 	"github.com/kerti/uruni/internal/store"
 )
 
@@ -81,6 +82,16 @@ type api struct {
 
 	// demo is Deps.Demo: non-nil only in the public demo (ADR-045).
 	demo *DemoLogin
+
+	// offsiteDir is the directory of the off-site settings file (ADR-053), beside
+	// the database; offsiteStore builds the S3 client for a set of settings and
+	// offsiteSave writes the file (tests swap both); offsiteMu serialises the
+	// read-modify-write of a save or remove, and a queued request gives up when its
+	// context ends.
+	offsiteDir   string
+	offsiteStore func(offsite.Config) (offsite.Store, error)
+	offsiteSave  func(dir string, s offsite.Settings) error
+	offsiteMu    ctxLock
 
 	// restoreStage is the one-slot stash between the upload/inspect step and the
 	// confirm step; see restore.go.
@@ -299,6 +310,17 @@ func (a *api) routes(r chi.Router) {
 		// (extendDeadlines); everything else keeps the short ones.
 		backupTransfer := r.With(extendDeadlines(a.logger, backupTransferTimeout))
 		backupTransfer.Get("/backup", a.downloadBackup)
+
+		// The off-site backup settings (ADR-053): one file, never a secret on the
+		// wire. Reading is open to the session; every write is refused in the demo,
+		// and a change to where backups go, what locks them or switching them off
+		// re-asks the current password. The save may list the bucket once and the
+		// test makes four requests and two encryptions, so both get a longer deadline.
+		offsiteCall := extendDeadlines(a.logger, offsiteCallTimeout+30*time.Second)
+		r.Get("/offsite", a.getOffsite)
+		r.With(a.refuseOffsiteInDemo, offsiteCall).Put("/offsite", a.saveOffsite)
+		r.With(a.refuseOffsiteInDemo).Post("/offsite/remove", a.removeOffsite)
+		r.With(a.refuseOffsiteInDemo, offsiteCall).Post("/offsite/test", a.testOffsite)
 
 		// The Cadangan card's two routes (ADR-012/013): what server-side dumps
 		// exist, and downloading one by name. Distinct from the singular /backup,

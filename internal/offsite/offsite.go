@@ -130,30 +130,57 @@ var _ Store = (*Client)(nil)
 
 var bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 
-// New validates cfg and builds a Client. It makes no network call.
-func New(cfg Config) (*Client, error) {
-	u, err := url.Parse(cfg.Endpoint)
+// Messages for the shape checks, shared by New and Settings.Validate so the two
+// cannot drift apart.
+var (
+	errEndpointShape   = errors.New("offsite: endpoint must be an http:// or https:// address")
+	errEndpointExtras  = errors.New("offsite: endpoint must be a scheme and host only")
+	errBucketShape     = errors.New("offsite: bucket name is not a valid bucket name")
+	errRegionRequired  = errors.New("offsite: region is required")
+	errKeysRequired    = errors.New("offsite: access key and secret key are required")
+	errKeysShape       = errors.New("offsite: access key and secret key must not contain spaces or control characters")
+	errIPNeedsPathForm = errors.New("offsite: an IP-address endpoint needs path-style addressing")
+)
+
+// parseEndpoint is the endpoint rule: an http or https scheme and a host, nothing
+// else.
+func parseEndpoint(endpoint string) (*url.URL, error) {
+	u, err := url.Parse(endpoint)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-		return nil, errors.New("offsite: endpoint must be an http:// or https:// address")
+		return nil, errEndpointShape
 	}
 	if u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return nil, errors.New("offsite: endpoint must be a scheme and host only")
+		return nil, errEndpointExtras
 	}
-	if !bucketName.MatchString(cfg.Bucket) || strings.Contains(cfg.Bucket, "..") {
-		return nil, errors.New("offsite: bucket name is not a valid bucket name")
+	return u, nil
+}
+
+// validBucket is the bucket-name rule.
+func validBucket(name string) bool {
+	return bucketName.MatchString(name) && !strings.Contains(name, "..")
+}
+
+// New validates cfg and builds a Client. It makes no network call.
+func New(cfg Config) (*Client, error) {
+	u, err := parseEndpoint(cfg.Endpoint)
+	if err != nil {
+		return nil, err
+	}
+	if !validBucket(cfg.Bucket) {
+		return nil, errBucketShape
 	}
 	if cfg.Region == "" {
-		return nil, errors.New("offsite: region is required")
+		return nil, errRegionRequired
 	}
 	if cfg.AccessKey == "" || cfg.SecretKey == "" {
-		return nil, errors.New("offsite: access key and secret key are required")
+		return nil, errKeysRequired
 	}
 	if hasSpaceOrControl(cfg.AccessKey) || hasSpaceOrControl(cfg.SecretKey) {
-		return nil, errors.New("offsite: access key and secret key must not contain spaces or control characters")
+		return nil, errKeysShape
 	}
 	if !cfg.PathStyle {
 		if _, err := netip.ParseAddr(u.Hostname()); err == nil {
-			return nil, errors.New("offsite: an IP-address endpoint needs path-style addressing")
+			return nil, errIPNeedsPathForm
 		}
 	}
 	if cfg.HeaderTimeout <= 0 {

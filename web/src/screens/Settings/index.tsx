@@ -3,6 +3,7 @@ import Backup from '@/screens/Settings/Backup'
 import DuesTiers from '@/screens/Settings/DuesTiers'
 import FundName from '@/screens/Settings/FundName'
 import Locations from '@/screens/Settings/Locations'
+import Offsite from '@/screens/Settings/Offsite'
 import PassThrough from '@/screens/Settings/PassThrough'
 import ReportLink from '@/screens/Settings/ReportLink'
 import SectionDivider from '@/components/SectionDivider'
@@ -34,9 +35,10 @@ import type { Fund } from '@/lib/fund'
  * on Beranda (ADR-047); Titipan, set up once, is configuration. Laporan publik (ADR-035) comes after the admin
  * sections, then Akun bendahara (#386): it is about the login, not the fund,
  * and changed rarer still, so it sits below everything about the kas but
- * above Cadangan (ADR-012), which stays last: downloading the whole fund is
- * rarer than any admin above it, and it is the one section with no dialog and
- * nothing to browse.
+ * above Cadangan (ADR-012): downloading the whole fund is rarer than any admin
+ * above it, and it is the one section with no dialog and nothing to browse.
+ * Cadangan di luar server (ADR-053) follows it, the setting for where those
+ * backups are also sent, so the two read as one subject.
  *
  * No back control: Shell's footer is how every screen is left, and a second
  * way out would be one affordance too many.
@@ -69,6 +71,8 @@ export default function Settings({
       <User />
       <SectionDivider />
       <Backup />
+      <SectionDivider />
+      <Offsite />
     </div>
   )
 }

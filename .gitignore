@@ -26,6 +26,11 @@ coverage.*
 # receipt photo, and the pii guard only reads text diffs, never a zip.
 /backups/
 
+# Dev-local off-site backup settings (ADR-053): the directory next to the
+# database, 0700, holding settings.json with the S3 keys and the passphrase in
+# the clear. With the dev default URUNI_DB=./uruni.db it lands at the repo root.
+/offsite/
+
 # Node / Vite
 node_modules/
 web/node_modules/

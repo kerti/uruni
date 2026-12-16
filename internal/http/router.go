@@ -26,6 +26,7 @@ import (
 	"github.com/kerti/uruni/internal/auth"
 	"github.com/kerti/uruni/internal/backup"
 	"github.com/kerti/uruni/internal/ledger"
+	"github.com/kerti/uruni/internal/offsite"
 	"github.com/kerti/uruni/internal/store"
 )
 
@@ -93,6 +94,16 @@ type Deps struct {
 	// refused, and every response carries X-Robots-Tag. nil is every other
 	// instance, where none of that exists.
 	Demo *DemoLogin
+
+	// OffsiteDir is the directory of the off-site backup settings file (ADR-053),
+	// offsite.DirFor(URUNI_DB). Empty reads as "no settings could be read".
+	OffsiteDir string
+	// OffsiteStore builds the S3 client for a set of settings. nil is the real
+	// client; tests inject a fake behind the same interface.
+	OffsiteStore func(offsite.Config) (offsite.Store, error)
+	// OffsiteSave writes the settings file. nil is offsite.SaveSettings; tests
+	// inject a failure at a step of the atomic write.
+	OffsiteSave func(dir string, s offsite.Settings) error
 }
 
 // New builds the router over the embedded SPA assets.
@@ -155,6 +166,16 @@ func New(d Deps) http.Handler {
 		demo:            d.Demo,
 		now:             now,
 		restoreStage:    newRestoreStage(),
+		offsiteDir:      d.OffsiteDir,
+		offsiteStore:    d.OffsiteStore,
+		offsiteSave:     d.OffsiteSave,
+		offsiteMu:       newCtxLock(),
+	}
+	if a.offsiteStore == nil {
+		a.offsiteStore = newOffsiteClient
+	}
+	if a.offsiteSave == nil {
+		a.offsiteSave = offsite.SaveSettings
 	}
 	r.Route("/api", a.routes)
 
