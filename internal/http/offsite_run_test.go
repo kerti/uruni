@@ -280,6 +280,9 @@ func TestHealthzOffsiteFieldsAppearOnlyWhenSetUp(t *testing.T) {
 	if !at("last_offsite_at").Equal(sent) {
 		t.Errorf("last_offsite_at = %v, want %v", got["last_offsite_at"], sent)
 	}
+	if _, ok := got["offsite"]; ok {
+		t.Errorf("offsite present with usable settings: %v", got)
+	}
 	// Nothing about the destination.
 	raw, _ := json.Marshal(got)
 	for _, secret := range []string{"s3.example.com", "uruni-backups", ofAccessKey, ofSecretKey, ofPassphrase} {
@@ -386,5 +389,31 @@ func TestSavingAndRemovingTellTheUploader(t *testing.T) {
 	}
 	if got := g.runner.settingsChanges(); len(got) != 0 {
 		t.Errorf("a no-op removal told the uploader: %v", got)
+	}
+}
+
+// A settings file that is there and cannot be used says so: without the field it
+// would look exactly like off-site never set up. status stays ok.
+func TestHealthzOffsiteNeedsAttentionWhenTheFileIsBroken(t *testing.T) {
+	t.Parallel()
+	f := newOffsiteFixture(t, false)
+	writeDailyDump(t, f.backupDir, time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC), backup.KindDaily)
+	if err := os.MkdirAll(f.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, offsite.SettingsFileName), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, got := healthBody(t, f.router)
+	if code != http.StatusOK || got["status"] != "ok" {
+		t.Fatalf("GET /healthz = %d %v", code, got)
+	}
+	if got["offsite"] != "needs_attention" {
+		t.Errorf("offsite = %v, want needs_attention", got["offsite"])
+	}
+	for _, key := range []string{"last_offsite_at", "last_daily_dump_at"} {
+		if _, ok := got[key]; ok {
+			t.Errorf("%s present with a broken settings file: %v", key, got)
+		}
 	}
 }

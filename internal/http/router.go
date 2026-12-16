@@ -234,6 +234,12 @@ type health struct {
 	// equal the newest daily dump is off-site, and that is all it proves.
 	LastOffsiteAt   *time.Time `json:"last_offsite_at,omitempty"`
 	LastDailyDumpAt *time.Time `json:"last_daily_dump_at,omitempty"`
+	// Offsite is "needs_attention" when the off-site settings file is there and
+	// cannot be read or used, and absent otherwise. Without it a broken file looks
+	// exactly like off-site never set up (both fields above vanish), so a monitor
+	// alerting on a stale last_offsite_at goes quiet instead of firing. It never
+	// touches Status either, and names nothing about the destination.
+	Offsite string `json:"offsite,omitempty"`
 }
 
 // healthzPingTimeout bounds /healthz's database query (#505). It is under the
@@ -269,7 +275,7 @@ func lastDumpIn(backupDir string) func() (time.Time, bool) {
 // offsiteHealth fills the two off-site fields when off-site backups are set up:
 // the settings file is read on each probe (a small file, and the answer must follow
 // a save or a removal at once) and an absent, unusable or switched-off one leaves
-// both out. last_daily_dump_at is a directory listing, no file opened;
+// both out; an unusable one sets offsite to needs_attention instead. last_daily_dump_at is a directory listing, no file opened;
 // last_offsite_at is what the uploader last learned from the bucket, absent until
 // its first run has listed it.
 func offsiteHealth(settingsDir, backupDir string, runner OffsiteRunner) func(*health) {
@@ -278,7 +284,11 @@ func offsiteHealth(settingsDir, backupDir string, runner OffsiteRunner) func(*he
 			return
 		}
 		s, err := offsite.LoadSettings(settingsDir)
-		if err != nil || s.IsEmpty() {
+		if err != nil {
+			h.Offsite = offsiteNeedsAttention
+			return
+		}
+		if s.IsEmpty() {
 			return
 		}
 		if at, ok := backup.NewestDailyDump(backupDir); ok {

@@ -426,7 +426,7 @@ func (u *Uploader) catchUp(ctx context.Context) runResult {
 	s, err := u.cfg.LoadSettings()
 	switch {
 	case errors.Is(err, offsite.ErrInvalidSettings):
-		log.Debug("off-site backups are off: the settings file cannot be used")
+		log.Warn("off-site backups are off: the settings file cannot be used, so nothing was uploaded", "error", err)
 		return runResult{off: true, epoch: u.adopt("")}
 	case err != nil:
 		log.Warn("off-site settings could not be read, so nothing was uploaded", "error", err)
