@@ -6,7 +6,7 @@ import { ToastProvider } from '@/components/toast/ToastProvider'
 import Offsite from '@/screens/Settings/Offsite'
 import { copy } from '@/copy/id'
 import { DemoMode } from '@/lib/demoMode'
-import { categoryText, type OffsiteSettings } from '@/lib/offsite'
+import { categoryText, type OffsiteSettings, type OffsiteStatus } from '@/lib/offsite'
 
 const text = copy.settings.offsite
 
@@ -44,6 +44,8 @@ const ready: OffsiteSettings = {
   passphrase_set: true,
 }
 
+const blank: OffsiteStatus = { running: false, pending: false, button: null, last_offsite_at: null, failure: null }
+
 interface Call {
   method: string
   path: string
@@ -51,11 +53,14 @@ interface Call {
 }
 
 /** GET answers `initial`; every other call is recorded and answered by `reply`. */
-function stub(initial: OffsiteSettings, reply: (call: Call) => Response = () => jsonResponse(ready)) {
+function stub(initial: OffsiteSettings, reply: (call: Call) => Response = () => jsonResponse(ready), statuses: OffsiteStatus[] = []) {
   const calls: Call[] = []
+  const queue = [...statuses]
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const path = typeof input === 'string' ? input : input.toString()
     const method = init?.method ?? 'GET'
+    // The status reads, one scripted answer each; the last one repeats.
+    if (path === '/api/offsite/status') return Promise.resolve(jsonResponse(queue.length > 1 ? queue.shift() : (queue[0] ?? blank)))
     if (method === 'GET') return Promise.resolve(jsonResponse(initial))
     const call = { method, path, body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null }
     calls.push(call)
@@ -272,5 +277,112 @@ describe('Offsite test and remove', () => {
     await waitFor(() => expect(calls).toHaveLength(1))
     expect(calls[0]).toMatchObject({ method: 'POST', path: '/api/offsite/remove', body: { current_password: 'pw' } })
     expect(await screen.findByText(text.statusOff)).toBeInTheDocument()
+  })
+})
+
+describe('Cadangkan sekarang', () => {
+  const before = { ...blank, button: { result: 'nothing_new', at: '2026-12-01T01:00:00Z' } } as OffsiteStatus
+  const ended = (button: OffsiteStatus['button']): OffsiteStatus => ({ ...blank, button })
+  const asks = (state: string) => (call: Call) => (call.path === '/api/offsite/backup-now' ? jsonResponse({ state }) : jsonResponse(ready))
+
+  it('is disabled while nothing is set up and in the demo', async () => {
+    stub(off)
+    await renderCard()
+    expect(button(text.backupNow)).toBeDisabled()
+  })
+
+  it('is disabled in the demo', async () => {
+    stub(ready)
+    await renderCard(true)
+    expect(button(text.backupNow)).toBeDisabled()
+  })
+
+  it.each([
+    ['uploaded_fresh', text.backupNowUploadedFresh],
+    ['uploaded_existing', text.backupNowUploadedExisting],
+    ['nothing_new', text.backupNowNothingNew],
+  ] as const)('shows the line for %s once the run has ended, after a running line', async (result, words) => {
+    const calls = stub(ready, asks('requested'), [
+      before,
+      { ...blank, pending: true },
+      { ...blank, running: true },
+      ended({ result, at: '2026-12-01T02:00:00Z' }),
+    ])
+    await renderCard()
+    await userEvent.click(button(text.backupNow))
+    expect(await screen.findByText(text.backupNowRunning)).toBeInTheDocument()
+    expect(button(text.backupNow)).toBeDisabled()
+    expect(await screen.findByText(words, undefined, { timeout: 4000 })).toBeInTheDocument()
+    expect(screen.queryByText(text.backupNowRunning)).toBeNull()
+    expect(calls[0]).toMatchObject({ method: 'POST', path: '/api/offsite/backup-now' })
+    expect(button(text.backupNow)).toBeEnabled()
+  })
+
+  it('does not take the result on file before the press for its own', async () => {
+    stub(ready, asks('requested'), [
+      before,
+      { ...blank, pending: true },
+      before,
+      ended({ result: 'uploaded_fresh', at: '2026-12-01T02:00:00Z' }),
+    ])
+    await renderCard()
+    await userEvent.click(button(text.backupNow))
+    await screen.findByText(text.backupNowRunning)
+    expect(await screen.findByText(text.backupNowUploadedFresh, undefined, { timeout: 5000 })).toBeInTheDocument()
+    expect(screen.queryByText(text.backupNowNothingNew)).toBeNull()
+  })
+
+  it('says an earlier press is still going, then shows how it ended', async () => {
+    stub(ready, asks('already_pending'), [
+      before,
+      { ...blank, running: true },
+      ended({ result: 'uploaded_fresh', at: '2026-12-01T02:00:00Z' }),
+    ])
+    await renderCard()
+    await userEvent.click(button(text.backupNow))
+    expect(await screen.findByText(text.backupNowAlreadyPending)).toBeInTheDocument()
+    expect(await screen.findByText(text.backupNowUploadedFresh, undefined, { timeout: 4000 })).toBeInTheDocument()
+  })
+
+  it('a failed run says so, names the category and promises a retry', async () => {
+    stub(ready, asks('requested'), [blank, ended({ result: 'failed', category: 'access_denied', at: '2026-12-01T02:00:00Z' })])
+    await renderCard()
+    await userEvent.click(button(text.backupNow))
+    const alert = await screen.findByRole('alert', undefined, { timeout: 4000 })
+    expect(alert).toHaveTextContent(`${text.backupNowFailed} ${text.categories.access_denied} ${text.backupNowRetry}`)
+  })
+
+  it('a failed run uses its own wording where the test sentence would mislead', async () => {
+    stub(ready, asks('requested'), [blank, ended({ result: 'failed', category: 'not_found', at: '2026-12-01T02:00:00Z' })])
+    await renderCard()
+    await userEvent.click(button(text.backupNow))
+    const alert = await screen.findByRole('alert', undefined, { timeout: 4000 })
+    expect(alert).toHaveTextContent(`${text.backupNowFailed} ${text.runCategories.not_found} ${text.backupNowRetry}`)
+    expect(alert).not.toHaveTextContent(text.categories.not_found)
+  })
+
+  it('an unknown category on a failed run reads as the run sentence for other', async () => {
+    stub(ready, asks('requested'), [blank, ended({ result: 'failed', category: 'brand_new', at: '2026-12-01T02:00:00Z' })])
+    await renderCard()
+    await userEvent.click(button(text.backupNow))
+    const alert = await screen.findByRole('alert', undefined, { timeout: 4000 })
+    expect(alert).toHaveTextContent(`${text.backupNowFailed} ${text.runCategories.other} ${text.backupNowRetry}`)
+  })
+
+  it('not_set_up reuses the not_configured sentence and polls nothing', async () => {
+    const calls = stub(ready, asks('not_set_up'))
+    await renderCard()
+    await userEvent.click(button(text.backupNow))
+    expect(await screen.findByText(text.categories.not_configured)).toBeInTheDocument()
+    expect(calls).toHaveLength(1)
+  })
+
+  it('stops reading the status after three idle reads with nothing new', async () => {
+    const calls = stub(ready, asks('requested'), [before])
+    await renderCard()
+    await userEvent.click(button(text.backupNow))
+    await waitFor(() => expect(screen.queryByText(text.backupNowRunning)).toBeNull(), { timeout: 5000 })
+    expect(button(text.backupNow)).toBeEnabled()
+    expect(calls).toHaveLength(1)
   })
 })

@@ -1,5 +1,6 @@
 import { copy } from '@/copy/id'
 import { apiFetch, plainConnectionError } from '@/lib/api'
+import { formatUnixSecondsWithTime } from '@/lib/dates'
 
 /** The off-site backup settings as GET /api/offsite answers them (ADR-053).
  * The API never returns a secret: only whether each is set. */
@@ -29,6 +30,31 @@ export interface OffsiteInput {
 
 export type OffsiteTestResult = { ok: true } | { ok: false; category: string }
 
+/** How POST /api/offsite/backup-now answered (200 in every case): the run was asked
+ * for, an earlier press is still going, or there is nothing set up to send to. */
+export type BackupNowState = 'requested' | 'already_pending' | 'not_set_up'
+
+/** How a "Cadangkan sekarang" run ended. `category` comes only with `failed`. */
+export interface OffsiteButtonResult {
+  result: 'nothing_new' | 'uploaded_existing' | 'uploaded_fresh' | 'failed'
+  category?: string
+  at: string
+}
+
+/** GET /api/offsite/status. With nothing set up it is the blank state (all false
+ * and null), which a set-up fund that has sent nothing yet also is: the caller
+ * knows which one it is from GET /api/offsite. */
+export interface OffsiteStatus {
+  running: boolean
+  pending: boolean
+  button: OffsiteButtonResult | null
+  last_offsite_at: string | null
+  failure: { category: string; since: string; at: string } | null
+}
+
+/** How often the status is read while a run is pending or running. */
+export const OFFSITE_POLL_MS = 1000
+
 const json = { 'Content-Type': 'application/json' }
 
 export function getOffsite(): Promise<OffsiteSettings> {
@@ -44,6 +70,20 @@ export function testOffsite(): Promise<OffsiteTestResult> {
   return apiFetch<OffsiteTestResult>('/api/offsite/test', { method: 'POST' }).catch(plainConnectionError)
 }
 
+export function getOffsiteStatus(): Promise<OffsiteStatus> {
+  return apiFetch<OffsiteStatus>('/api/offsite/status')
+}
+
+/** Asks for a run and returns at once; the outcome is read from the status. */
+export function backupNowOffsite(): Promise<{ state: BackupNowState }> {
+  return apiFetch<{ state: BackupNowState }>('/api/offsite/backup-now', { method: 'POST' }).catch(plainConnectionError)
+}
+
+/** An RFC 3339 instant as the fund's day and time of day ("1 Oktober 2026 pukul 13.42 WIB"). */
+export function formatOffsiteTime(iso: string): string {
+  return formatUnixSecondsWithTime(Date.parse(iso) / 1000)
+}
+
 export function removeOffsite(currentPassword: string): Promise<OffsiteSettings> {
   return apiFetch<OffsiteSettings>('/api/offsite/remove', {
     method: 'POST',
@@ -55,4 +95,12 @@ export function removeOffsite(currentPassword: string): Promise<OffsiteSettings>
 /** The sentence for a failure category; one the app does not know reads as `other`. */
 export function categoryText(category: string | undefined): string {
   return (category !== undefined ? copy.settings.offsite.categories[category] : undefined) ?? copy.settings.offsite.categories.other
+}
+
+/** The sentence for why a backup run failed: the run's own wording where a test's
+ * would mislead ("Berkas uji..."), the test's otherwise; unknown reads as `other`. */
+export function runCategoryText(category: string | undefined): string {
+  const { categories, runCategories } = copy.settings.offsite
+  const known = category !== undefined && category in categories
+  return (known ? (runCategories[category] ?? categories[category]) : undefined) ?? runCategories.other
 }

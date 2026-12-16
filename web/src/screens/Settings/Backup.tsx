@@ -10,6 +10,8 @@ import { copy } from '@/copy/id'
 import { ApiError, toApiError } from '@/lib/api'
 import { downloadBackup, downloadStoredBackup, listStoredBackups } from '@/lib/backup'
 import { formatIsoDate } from '@/lib/dates'
+import { OFFSITE_POLL_MS, formatOffsiteTime, runCategoryText, getOffsite, getOffsiteStatus } from '@/lib/offsite'
+import type { OffsiteStatus } from '@/lib/offsite'
 import { useApi } from '@/lib/useApi'
 import RestoreDialog from '@/screens/Settings/RestoreDialog'
 import type { RestoreDialogHandle } from '@/screens/Settings/RestoreDialog'
@@ -29,7 +31,8 @@ const text = copy.settings.backup
  * needs to disable itself while the zip is built and show the ErrorState a
  * failed save would.
  */
-export default function Backup() {
+/** `offsiteVersion` goes up when the off-site section below may have moved the status; the line reads it again. */
+export default function Backup({ offsiteVersion = 0 }: { offsiteVersion?: number } = {}) {
   const [state, run] = useApi<void>()
   const busy = state.status === 'loading'
   // Shared with AutoBackupList's per-row "pulihkan" control: one RestoreDialog
@@ -58,10 +61,65 @@ export default function Backup() {
 
       {state.status === 'error' && state.error && <ErrorState error={state.error} onRetry={() => void run(downloadBackup)} />}
 
+      <OffsiteLine version={offsiteVersion} />
+
       <RestoreDialog ref={restoreDialogRef} />
 
       <AutoBackupList onRestore={(name) => restoreDialogRef.current?.openForStoredBackup(name)} />
     </section>
+  )
+}
+
+/**
+ * The off-site line (ADR-053): when the last dump reached the bucket, or since
+ * when it has not. Hidden unless off-site backups are set up (the status of a fund
+ * with nothing set up is the same blank as one that has sent nothing yet, so the
+ * settings say which). Read again while a run is pending or running, so a press of
+ * Cadangkan sekarang shows here too; a failed read hides the line rather than
+ * adding an error to a card about something else.
+ */
+function OffsiteLine({ version }: { version: number }) {
+  const [status, setStatus] = useState<OffsiteStatus | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    async function read() {
+      try {
+        const settings = await getOffsite()
+        if (settings.status !== 'ready') {
+          if (alive) setStatus(null)
+          return
+        }
+        const next = await getOffsiteStatus()
+        if (!alive) return
+        setStatus(next)
+        if (next.pending || next.running) timer = setTimeout(() => void read(), OFFSITE_POLL_MS)
+      } catch {
+        if (alive) setStatus(null)
+      }
+    }
+    void read()
+    return () => {
+      alive = false
+      clearTimeout(timer)
+    }
+  }, [version])
+
+  if (!status) return null
+  return (
+    <div className="flex flex-col gap-0.5">
+      <SubsectionLabel>{text.offsiteLabel}</SubsectionLabel>
+      {status.failure ? (
+        <p className="text-sm text-attention-text">
+          {text.offsiteFailing(formatOffsiteTime(status.failure.since))} {runCategoryText(status.failure.category)}
+        </p>
+      ) : (
+        <p className="text-sm text-muted-foreground">
+          {status.last_offsite_at ? text.offsiteSent(formatOffsiteTime(status.last_offsite_at)) : text.offsiteNone}
+        </p>
+      )}
+    </div>
   )
 }
 
