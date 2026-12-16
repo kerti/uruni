@@ -77,6 +77,22 @@ jobs:
           printf '%s\n' 'Acquire::Retries "3";' 'Acquire::http::Timeout "30";' \
             'Acquire::https::Timeout "30";' 'DPkg::Lock::Timeout "120";' \
             | sudo tee /etc/apt/apt.conf.d/80-ci-fail-fast > /dev/null
+            # The browser's OS packages all come from Ubuntu's own archive. The
+            # runner image also ships third-party sources (Microsoft's among them),
+            # and apt-get update fails on any one that breaks: on 2026-12-16
+            # packages.microsoft.com answered 403 and "no longer signed", and both
+            # install attempts died before a test ran. A source that names a web
+            # host other than ubuntu.com is dropped; Ubuntu's own (which may point
+            # at the image's mirror list rather than name a host) stays.
+      - name: Drop apt sources the job does not use
+        run: |
+          for f in /etc/apt/sources.list.d/*; do
+            [ -f "$f" ] || continue
+            if grep -Eq 'https?://' "$f" && ! grep -q 'ubuntu\.com' "$f"; then
+              echo "removing $f"
+              sudo rm -f "$f"
+            fi
+          done
       - name: Install the browser
         if: steps.pw-cache.outputs.cache-hit != 'true'
         working-directory: web
