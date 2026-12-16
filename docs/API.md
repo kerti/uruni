@@ -48,7 +48,9 @@ Anything not listed falls through to the SPA (outside `/api` and `/report`) or a
 | GET | `/api/members/{id}/outstanding-dues` | required |
 | GET | `/api/offsite` | required |
 | PUT | `/api/offsite` | required |
+| POST | `/api/offsite/backup-now` | required |
 | POST | `/api/offsite/remove` | required |
+| GET | `/api/offsite/status` | required |
 | POST | `/api/offsite/test` | required |
 | POST | `/api/pass-through-purposes` | required |
 | POST | `/api/purpose-moves` | required |

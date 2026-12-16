@@ -1,0 +1,1249 @@
+package backup
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kerti/uruni/internal/offsite"
+	"github.com/kerti/uruni/internal/store"
+	"github.com/kerti/uruni/internal/tz"
+)
+
+// The off-site uploader (ADR-053, "What uploads" and "Catch-up, not fire-once"),
+// against a fake behind offsite.Store. Encrypting runs scrypt at the real work
+// factor (about half a second, one at a time process-wide), so each test uploads
+// as few dumps as it can.
+
+//nolint:gosec // not credentials - fixed fixtures the tests assert never reach a log
+const (
+	upAccessKey  = "AKIAUPLOADERTEST01"
+	upSecretKey  = "uploader-test-secret-key-7c1e"
+	upPassphrase = "an uploader test passphrase"
+)
+
+// fakeRemote is the bucket. Put keeps what it was given after checking it against
+// the size and hash the caller promised.
+type fakeRemote struct {
+	mu        sync.Mutex
+	keys      []string // what List returns
+	puts      []string // the keys Put was called with, in order
+	objects   map[string][]byte
+	listCalls int
+	lastPrefx string
+
+	listErr error
+	// putFn, when set, replaces Put's work after it is counted: it may block, fail,
+	// or look at the backup directory.
+	putFn func(ctx context.Context, key string, body io.ReaderAt, size int64) error
+	// onList runs inside List, before it answers.
+	onList func()
+}
+
+func (r *fakeRemote) Put(ctx context.Context, key string, body io.ReaderAt, size int64, sha256Hex string) error {
+	r.mu.Lock()
+	r.puts = append(r.puts, key)
+	fn := r.putFn
+	r.mu.Unlock()
+	if fn != nil {
+		if err := fn(ctx, key, body, size); err != nil {
+			return err
+		}
+	}
+	buf := make([]byte, size)
+	if _, err := body.ReadAt(buf, 0); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	sum := sha256.Sum256(buf)
+	if hex.EncodeToString(sum[:]) != sha256Hex {
+		return fmt.Errorf("fake: Put was promised hash %s for %d bytes that hash to %x", sha256Hex, size, sum)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.objects == nil {
+		r.objects = map[string][]byte{}
+	}
+	r.objects[key] = buf
+	return nil
+}
+
+func (r *fakeRemote) Get(context.Context, string) (*offsite.Object, error) {
+	return nil, errors.New("fake: the uploader never reads")
+}
+
+func (r *fakeRemote) List(_ context.Context, opts offsite.ListOptions) ([]offsite.ObjectInfo, error) {
+	r.mu.Lock()
+	r.listCalls++
+	r.lastPrefx = opts.Prefix
+	hook, err := r.onList, r.listErr
+	r.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]offsite.ObjectInfo, 0, len(r.keys))
+	for _, k := range r.keys {
+		out = append(out, offsite.ObjectInfo{Key: k})
+	}
+	for k := range r.objects { // a bucket lists what it was sent
+		out = append(out, offsite.ObjectInfo{Key: k})
+	}
+	return out, nil
+}
+
+func (r *fakeRemote) putKeys() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.puts)
+}
+
+func (r *fakeRemote) lists() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.listCalls
+}
+
+type upFixture struct {
+	t      *testing.T
+	dir    string
+	remote *fakeRemote
+	logs   *lockedBuffer
+	u      *Uploader
+
+	mu       sync.Mutex
+	settings offsite.Settings
+	loadErr  error
+	built    int
+}
+
+func newUpFixture(t *testing.T) *upFixture {
+	t.Helper()
+	f := &upFixture{t: t, dir: t.TempDir(), remote: &fakeRemote{}, logs: &lockedBuffer{}}
+	f.settings = offsite.Settings{
+		Endpoint: "https://s3.example.com", Bucket: "uruni-backups", Region: "auto",
+		AccessKey: upAccessKey, SecretKey: upSecretKey, Passphrase: upPassphrase, KeyGeneration: 1,
+	}
+	f.u = NewUploader(UploaderConfig{
+		BackupDir: f.dir,
+		Logger:    slog.New(slog.NewTextHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		LoadSettings: func() (offsite.Settings, error) {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.settings, f.loadErr
+		},
+		NewStore: func(offsite.Config) (offsite.Store, error) {
+			f.mu.Lock()
+			f.built++
+			f.mu.Unlock()
+			return f.remote, nil
+		},
+	})
+	f.u.encrypt = cheapEncrypt
+	return f
+}
+
+// cheapEncrypt stands in for offsite.Encrypt (age at scrypt work factor 17, half a
+// second and 128 MiB a call, one at a time): same shape, no derivation. One test
+// per property that needs the real thing uses the real thing.
+func cheapEncrypt(ctx context.Context, dst io.Writer, src io.Reader, passphrase string) error {
+	if passphrase == "" {
+		return errors.New("fake: empty passphrase")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := io.WriteString(dst, "ENC:"); err != nil {
+		return err
+	}
+	_, err := io.Copy(dst, src)
+	return err
+}
+
+func (f *upFixture) set(edit func(s *offsite.Settings)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	edit(&f.settings)
+}
+
+// dump writes a local dump of the given kind and returns its file name. The bytes
+// are the name, so each dump's plaintext is its own.
+func (f *upFixture) dump(when time.Time, kind Kind, hash string) string {
+	f.t.Helper()
+	name := BuildDumpName(when, tz.Jakarta, kind, FormatVersion, hash)
+	if err := os.WriteFile(filepath.Join(f.dir, name), []byte("plain "+name), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	return name
+}
+
+func (f *upFixture) daily(day int, hash string) string {
+	return f.dump(jakartaTime(2026, 10, day, 3, 0, 0), KindDaily, hash)
+}
+
+// inBucket marks name as already uploaded under generation n.
+func (f *upFixture) inBucket(name string, n int) {
+	f.t.Helper()
+	key, ok := BuildRemoteName(name, n)
+	if !ok {
+		f.t.Fatalf("BuildRemoteName(%q, %d) refused", name, n)
+	}
+	f.remote.mu.Lock()
+	f.remote.keys = append(f.remote.keys, key)
+	f.remote.mu.Unlock()
+}
+
+func (f *upFixture) key(name string, n int) string {
+	f.t.Helper()
+	key, ok := BuildRemoteName(name, n)
+	if !ok {
+		f.t.Fatalf("BuildRemoteName(%q, %d) refused", name, n)
+	}
+	return key
+}
+
+func (f *upFixture) run() { f.u.safeRun(context.Background()) }
+
+func (f *upFixture) temps() []string {
+	f.t.Helper()
+	entries, err := os.ReadDir(f.dir)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var out []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), tempPrefix) {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+func (f *upFixture) noTemps() {
+	f.t.Helper()
+	if got := f.temps(); len(got) != 0 {
+		f.t.Errorf("temp files left behind: %v", got)
+	}
+}
+
+func accessDenied() error {
+	return &offsite.Error{Op: "PutObject", Category: offsite.CategoryAccessDenied, Status: 403, Code: "AccessDenied"}
+}
+
+// An outage heals: the dumps the bucket lacks go up, newest first, each under the
+// current generation; the one it holds is not sent again; and what lands is the
+// dump, age-encrypted, byte for byte.
+func TestCatchUpUploadsWhatTheBucketLacksNewestFirst(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	oldest := f.daily(1, "aaaaaaaaaaaa")
+	middle := f.daily(2, "bbbbbbbbbbbb")
+	newest := f.daily(3, "cccccccccccc")
+	f.inBucket(middle, 1)
+
+	f.run()
+
+	want := []string{f.key(newest, 1), f.key(oldest, 1)}
+	if got := f.remote.putKeys(); !slices.Equal(got, want) {
+		t.Fatalf("Put order = %v, want newest first and not the one the bucket holds: %v", got, want)
+	}
+	if f.remote.lastPrefx != remoteListPrefix {
+		t.Errorf("listing prefix = %q, want %q", f.remote.lastPrefx, remoteListPrefix)
+	}
+	f.noTemps()
+
+	st := f.u.Status()
+	if st.Failure != nil || st.Running || st.Pending {
+		t.Errorf("status after a clean run = %+v", st)
+	}
+	if !st.LastOffsiteAt.Equal(jakartaTime(2026, 10, 3, 3, 0, 0)) {
+		t.Errorf("LastOffsiteAt = %v, want the newest dump's instant", st.LastOffsiteAt)
+	}
+
+	// Run again: the fake keeps what it was sent only in objects, so tell the
+	// listing about it as a bucket would, and nothing is uploaded a second time.
+	f.inBucket(newest, 1)
+	f.inBucket(oldest, 1)
+	f.run()
+	if got := f.remote.putKeys(); len(got) != 2 {
+		t.Errorf("a run on a complete bucket uploaded again: %v", got)
+	}
+}
+
+// What lands in the bucket is the real thing: the dump, age-encrypted with the
+// settings' passphrase, and Put was promised the size and hash of exactly those
+// bytes (the fake checks). Real scrypt, so one dump.
+func TestUploadSendsTheDumpAgeEncryptedWithTheSettingsPassphrase(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.u.encrypt = offsite.Encrypt
+	name := f.daily(1, "aaaaaaaaaaaa")
+
+	f.run()
+
+	obj, ok := f.remote.objects[f.key(name, 1)]
+	if !ok {
+		t.Fatalf("nothing uploaded: %v", f.remote.putKeys())
+	}
+	var plain bytes.Buffer
+	if err := offsite.Decrypt(context.Background(), &plain, bytes.NewReader(obj), upPassphrase, 1<<20); err != nil {
+		t.Fatalf("decrypting what was uploaded: %v", err)
+	}
+	if plain.String() != "plain "+name {
+		t.Errorf("uploaded plaintext = %q, want the dump's own bytes", plain.String())
+	}
+	if err := offsite.Decrypt(context.Background(), io.Discard, bytes.NewReader(obj), "another passphrase!!", 1<<20); !errors.Is(err, offsite.ErrWrongPassphrase) {
+		t.Errorf("decrypting with another passphrase = %v, want ErrWrongPassphrase", err)
+	}
+	f.noTemps()
+}
+
+// After a passphrase change N goes up, and every local daily dump is missing under
+// the new one, whatever the bucket holds under the old.
+func TestCatchUpLooksOnlyAtTheCurrentGeneration(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	a := f.daily(1, "aaaaaaaaaaaa")
+	b := f.daily(2, "bbbbbbbbbbbb")
+	f.inBucket(a, 1)
+	f.inBucket(b, 1)
+	f.inBucket(a, 3) // a newer generation than ours is not ours either
+	f.set(func(s *offsite.Settings) { s.KeyGeneration = 2 })
+
+	f.run()
+
+	want := []string{f.key(b, 2), f.key(a, 2)}
+	if got := f.remote.putKeys(); !slices.Equal(got, want) {
+		t.Fatalf("Put = %v, want both dumps under k2, newest first: %v", got, want)
+	}
+}
+
+// Only daily dumps travel. A pre-restore safety net, a pre-upgrade .sqlite
+// snapshot, a half-written temp, and whatever else sits in the directory stay
+// home; names in the bucket that do not parse (the connection test's object, a
+// foreign file, a pre-restore name under our N) are ignored, never trusted.
+func TestCatchUpSendsOnlyDailyDumpsAndIgnoresForeignNames(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	daily := f.daily(2, "aaaaaaaaaaaa")
+	preRestore := f.dump(jakartaTime(2026, 10, 3, 3, 0, 0), KindPreRestore, "bbbbbbbbbbbb")
+	for _, stray := range []string{"uruni-pre-upgrade-fv1-to-fv2.sqlite", "notes.txt", tempPrefix + "123", strings.TrimSuffix(daily, ".zip") + ".zip.age"} {
+		if err := os.WriteFile(filepath.Join(f.dir, stray), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.remote.keys = []string{offsite.ProbeKey, "foreign.txt", f.key(preRestore, 1), "uruni-garbage.k1.zip.age"}
+
+	f.run()
+
+	if got, want := f.remote.putKeys(), []string{f.key(daily, 1)}; !slices.Equal(got, want) {
+		t.Fatalf("Put = %v, want only the daily dump: %v", got, want)
+	}
+	// The temp prefix file that was already there is the boot sweep's business, not ours.
+	if got := f.temps(); len(got) != 1 || got[0] != tempPrefix+"123" {
+		t.Errorf("temp files = %v, want only the stray one the test planted", got)
+	}
+}
+
+// A dump pruned between the listing and the open is skipped, not a failure.
+func TestCatchUpSkipsADumpPrunedBeforeItIsOpened(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	older := f.daily(1, "aaaaaaaaaaaa")
+	newer := f.daily(2, "bbbbbbbbbbbb")
+	f.remote.onList = func() { // retention runs after the catch-up listed the directory
+		if err := os.Remove(filepath.Join(f.dir, newer)); err != nil {
+			t.Error(err)
+		}
+	}
+
+	f.run()
+
+	if got, want := f.remote.putKeys(), []string{f.key(older, 1)}; !slices.Equal(got, want) {
+		t.Fatalf("Put = %v, want the dump that was still there: %v", got, want)
+	}
+	if st := f.u.Status(); st.Failure != nil {
+		t.Errorf("a pruned dump was recorded as a failure: %+v", st.Failure)
+	}
+	f.noTemps()
+}
+
+// A failure of the network or the provider ends the run: the dumps after it are
+// not tried (that one object failed is almost never about that object), the
+// category is recorded, and the next run is the retry. Failing since the first.
+func TestCatchUpFailureEndsTheRunAndTheNextOneRetries(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	older := f.daily(1, "aaaaaaaaaaaa")
+	newer := f.daily(2, "bbbbbbbbbbbb")
+	clock := jakartaTime(2026, 10, 5, 12, 0, 0)
+	f.u.cfg.Now = func() time.Time { return clock }
+	f.remote.putFn = func(context.Context, string, io.ReaderAt, int64) error { return accessDenied() }
+
+	f.run()
+	if got := f.remote.putKeys(); len(got) != 1 || got[0] != f.key(newer, 1) {
+		t.Fatalf("Put = %v, want exactly one try, the newest", got)
+	}
+	st := f.u.Status()
+	if st.Failure == nil || st.Failure.Category != string(offsite.CategoryAccessDenied) || !st.Failure.Since.Equal(clock) {
+		t.Fatalf("status after a failed run = %+v", st.Failure)
+	}
+	f.noTemps()
+
+	clock = clock.Add(time.Hour)
+	f.run()
+	st = f.u.Status()
+	if st.Failure == nil || !st.Failure.Since.Equal(clock.Add(-time.Hour)) || !st.Failure.At.Equal(clock) {
+		t.Errorf("a second failure must keep Since and move At: %+v", st.Failure)
+	}
+
+	f.remote.putFn = nil // the provider is back
+	clock = clock.Add(time.Hour)
+	f.run()
+	if st := f.u.Status(); st.Failure != nil {
+		t.Errorf("a clean run left the failure up: %+v", st.Failure)
+	}
+	if got := f.remote.putKeys(); got[len(got)-2] != f.key(newer, 1) || got[len(got)-1] != f.key(older, 1) {
+		t.Errorf("the retry sent %v, want newest then oldest", got)
+	}
+	f.noTemps()
+}
+
+// A failed listing is a failure too, and leaves what was known before alone.
+func TestCatchUpListFailureIsRecordedAndKeepsLastKnown(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	name := f.daily(1, "aaaaaaaaaaaa")
+	f.inBucket(name, 1)
+	f.run()
+	if !f.u.Status().LastOffsiteAt.Equal(jakartaTime(2026, 10, 1, 3, 0, 0)) {
+		t.Fatalf("setup: LastOffsiteAt = %v", f.u.Status().LastOffsiteAt)
+	}
+
+	f.remote.listErr = &offsite.Error{Op: "ListObjectsV2", Category: offsite.CategoryCannotConnect}
+	f.run()
+
+	st := f.u.Status()
+	if st.Failure == nil || st.Failure.Category != string(offsite.CategoryCannotConnect) {
+		t.Errorf("Failure = %+v, want cannot_connect", st.Failure)
+	}
+	if st.LastOffsiteAt.IsZero() {
+		t.Error("a failed listing forgot the last known off-site dump")
+	}
+}
+
+// A passphrase change moves what "known" means: until the new generation has been
+// listed, the old generation's instant must not be shown as the new one's.
+func TestStatusForgetsTheOldGenerationsInstantWhenNChanges(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	name := f.daily(1, "aaaaaaaaaaaa")
+	f.inBucket(name, 1)
+	f.run()
+	f.set(func(s *offsite.Settings) { s.KeyGeneration = 2 })
+	f.remote.putFn = func(context.Context, string, io.ReaderAt, int64) error { return accessDenied() }
+
+	f.run() // lists k2: nothing there; the upload fails
+
+	if st := f.u.Status(); !st.LastOffsiteAt.IsZero() {
+		t.Errorf("LastOffsiteAt = %v under k2, where the bucket holds nothing", st.LastOffsiteAt)
+	}
+}
+
+// The newest dump the bucket holds counts whether this run uploaded it or found it.
+func TestLastOffsiteIsFoundInTheListingToo(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	older := f.daily(1, "aaaaaaaaaaaa")
+	newer := f.daily(2, "bbbbbbbbbbbb")
+	f.inBucket(newer, 1)
+	f.inBucket(older, 1)
+
+	f.run()
+
+	if got := f.remote.putKeys(); len(got) != 0 {
+		t.Errorf("uploaded %v with nothing missing", got)
+	}
+	if got := f.u.Status().LastOffsiteAt; !got.Equal(jakartaTime(2026, 10, 2, 3, 0, 0)) {
+		t.Errorf("LastOffsiteAt = %v, want the newest found in the listing", got)
+	}
+}
+
+// No settings, or settings that cannot be used, is the feature off: no client
+// built, no call made, nothing recorded, and a pending press is released.
+func TestUploaderDoesNothingWithoutUsableSettings(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		set  func(f *upFixture)
+	}{
+		{"absent", func(f *upFixture) { f.settings = offsite.Settings{} }},
+		{"only a key generation", func(f *upFixture) { f.settings = offsite.Settings{KeyGeneration: 4} }},
+		{"invalid", func(f *upFixture) {
+			f.settings, f.loadErr = offsite.Settings{}, fmt.Errorf("x: %w", offsite.ErrInvalidSettings)
+		}},
+		{"no generation", func(f *upFixture) { f.settings.KeyGeneration = 0 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newUpFixture(t)
+			f.daily(1, "aaaaaaaaaaaa")
+			tc.set(f)
+			f.u.RequestBackupNow()
+			<-f.u.runNow
+			f.u.AfterTick(TickResult{})
+
+			f.run()
+
+			if f.built != 0 || f.remote.lists() != 0 || len(f.remote.putKeys()) != 0 {
+				t.Errorf("feature off but built=%d lists=%d puts=%v", f.built, f.remote.lists(), f.remote.putKeys())
+			}
+			st := f.u.Status()
+			if st.Failure != nil || !st.LastOffsiteAt.IsZero() || st.Pending || st.Button != nil {
+				t.Errorf("status with the feature off = %+v", st)
+			}
+			f.noTemps()
+		})
+	}
+}
+
+// A signal that arrives while a run is in progress is remembered once, and the run
+// goes again when it ends: not lost, and not queued once per signal.
+func TestSignalDuringARunReRunsOnce(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.daily(1, "aaaaaaaaaaaa")
+	inPut := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	f.remote.putFn = func(context.Context, string, io.ReaderAt, int64) error {
+		once.Do(func() { close(inPut) })
+		<-release
+		return nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { f.u.Run(ctx); close(done) }()
+	f.u.AfterTick(TickResult{WroteDump: true})
+	<-inPut
+	if !f.u.Status().Running {
+		t.Error("Status.Running = false during a run")
+	}
+	// Three signals during the run, one dump written meanwhile.
+	f.daily(2, "bbbbbbbbbbbb")
+	f.u.AfterTick(TickResult{WroteDump: true})
+	f.u.AfterTick(TickResult{})
+	f.u.AfterTick(TickResult{})
+	close(release)
+
+	waitFor(t, func() bool { return f.remote.lists() == 2 && !f.u.Status().Running }, "the second run")
+	time.Sleep(100 * time.Millisecond)
+	if got := f.remote.lists(); got != 2 {
+		t.Errorf("runs = %d, want 2: one, and one remembered re-run", got)
+	}
+	if got := len(f.remote.putKeys()); got != 2 {
+		t.Errorf("uploads = %d, want both dumps (the one written during the run included)", got)
+	}
+	cancel()
+	<-done
+}
+
+func waitFor(t *testing.T, cond func() bool, what string) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// The encrypted temp file is a 0600 file in the backup directory under the dumps'
+// temp prefix (so the boot sweep covers a crash), and it is gone on every path:
+// success, a failed PUT, and a failed encryption.
+func TestUploadTempFileIsPrivatePrefixedAndAlwaysRemoved(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.daily(1, "aaaaaaaaaaaa")
+	var seen []string
+	var mode os.FileMode
+	f.remote.putFn = func(context.Context, string, io.ReaderAt, int64) error {
+		seen = f.temps()
+		if len(seen) == 1 {
+			info, err := os.Stat(filepath.Join(f.dir, seen[0]))
+			if err != nil {
+				t.Error(err)
+			} else {
+				mode = info.Mode().Perm()
+			}
+		}
+		return nil
+	}
+
+	f.run()
+	if len(seen) != 1 || mode != 0o600 {
+		t.Errorf("during the PUT: temp files %v mode %v, want one 0600 file under %q", seen, mode, tempPrefix)
+	}
+	f.noTemps()
+
+	f.remote.keys = nil
+	f.remote.putFn = func(context.Context, string, io.ReaderAt, int64) error { return accessDenied() }
+	f.run()
+	f.noTemps()
+
+	// A passphrase age refuses to build a recipient from fails before any byte is
+	// written, and the temp file made for it must still go.
+	f.u.encrypt = offsite.Encrypt
+	f.set(func(s *offsite.Settings) { s.Passphrase = "" })
+	f.run()
+	f.noTemps()
+}
+
+// Shutdown with a PUT in flight: ctx cancels the request, Run returns, the temp
+// file is gone, and a cancelled run is not a failure the treasurer is shown.
+func TestShutdownCancelsAnInFlightPutAndRemovesItsTemp(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.daily(1, "aaaaaaaaaaaa")
+	inPut := make(chan struct{})
+	f.remote.putFn = func(ctx context.Context, _ string, _ io.ReaderAt, _ int64) error {
+		close(inPut)
+		<-ctx.Done()
+		return fmt.Errorf("offsite: PutObject: %w", ctx.Err()) // as the client reports a cancelled caller
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { f.u.Run(ctx); close(done) }()
+	f.u.AfterTick(TickResult{})
+	<-inPut
+	if len(f.temps()) != 1 {
+		t.Fatalf("no temp file while the PUT is in flight: %v", f.temps())
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after the context was cancelled")
+	}
+	f.noTemps()
+	if st := f.u.Status(); st.Failure != nil || st.Running {
+		t.Errorf("status after shutdown = %+v, want no failure and not running", st)
+	}
+}
+
+// A shutdown during a long encryption (queued behind the scrypt slot or copying)
+// stops it too.
+func TestShutdownBeforeTheFirstRunReturnsAtOnce(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := make(chan struct{})
+	go func() { f.u.Run(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return for a cancelled context")
+	}
+}
+
+// press stands for the scheduler's side of "Cadangkan sekarang": the request leaves
+// the channel as the loop receives it, the tick runs (writing a dump or not), and
+// AfterTick follows.
+func (f *upFixture) loopReceivesPress() { <-f.u.runNow }
+
+func TestButtonResultNothingNew(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
+
+	if got := f.u.RequestBackupNow(); got != RunRequested {
+		t.Fatalf("RequestBackupNow = %q", got)
+	}
+	if !f.u.Status().Pending {
+		t.Error("Pending = false right after the press")
+	}
+	f.loopReceivesPress()
+	f.u.AfterTick(TickResult{})
+	f.run()
+
+	st := f.u.Status()
+	if st.Pending || st.Button == nil || st.Button.Kind != ResultNothingNew {
+		t.Fatalf("status = %+v button=%+v, want (a) nothing_new", st, st.Button)
+	}
+	if len(f.remote.putKeys()) != 0 {
+		t.Errorf("uploaded %v on an unchanged, already-sent fund", f.remote.putKeys())
+	}
+}
+
+func TestButtonResultUploadedExisting(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.daily(1, "aaaaaaaaaaaa")
+
+	f.u.RequestBackupNow()
+	f.loopReceivesPress()
+	f.u.AfterTick(TickResult{}) // the tick wrote nothing: the fund has not changed
+	f.run()
+
+	st := f.u.Status()
+	if st.Pending || st.Button == nil || st.Button.Kind != ResultUploadedExisting {
+		t.Fatalf("button = %+v, want (b) uploaded_existing", st.Button)
+	}
+	if len(f.remote.putKeys()) != 1 {
+		t.Errorf("uploads = %v", f.remote.putKeys())
+	}
+}
+
+func TestButtonResultUploadedFresh(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
+
+	f.u.RequestBackupNow()
+	f.loopReceivesPress()
+	fresh := f.dump(jakartaTime(2026, 10, 1, 15, 0, 0), KindDaily, "bbbbbbbbbbbb") // the lifted tick wrote it
+	f.u.AfterTick(TickResult{WroteDump: true})
+	f.run()
+
+	st := f.u.Status()
+	if st.Button == nil || st.Button.Kind != ResultUploadedFresh {
+		t.Fatalf("button = %+v, want (c) uploaded_fresh", st.Button)
+	}
+	if got, want := f.remote.putKeys(), []string{f.key(fresh, 1)}; !slices.Equal(got, want) {
+		t.Errorf("uploads = %v, want %v", got, want)
+	}
+}
+
+func TestButtonResultFailed(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.daily(1, "aaaaaaaaaaaa")
+	f.remote.putFn = func(context.Context, string, io.ReaderAt, int64) error { return accessDenied() }
+
+	f.u.RequestBackupNow()
+	f.loopReceivesPress()
+	f.u.AfterTick(TickResult{})
+	f.run()
+
+	st := f.u.Status()
+	if st.Pending || st.Button == nil || st.Button.Kind != ResultFailed || st.Button.Category != string(offsite.CategoryAccessDenied) {
+		t.Fatalf("button = %+v, want failed access_denied", st.Button)
+	}
+	if st.Failure == nil {
+		t.Error("the failed button run left no failure on the status line")
+	}
+}
+
+// A second press while one is pending asks for nothing and says so; once the first
+// is answered, a press is a new request.
+func TestSecondPressWhilePendingIsAnsweredAndNotQueued(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
+
+	if got := f.u.RequestBackupNow(); got != RunRequested {
+		t.Fatalf("first press = %q", got)
+	}
+	if got := f.u.RequestBackupNow(); got != RunAlreadyPending {
+		t.Fatalf("second press = %q, want already_pending", got)
+	}
+	if len(f.u.runNow) != 1 {
+		t.Errorf("RunNow holds %d requests, want 1", len(f.u.runNow))
+	}
+	f.loopReceivesPress()
+	f.u.AfterTick(TickResult{})
+	f.run()
+	if got := f.u.RequestBackupNow(); got != RunRequested {
+		t.Errorf("a press after the answer = %q, want requested", got)
+	}
+}
+
+// The press arrived while an ordinary tick was running. That tick's end must not
+// answer it: "nothing new" would be said before the press's own tick had written
+// the fresh dump.
+func TestAnOrdinaryTicksEndDoesNotAnswerAPressThatIsStillQueued(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
+
+	f.u.RequestBackupNow()      // the hourly tick is mid-flight; the request waits in the channel
+	f.u.AfterTick(TickResult{}) // that hourly tick ends
+	f.run()
+	if st := f.u.Status(); !st.Pending || st.Button != nil {
+		t.Fatalf("an ordinary tick answered the press: %+v button=%+v", st, st.Button)
+	}
+
+	f.loopReceivesPress() // now the loop takes the request and runs the lifted tick
+	f.dump(jakartaTime(2026, 10, 1, 15, 0, 0), KindDaily, "bbbbbbbbbbbb")
+	f.u.AfterTick(TickResult{WroteDump: true})
+	f.run()
+	if st := f.u.Status(); st.Pending || st.Button == nil || st.Button.Kind != ResultUploadedFresh {
+		t.Fatalf("the press's own tick: %+v button=%+v, want (c)", st, st.Button)
+	}
+}
+
+// Logs carry the dump's name, the call, the numeric status, the S3 Code and a
+// duration, and never a credential, the passphrase, a signed header or what the
+// provider wrote. Driven through the real client against a server that refuses the
+// PUT and puts a marker in the body of its answers.
+func TestLogsCarryNoSecretFromARealClient(t *testing.T) {
+	t.Parallel()
+	const marker = "PROVIDER-WORDS-MUST-NOT-LEAK"
+	var mu sync.Mutex
+	var headers []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		headers = append(headers, r.Header.Get("Authorization"))
+		mu.Unlock()
+		if r.Method == http.MethodPut {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `<Error><Code>AccessDenied</Code><Message>`+marker+`</Message></Error>`)
+			return
+		}
+		_, _ = io.WriteString(w, `<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>`)
+	}))
+	t.Cleanup(srv.Close)
+
+	f := newUpFixture(t)
+	f.u.cfg.NewStore = nil
+	f.u = NewUploader(UploaderConfig{BackupDir: f.dir, Logger: f.u.cfg.Logger, LoadSettings: f.u.cfg.LoadSettings})
+	f.u.encrypt = cheapEncrypt
+	f.set(func(s *offsite.Settings) { s.Endpoint, s.PathStyle = srv.URL, true })
+	name := f.daily(1, "aaaaaaaaaaaa")
+
+	f.run()
+
+	logs := f.logs.String()
+	for _, want := range []string{name, "PutObject", "status=403", "code=AccessDenied", "category=access_denied", "duration="} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("log lacks %q:\n%s", want, logs)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	forbidden := []string{upAccessKey, upSecretKey, upPassphrase, marker, "Signature=", "AWS4-HMAC", "X-Amz-"}
+	forbidden = append(forbidden, headers...)
+	for _, bad := range forbidden {
+		if bad != "" && strings.Contains(logs, bad) {
+			t.Errorf("log leaks %q:\n%s", bad, logs)
+		}
+	}
+	if st := f.u.Status(); st.Failure == nil || st.Failure.Category != "access_denied" {
+		t.Errorf("status = %+v", st.Failure)
+	}
+}
+
+// The whole path, scheduler and uploader joined by the hooks, on a real database:
+// the boot tick writes the day's dump and it goes up; "Cadangkan sekarang" on an
+// unchanged fund says nothing is new and sends nothing; after the fund changes the
+// same press writes a second daily dump on the same day and sends it.
+func TestSchedulerAndUploaderTogetherServeTheButton(t *testing.T) {
+	sqlDB := newTestDB(t)
+	uploadsDir := t.TempDir()
+	buildFixture(t, sqlDB, uploadsDir)
+	f := newUpFixture(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		RunSchedulerWithHooks(ctx, sqlDB, uploadsDir, f.dir, testDiscardLogger(), SchedulerHooks{RunNow: f.u.RunNow(), AfterTick: f.u.AfterTick})
+	}()
+	go func() { defer wg.Done(); f.u.Run(ctx) }()
+	t.Cleanup(func() { cancel(); wg.Wait() })
+
+	idle := func() bool { st := f.u.Status(); return !st.Running && !st.Pending }
+	waitFor(t, func() bool { return len(f.remote.putKeys()) == 1 && idle() }, "the boot dump to go up")
+	if !f.u.Status().LastOffsiteAt.Equal(newestDailyWhen(t, f.dir)) {
+		t.Errorf("LastOffsiteAt = %v, want the dump just sent", f.u.Status().LastOffsiteAt)
+	}
+
+	if got := f.u.RequestBackupNow(); got != RunRequested {
+		t.Fatalf("press = %q", got)
+	}
+	waitFor(t, func() bool { st := f.u.Status(); return !st.Pending && st.Button != nil }, "the first answer")
+	if st := f.u.Status(); st.Button.Kind != ResultNothingNew || len(f.remote.putKeys()) != 1 {
+		t.Fatalf("unchanged fund: button %+v, uploads %v, want nothing new and nothing sent", st.Button, f.remote.putKeys())
+	}
+	if n, _ := localDailyDumps(f.dir); len(n) != 1 {
+		t.Fatalf("the press on an unchanged fund wrote a dump: %v", n)
+	}
+
+	changeFund(t, sqlDB)
+	f.u.RequestBackupNow()
+	waitFor(t, func() bool {
+		st := f.u.Status()
+		return !st.Pending && st.Button != nil && st.Button.Kind == ResultUploadedFresh
+	}, "the second answer")
+	if n, _ := localDailyDumps(f.dir); len(n) != 2 {
+		t.Errorf("daily dumps = %v, want a second one written the same day", n)
+	}
+	if got := f.remote.putKeys(); len(got) != 2 {
+		t.Errorf("uploads = %v, want the fresh dump sent", got)
+	}
+}
+
+func newestDailyWhen(t *testing.T, dir string) time.Time {
+	t.Helper()
+	at, ok := NewestDailyDump(dir)
+	if !ok {
+		t.Fatal("no daily dump")
+	}
+	return at
+}
+
+// changeFund posts one more transaction through the queries, so the next change
+// hash differs (the pattern dumps_test.go uses).
+func changeFund(t *testing.T, sqlDB *sql.DB) {
+	t.Helper()
+	ctx := context.Background()
+	q := store.New(sqlDB)
+	funds, err := q.ListFunds(ctx)
+	if err != nil || len(funds) != 1 {
+		t.Fatalf("ListFunds = %v, %v", funds, err)
+	}
+	accounts, _ := q.ListAccountsByFund(ctx, funds[0].ID)
+	purposes, _ := q.ListPurposesByFund(ctx, funds[0].ID)
+	if _, err := q.CreateTransaction(ctx, store.CreateTransactionParams{
+		FundID: funds[0].ID, AccountID: accounts[0].ID, PurposeID: purposes[0].ID, Direction: "in", Amount: 4321,
+		OccurredOn: "2026-09-30", Kind: "normal", CreatedAt: 1700000950,
+	}); err != nil {
+		t.Fatalf("CreateTransaction: %v", err)
+	}
+}
+
+// A local failure of the press's own tick (the integrity check refused, the write
+// failed) is the button's failure, category other, and never the off-site failure
+// line: the run itself went fine, and "nothing new" would be a lie.
+func TestAFailedDumpWriteAnswersTheButtonFailedAndLeavesTheOffsiteLineAlone(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
+
+	f.u.RequestBackupNow()
+	f.loopReceivesPress()
+	f.u.AfterTick(TickResult{Err: errors.New("integrity check failed")})
+	f.run()
+
+	st := f.u.Status()
+	if st.Pending || st.Button == nil || st.Button.Kind != ResultFailed || st.Button.Category != string(offsite.CategoryOther) {
+		t.Fatalf("button = %+v, want failed other", st.Button)
+	}
+	if st.Failure != nil {
+		t.Errorf("a local dump failure reached the off-site failure line: %+v", st.Failure)
+	}
+	if st.LastOffsiteAt.IsZero() {
+		t.Error("the run's own findings were thrown away")
+	}
+
+	// The error belongs to that press alone: the next press starts clean.
+	f.u.RequestBackupNow()
+	f.loopReceivesPress()
+	f.u.AfterTick(TickResult{})
+	f.run()
+	if st := f.u.Status(); st.Button == nil || st.Button.Kind != ResultNothingNew {
+		t.Errorf("the next press = %+v, want nothing_new (the old error was carried over)", st.Button)
+	}
+}
+
+// A tick error on an ordinary tick, before the press, never reaches it either.
+func TestAnOrdinaryTicksErrorIsNotTheButtons(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
+	f.u.AfterTick(TickResult{Err: errors.New("boom")}) // an hourly tick, no press yet
+
+	f.u.RequestBackupNow()
+	f.loopReceivesPress()
+	f.u.AfterTick(TickResult{})
+	f.run()
+
+	if st := f.u.Status(); st.Button == nil || st.Button.Kind != ResultNothingNew {
+		t.Errorf("button = %+v, want nothing_new", st.Button)
+	}
+}
+
+// An hourly run that was already in flight when the button was pressed and sent the
+// backlog still makes the answer "sent": uploads are counted from the press, by
+// whichever run makes them, so the answering run's own empty queue is not "nothing new".
+func TestUploadsByARunInFlightAtThePressCountForTheAnswer(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.daily(1, "aaaaaaaaaaaa")
+	inPut := make(chan struct{})
+	release := make(chan struct{})
+	f.remote.putFn = func(context.Context, string, io.ReaderAt, int64) error {
+		close(inPut)
+		<-release
+		return nil
+	}
+	done := make(chan struct{})
+	go func() { f.run(); close(done) }() // the hourly run
+	<-inPut
+
+	f.u.RequestBackupNow() // pressed while it uploads
+	close(release)
+	<-done
+	if st := f.u.Status(); !st.Pending || st.Button != nil {
+		t.Fatalf("the hourly run answered the press: %+v", st)
+	}
+
+	f.loopReceivesPress() // the press's own tick: nothing to write
+	f.u.AfterTick(TickResult{})
+	f.run()
+
+	if st := f.u.Status(); st.Button == nil || st.Button.Kind != ResultUploadedExisting {
+		t.Errorf("button = %+v, want (b) uploaded_existing", st.Button)
+	}
+}
+
+// ...but a backlog sent before the press does not.
+func TestUploadsBeforeThePressDoNotCountForTheAnswer(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.daily(1, "aaaaaaaaaaaa")
+	f.run() // uploads it
+
+	f.u.RequestBackupNow()
+	f.loopReceivesPress()
+	f.u.AfterTick(TickResult{})
+	f.run()
+
+	if st := f.u.Status(); st.Button == nil || st.Button.Kind != ResultNothingNew {
+		t.Errorf("button = %+v, want (a) nothing_new", st.Button)
+	}
+}
+
+// A press the tick wrote a dump for, answered by a run that failed, is a failure,
+// not "sent": the fresh dump is local and the next tick retries.
+func TestAFreshDumpThatDidNotLandAnswersFailed(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
+	f.remote.putFn = func(context.Context, string, io.ReaderAt, int64) error { return accessDenied() }
+
+	f.u.RequestBackupNow()
+	f.loopReceivesPress()
+	f.dump(jakartaTime(2026, 10, 1, 15, 0, 0), KindDaily, "bbbbbbbbbbbb")
+	f.u.AfterTick(TickResult{WroteDump: true})
+	f.run()
+
+	if st := f.u.Status(); st.Button == nil || st.Button.Kind != ResultFailed || st.Button.Category != "access_denied" {
+		t.Errorf("button = %+v", st.Button)
+	}
+}
+
+// A panic in the run that was answering a press answers it failed/other and frees
+// the button; the next run goes on as normal.
+func TestAPanicInTheAnsweringRunAnswersTheButtonFailed(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.daily(1, "aaaaaaaaaaaa")
+	good := f.u.cfg.NewStore
+	f.u.cfg.NewStore = func(offsite.Config) (offsite.Store, error) { panic("boom") }
+
+	f.u.RequestBackupNow()
+	f.loopReceivesPress()
+	f.u.AfterTick(TickResult{})
+	f.run()
+
+	st := f.u.Status()
+	if st.Running || st.Pending || st.Button == nil || st.Button.Kind != ResultFailed || st.Button.Category != "other" {
+		t.Fatalf("after a panicking run: %+v button=%+v", st, st.Button)
+	}
+	if !strings.Contains(f.logs.String(), "off-site upload run panicked") {
+		t.Errorf("the panic was not logged: %s", f.logs.String())
+	}
+
+	f.u.cfg.NewStore = good
+	f.run()
+	if got := f.remote.putKeys(); len(got) != 1 {
+		t.Errorf("the run after the panic uploaded %v", got)
+	}
+	if got := f.u.RequestBackupNow(); got != RunRequested {
+		t.Errorf("the button stayed stuck: %q", got)
+	}
+}
+
+// A panic in a run that was not answering leaves the press waiting for its own.
+func TestAPanicInAnotherRunLeavesThePressPending(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.daily(1, "aaaaaaaaaaaa")
+	good := f.u.cfg.NewStore
+	f.u.cfg.NewStore = func(offsite.Config) (offsite.Store, error) { panic("boom") }
+
+	f.u.RequestBackupNow() // its tick has not ended
+	f.run()
+	if st := f.u.Status(); !st.Pending || st.Button != nil {
+		t.Fatalf("an unrelated run's panic touched the press: %+v", st)
+	}
+
+	f.u.cfg.NewStore = good
+	f.loopReceivesPress()
+	f.u.AfterTick(TickResult{})
+	f.run()
+	if st := f.u.Status(); st.Pending || st.Button == nil || st.Button.Kind != ResultUploadedExisting {
+		t.Errorf("the press's own run: %+v button=%+v", st, st.Button)
+	}
+}
+
+// A bucket-only change drops what was learned about the old bucket at once, and a
+// failing listing of the new one cannot bring the old one's instant back.
+func TestSettingsChangedDropsTheOldDestinationsStatusAtOnce(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
+	f.run()
+	if f.u.Status().LastOffsiteAt.IsZero() {
+		t.Fatal("setup: nothing known")
+	}
+	f.remote.listErr = &offsite.Error{Op: "ListObjectsV2", Category: offsite.CategoryCannotConnect}
+	f.run()
+	if f.u.Status().Failure == nil {
+		t.Fatal("setup: no failure")
+	}
+
+	f.set(func(s *offsite.Settings) { s.Bucket = "another-bucket" })
+	f.mu.Lock()
+	changed := f.settings
+	f.mu.Unlock()
+	f.u.SettingsChanged(changed)
+
+	st := f.u.Status()
+	if !st.LastOffsiteAt.IsZero() || st.Failure != nil || st.Button != nil || st.Pending {
+		t.Fatalf("status right after the change = %+v, want blank", st)
+	}
+	if len(f.u.wake) != 1 {
+		t.Error("a run was not signalled")
+	}
+	<-f.u.wake
+
+	f.run() // the new bucket's listing fails
+	if st := f.u.Status(); !st.LastOffsiteAt.IsZero() {
+		t.Errorf("LastOffsiteAt = %v after a failing listing of the new bucket, want absent", st.LastOffsiteAt)
+	}
+}
+
+// The same when the file changed without the handler telling anyone (a restore of
+// the settings, a second process): the run re-checks at its start.
+func TestARunNoticesAChangedDestinationAtItsStart(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
+	f.run()
+	f.set(func(s *offsite.Settings) { s.Region = "eu-central-1" })
+	f.remote.listErr = &offsite.Error{Op: "ListObjectsV2", Category: offsite.CategoryCannotConnect}
+
+	f.run()
+
+	st := f.u.Status()
+	if !st.LastOffsiteAt.IsZero() || st.Failure == nil || !st.Failure.Since.Equal(st.Failure.At) {
+		t.Errorf("status = %+v, want the old region's instant gone and a fresh failure streak", st)
+	}
+}
+
+// A removal blanks the status on the spot, a pending press included, and signals a
+// run (which finds the feature off).
+func TestSettingsChangedByARemovalBlanksTheStatus(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
+	f.run()
+	f.u.RequestBackupNow()
+	f.set(func(s *offsite.Settings) { *s = offsite.Settings{KeyGeneration: 1} })
+
+	f.u.SettingsChanged(offsite.Settings{KeyGeneration: 1})
+
+	st := f.u.Status()
+	if !st.LastOffsiteAt.IsZero() || st.Pending || st.Button != nil || st.Failure != nil {
+		t.Errorf("status after a removal = %+v, want blank", st)
+	}
+	if len(f.u.wake) != 1 {
+		t.Error("a run was not signalled")
+	}
+	// The press's request still sits in RunNow; its tick will find nothing pending.
+	<-f.u.runNow
+	f.u.AfterTick(TickResult{})
+	f.run()
+	if st := f.u.Status(); st.Pending || st.Button != nil {
+		t.Errorf("a stale press answered after the removal: %+v", st)
+	}
+}
+
+// A save that changes nothing about the destination keeps the status, and still
+// signals a run (a corrected key is tried now).
+func TestSettingsChangedWithTheSameDestinationKeepsTheStatus(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
+	f.run()
+	f.mu.Lock()
+	same := f.settings
+	f.mu.Unlock()
+	same.SecretKey = "a-corrected-secret"
+	same.Passphrase = upPassphrase
+
+	f.u.SettingsChanged(same)
+
+	if f.u.Status().LastOffsiteAt.IsZero() {
+		t.Error("an unchanged destination lost its status")
+	}
+	if len(f.u.wake) != 1 {
+		t.Error("a run was not signalled")
+	}
+}
+
+// A run whose settings are replaced while it runs must not write what it learned
+// about the old destination into the new state.
+func TestARunStraddlingASettingsChangeDiscardsItsFindings(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.daily(1, "aaaaaaaaaaaa")
+	inPut := make(chan struct{})
+	release := make(chan struct{})
+	f.remote.putFn = func(context.Context, string, io.ReaderAt, int64) error {
+		close(inPut)
+		<-release
+		return nil
+	}
+	done := make(chan struct{})
+	go func() { f.run(); close(done) }()
+	<-inPut
+
+	f.set(func(s *offsite.Settings) { s.Bucket = "another-bucket" })
+	f.mu.Lock()
+	changed := f.settings
+	f.mu.Unlock()
+	f.u.SettingsChanged(changed)
+	close(release)
+	<-done
+
+	if st := f.u.Status(); !st.LastOffsiteAt.IsZero() || st.Failure != nil {
+		t.Errorf("the old destination's run wrote into the new status: %+v", st)
+	}
+}

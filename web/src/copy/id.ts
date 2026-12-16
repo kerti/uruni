@@ -1195,6 +1195,15 @@ export const copy = {
       saved: 'Pengaturan cadangan di luar server sudah disimpan.',
       test: 'Tes koneksi',
       testing: 'Mengetes\u2026',
+      // Cadangkan sekarang: the button, the line while it runs, and how a run ended.
+      backupNow: 'Cadangkan sekarang',
+      backupNowRunning: 'Mengirim cadangan\u2026',
+      backupNowAlreadyPending: 'Cadangan sedang dikirim. Tunggu sebentar, ya.',
+      backupNowNothingNew: 'Tidak ada perubahan sejak cadangan terakhir. Cadangan terbaru sudah aman di luar server.',
+      backupNowUploadedExisting: 'Cadangan terbaru sudah dikirim ke luar server.',
+      backupNowUploadedFresh: 'Cadangan baru sudah dibuat dan dikirim ke luar server.',
+      backupNowFailed: 'Cadangan belum terkirim.',
+      backupNowRetry: 'Uruni akan mencoba lagi sendiri.',
       testOk: 'Koneksi berhasil. Cadangan bisa dikirim ke bucket ini.',
       remove: 'Hapus pengaturan',
       removeTitle: 'Hapus pengaturan',
@@ -1225,6 +1234,13 @@ export const copy = {
         bad_passphrase: 'Berkas uji tidak bisa dibuka dengan frasa sandi ini.',
         not_configured: 'Simpan pengaturannya dulu, lalu tes koneksi.',
         other: 'Tes koneksi gagal karena hal yang tidak terduga. Coba lagi nanti.',
+      } as Record<string, string>,
+      // Where a failed backup run needs other words than a failed test; every other
+      // category reads the same either way and falls back to `categories`.
+      runCategories: {
+        not_found: 'Cadangan tidak ditemukan di bucket setelah diunggah.',
+        bad_passphrase: 'Cadangan yang terkirim tidak bisa dibuka dengan frasa sandi ini.',
+        other: 'Pengiriman gagal karena hal yang tidak terduga.',
       } as Record<string, string>,
     },
     // The public report's link card (ADR-035): heading, Salin, Bagikan and the
@@ -1455,6 +1471,11 @@ export const copy = {
       // to offer plainly.
       restoreLabel: 'Pulihkan dari cadangan',
       inspecting: 'Memeriksa file…',
+      // The off-site line on this card (ADR-053): shown only once off-site backups are set up.
+      offsiteLabel: 'Cadangan di luar server',
+      offsiteNone: 'Belum ada yang terkirim.',
+      offsiteSent: (time: string) => `Terakhir terkirim ${time}.`,
+      offsiteFailing: (time: string) => `Belum berhasil terkirim sejak ${time}.`,
     },
   },
   // The confirm dialog restoring from an uploaded backup opens into (ADR-012),

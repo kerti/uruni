@@ -55,3 +55,41 @@ func TestParseRemoteNameReadsTheDumpItHolds(t *testing.T) {
 		t.Errorf("dump = %+v", info)
 	}
 }
+
+func TestBuildRemoteNameRoundTripsThroughParseRemoteName(t *testing.T) {
+	t.Parallel()
+	when := jakartaTime(2026, 10, 2, 0, 30, 0)
+	for _, zone := range []string{"Asia/Jakarta", "Asia/Makassar", "Asia/Jayapura"} {
+		for _, kind := range []Kind{KindDaily, KindPreRestore} {
+			for _, n := range []int{1, 2, 42, 999999999} {
+				local := BuildDumpName(when, zone, kind, 2, "0123456789abcdef")
+				key, ok := BuildRemoteName(local, n)
+				if !ok {
+					t.Fatalf("BuildRemoteName(%q, %d) refused a good name", local, n)
+				}
+				dump, gen, ok := ParseRemoteName(key)
+				if !ok || gen != n || dump.Name != local || !dump.When.Equal(when) || dump.Kind != kind {
+					t.Errorf("ParseRemoteName(%q) = %+v, %d, %v; want the dump %q at N=%d", key, dump, gen, ok, local, n)
+				}
+			}
+		}
+	}
+	if key, _ := BuildRemoteName("uruni-20261002-003000-daily-fv2-0123456789ab.zip", 1); key != "uruni-20261002-003000-daily-fv2-0123456789ab.k1.zip.age" {
+		t.Errorf("BuildRemoteName = %q, want the ADR's shape", key)
+	}
+}
+
+func TestBuildRemoteNameRefusesWhatParseRemoteNameWouldIgnore(t *testing.T) {
+	t.Parallel()
+	const good = "uruni-20261002-003000-daily-fv2-0123456789ab.zip"
+	for _, n := range []int{0, -1, 1000000000} {
+		if key, ok := BuildRemoteName(good, n); ok {
+			t.Errorf("BuildRemoteName(good, %d) = %q, want a refusal", n, key)
+		}
+	}
+	for _, name := range []string{"", "notes.txt", "uruni-20261002-003000-daily-fv2-0123456789ab", "../uruni-20261002-003000-daily-fv2-0123456789ab.zip", "uruni-20261002-003000-daily-fv2-0123456789ab.sqlite"} {
+		if key, ok := BuildRemoteName(name, 1); ok {
+			t.Errorf("BuildRemoteName(%q, 1) = %q, want a refusal", name, key)
+		}
+	}
+}

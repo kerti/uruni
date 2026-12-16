@@ -32,3 +32,21 @@ func ParseRemoteName(key string) (dump DumpInfo, generation int, ok bool) {
 	}
 	return dump, n, true
 }
+
+// BuildRemoteName is ParseRemoteName's inverse: the object key a dump is stored
+// under for key generation N, `<dump name without .zip>.k<N>.zip.age`. dumpName is
+// a local dump's file name (it must parse as one) and generation at least 1; for
+// anything else it answers ok false, so a caller can never build a key that
+// ParseRemoteName would then ignore.
+func BuildRemoteName(dumpName string, generation int) (key string, ok bool) {
+	if generation < 1 || generation > maxRemoteGeneration {
+		return "", false
+	}
+	if _, ok := parseDumpName(dumpName); !ok {
+		return "", false
+	}
+	return strings.TrimSuffix(dumpName, ".zip") + ".k" + strconv.Itoa(generation) + ".zip.age", true
+}
+
+// maxRemoteGeneration is the largest N remoteGenerationPattern reads (nine digits).
+const maxRemoteGeneration = 999999999

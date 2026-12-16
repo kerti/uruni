@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import User from '@/screens/Settings/User'
 import Backup from '@/screens/Settings/Backup'
 import DuesTiers from '@/screens/Settings/DuesTiers'
@@ -52,6 +53,9 @@ export default function Settings({
   onFundChanged: (fund: Fund) => void
   refreshFund: () => Promise<void>
 }) {
+  // Bumped by Cadangan di luar server when the off-site status may have moved, so
+  // the Cadangan card's off-site line above it never goes stale on this screen.
+  const [offsiteVersion, setOffsiteVersion] = useState(0)
   return (
     <div className="flex flex-col gap-6">
       <h1 className="text-xl font-semibold">{copy.settings.heading}</h1>
@@ -70,9 +74,9 @@ export default function Settings({
       <SectionDivider />
       <User />
       <SectionDivider />
-      <Backup />
+      <Backup offsiteVersion={offsiteVersion} />
       <SectionDivider />
-      <Offsite />
+      <Offsite onStatusChanged={() => setOffsiteVersion((v) => v + 1)} />
     </div>
   )
 }

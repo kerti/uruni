@@ -92,6 +92,8 @@ type api struct {
 	offsiteStore func(offsite.Config) (offsite.Store, error)
 	offsiteSave  func(dir string, s offsite.Settings) error
 	offsiteMu    ctxLock
+	// offsiteRunner is the uploader "Cadangkan sekarang" asks and the status reads; nil in a test with none.
+	offsiteRunner OffsiteRunner
 
 	// restoreStage is the one-slot stash between the upload/inspect step and the
 	// confirm step; see restore.go.
@@ -321,6 +323,11 @@ func (a *api) routes(r chi.Router) {
 		r.With(a.refuseOffsiteInDemo, offsiteCall).Put("/offsite", a.saveOffsite)
 		r.With(a.refuseOffsiteInDemo).Post("/offsite/remove", a.removeOffsite)
 		r.With(a.refuseOffsiteInDemo, offsiteCall).Post("/offsite/test", a.testOffsite)
+		// The run behind the Cadangan card's off-site line and its button: the status
+		// is polled, the button asks the scheduler's goroutine for a tick and answers
+		// at once (offsite_run.go).
+		r.Get("/offsite/status", a.getOffsiteStatus)
+		r.With(a.refuseOffsiteInDemo).Post("/offsite/backup-now", a.offsiteBackupNow)
 
 		// The Cadangan card's two routes (ADR-012/013): what server-side dumps
 		// exist, and downloading one by name. Distinct from the singular /backup,

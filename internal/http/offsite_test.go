@@ -152,6 +152,9 @@ type offsiteFixture struct {
 	bucket *fakeBucket
 	built  []offsite.Config // every config the client factory was asked for
 	logs   *logBuffer
+	// runner is the uploader the routes talk to; backupDir is URUNI_BACKUP_DIR.
+	runner    *fakeRunner
+	backupDir string
 	// saveFile, when set, is the settings writer the router uses.
 	saveFile func(dir string, s offsite.Settings) error
 }
@@ -164,7 +167,7 @@ func newOffsiteFixtureWith(t *testing.T, demo bool, saveFile func(dir string, s 
 	t.Helper()
 	f := &offsiteFixture{
 		t: t, dir: filepath.Join(t.TempDir(), offsite.SettingsDirName), bucket: &fakeBucket{},
-		logs: &logBuffer{}, saveFile: saveFile,
+		logs: &logBuffer{}, saveFile: saveFile, runner: &fakeRunner{}, backupDir: t.TempDir(),
 	}
 	sqlDB := testStoreDB(t)
 	deps := Deps{
@@ -174,8 +177,8 @@ func newOffsiteFixtureWith(t *testing.T, demo bool, saveFile func(dir string, s 
 			func(p string) (string, error) { return "stub:" + p, nil },
 			func(p, encoded string) (bool, error) { return encoded == "stub:"+p, nil },
 		)),
-		UploadsDir: t.TempDir(), BackupDir: t.TempDir(),
-		OffsiteDir: f.dir, OffsiteSave: saveFile,
+		UploadsDir: t.TempDir(), BackupDir: f.backupDir,
+		OffsiteDir: f.dir, OffsiteSave: saveFile, Offsite: f.runner,
 		OffsiteStore: func(c offsite.Config) (offsite.Store, error) {
 			f.built = append(f.built, c)
 			return f.bucket, nil

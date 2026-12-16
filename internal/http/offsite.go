@@ -277,6 +277,7 @@ func (a *api) saveOffsite(w http.ResponseWriter, r *http.Request) {
 	if guarded {
 		a.securityEvent(r, slog.LevelInfo, "offsite_changed")
 	}
+	a.offsiteSettingsChanged(next)
 	writeJSON(w, http.StatusOK, offsiteView(next))
 }
 
@@ -340,6 +341,7 @@ func (a *api) removeOffsite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.securityEvent(r, slog.LevelInfo, "offsite_removed")
+	a.offsiteSettingsChanged(offsite.Settings{})
 	writeJSON(w, http.StatusOK, offsiteView(offsite.Settings{}))
 }
 
