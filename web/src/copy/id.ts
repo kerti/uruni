@@ -1155,6 +1155,78 @@ export const copy = {
         mismatch: 'Kedua kata sandi baru belum sama.',
       },
     },
+    // Cadangan di luar server (ADR-053): where the daily dumps are sent, locked
+    // with a passphrase. The field labels stay English (they are the provider's
+    // own words); each carries a short Indonesian hint. The passphrase is never
+    // called a kata sandi: that is the login.
+    offsite: {
+      heading: 'Cadangan di luar server',
+      body: 'Kirim cadangan harian yang sudah dikunci ke bucket milik sendiri, supaya tetap ada kalau server rusak.',
+      statusOff: 'Belum diatur.',
+      statusReady: 'Sudah diatur.',
+      statusNeedsAttention:
+        'Pengaturan sebelumnya tidak bisa dibaca. Isi ulang endpoint, access key, secret key, dan frasa sandi, lalu simpan.',
+      endpointLabel: 'Endpoint',
+      endpointHint: 'Alamat penyedia penyimpanan, diawali https://.',
+      bucketLabel: 'Bucket',
+      bucketHint: 'Nama bucket yang sudah dibuat di sana.',
+      regionLabel: 'Region',
+      regionHint: 'Wilayah bucket, misalnya ap-southeast-1.',
+      pathStyleLabel: 'Path-style',
+      pathStyleHint: 'Nyalakan kalau penyedia meminta nama bucket di belakang endpoint.',
+      accessKeyLabel: 'Access key',
+      accessKeyHint: 'Dari penyedia, untuk akun yang boleh menulis ke bucket.',
+      secretKeyLabel: 'Secret key',
+      secretKeyHint: 'Pasangan access key. Disimpan di server dan tidak pernah ditampilkan lagi.',
+      // On a secret field that already holds a value: the field itself stays empty.
+      keptPlaceholder: 'Sudah tersimpan.',
+      // Appended to a secret field's hint while that secret is set.
+      keptHintSuffix: ' Kosongkan untuk tetap memakainya.',
+      passphraseLabel: 'Frasa sandi',
+      passphraseHint: 'Bukan kata sandi akun.',
+      passphraseRepeatLabel: 'Ulangi frasa sandi',
+      passphraseWarning:
+        'Simpan frasa sandi ini di tempat yang aman. Kalau hilang, cadangan di luar server tidak bisa dibuka lagi, oleh siapa pun.',
+      passphraseChangeNote: 'Cadangan lama tetap memakai frasa sandi lama. Simpan juga frasa sandi lama sampai cadangan itu kedaluwarsa.',
+      mismatch: 'Kedua frasa sandi belum sama.',
+      currentPasswordLabel: 'Kata sandi saat ini',
+      save: 'Simpan pengaturan',
+      saving: 'Menyimpan\u2026',
+      saved: 'Pengaturan cadangan di luar server sudah disimpan.',
+      test: 'Tes koneksi',
+      testing: 'Mengetes\u2026',
+      testOk: 'Koneksi berhasil. Cadangan bisa dikirim ke bucket ini.',
+      remove: 'Hapus pengaturan',
+      removeTitle: 'Hapus pengaturan',
+      removeBody: 'Cadangan baru tidak lagi dikirim ke luar server. Yang sudah ada di bucket tetap di sana.',
+      removeConfirmAction: 'Ya, hapus',
+      removing: 'Menghapus\u2026',
+      removed: 'Pengaturan cadangan di luar server sudah dihapus.',
+      // The 400's field, in words; a field not listed falls back to invalid_argument's.
+      fieldErrors: {
+        endpoint: 'Endpoint belum sesuai. Tulis alamat lengkap dengan https://, tanpa jalur di belakangnya.',
+        path_style: 'Endpoint berupa angka harus memakai path-style. Nyalakan pilihan itu.',
+        bucket: 'Nama bucket belum sesuai. Pakai huruf kecil, angka, titik, dan tanda hubung.',
+        region: 'Region belum diisi.',
+        access_key: 'Access key belum diisi.',
+        secret_key: 'Secret key belum diisi.',
+        passphrase: 'Frasa sandi belum sesuai. Pakai paling sedikit 12 karakter, tanpa spasi di awal atau akhir.',
+      } as Record<string, string>,
+      // A failed test, and the reason offsite_unreachable gives for a refused save.
+      categories: {
+        cannot_connect: 'Server bucket tidak bisa dihubungi. Periksa alamat endpoint.',
+        address_refused: 'Alamat endpoint ini tidak diizinkan.',
+        use_https: 'Endpoint harus memakai https.',
+        access_denied: 'Akses ditolak. Periksa access key dan secret key.',
+        bucket_missing: 'Bucket dengan nama ini tidak ditemukan.',
+        wrong_region: 'Region tidak cocok dengan bucket ini.',
+        clock_skew: 'Jam server tidak cocok dengan penyedia penyimpanan. Minta pengelola server memeriksanya.',
+        not_found: 'Berkas uji tidak ditemukan setelah diunggah. Coba lagi.',
+        bad_passphrase: 'Berkas uji tidak bisa dibuka dengan frasa sandi ini.',
+        not_configured: 'Simpan pengaturannya dulu, lalu tes koneksi.',
+        other: 'Tes koneksi gagal karena hal yang tidak terduga. Coba lagi nanti.',
+      } as Record<string, string>,
+    },
     // The public report's link card (ADR-035): heading, Salin, Bagikan and the
     // confirm sentence, plus the smallest wording the card needs.
     report: {

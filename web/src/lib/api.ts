@@ -17,12 +17,18 @@ export class ApiError extends Error {
   readonly code: string
   /** True when fetch itself threw - no response reached the browser at all. */
   readonly isNetworkError: boolean
+  /** The request field an invalid_argument names, when the server knows it. */
+  readonly field?: string
+  /** The failure category an off-site call's envelope carries beside its code (ADR-053). */
+  readonly category?: string
 
-  constructor(code: string, message: string, isNetworkError = false) {
+  constructor(code: string, message: string, isNetworkError = false, detail: { field?: string; category?: string } = {}) {
     super(message)
     this.name = 'ApiError'
     this.code = code
     this.isNetworkError = isNetworkError
+    this.field = detail.field
+    this.category = detail.category
   }
 }
 
@@ -136,6 +142,8 @@ interface ErrorEnvelope {
   error?: {
     code?: string
     message?: string
+    field?: string
+    category?: string
   }
 }
 
@@ -222,7 +230,7 @@ async function send(path: string, init?: RequestInit): Promise<{ res: Response; 
   }
   const code = envelope.error?.code ?? 'unknown_error'
   const message = envelope.error?.message ?? `Request failed with status ${res.status}`
-  throw new ApiError(code, message)
+  throw new ApiError(code, message, false, { field: envelope.error?.field, category: envelope.error?.category })
 }
 
 /**
