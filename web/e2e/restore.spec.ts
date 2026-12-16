@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test'
 import { copy } from '../src/copy/id'
 import { expect, logIn, seedPassword, test } from './fixtures'
 import { expectAccessible } from './a11y'
+import { openSettingsPage } from './settingsNav'
 
 // Restore (ADR-012), driven through a real browser. vitest covers
 // RestoreDialog's states against stubbed fetches; this proves what only the
@@ -30,8 +31,7 @@ test.describe('restore', () => {
   const confirmText = copy.restoreConfirm
 
   async function openSettings(page: Page) {
-    await page.getByRole('link', { name: copy.shell.nav.settings }).click()
-    await expect(page.getByRole('heading', { name: copy.settings.heading })).toBeVisible()
+    await openSettingsPage(page, 'backup')
   }
 
   // The preview is read off the live database, so a round trip names the

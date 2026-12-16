@@ -54,13 +54,7 @@ function saveMessages(error: ApiError): ErrorMessages {
  * the shape and on when the current password is needed; this mirrors that rule
  * only so the field is there before she presses save.
  */
-/**
- * `onStatusChanged` tells Settings the off-site status may have moved (a press of
- * Cadangkan sekarang was taken or has ended, or the settings were saved or
- * removed), so the Cadangan card's line above reads it again instead of going
- * stale on the same screen.
- */
-export default function Offsite({ onStatusChanged }: { onStatusChanged?: () => void } = {}) {
+export default function Offsite() {
   const [loadState, loadRun] = useApi<OffsiteSettings>()
   const [formKey, setFormKey] = useState(0)
   const [testResult, setTestResult] = useState<OffsiteTestResult | null>(null)
@@ -98,7 +92,6 @@ export default function Offsite({ onStatusChanged }: { onStatusChanged?: () => v
       return
     }
     setNowLine({ kind: state === 'already_pending' ? 'already_pending' : 'running' })
-    onStatusChanged?.()
     let idle = 0
     while (mounted.current) {
       await sleep(OFFSITE_POLL_MS)
@@ -110,7 +103,6 @@ export default function Offsite({ onStatusChanged }: { onStatusChanged?: () => v
       }
       if (st.button && st.button.at !== baseline) {
         setNowLine({ kind: 'result', result: st.button })
-        onStatusChanged?.()
         return
       }
       if (++idle >= 3) {
@@ -126,7 +118,6 @@ export default function Offsite({ onStatusChanged }: { onStatusChanged?: () => v
     void loadRun(() => Promise.resolve(next), { silent: true })
     setTestResult(null)
     setFormKey((k) => k + 1)
-    onStatusChanged?.()
   }
 
   const testing = testState.status === 'loading'
@@ -135,7 +126,7 @@ export default function Offsite({ onStatusChanged }: { onStatusChanged?: () => v
   return (
     <section className="flex flex-col gap-3">
       <div className="flex flex-col gap-1">
-        <SectionLabel>{text.heading}</SectionLabel>
+        <SectionLabel level={1}>{text.heading}</SectionLabel>
         <p className="text-sm text-muted-foreground">{text.body}</p>
       </div>
 

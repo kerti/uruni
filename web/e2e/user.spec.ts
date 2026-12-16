@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test'
 
 import { copy } from '../src/copy/id'
 import { expect, logIn, seedEmail, seedPassword, test } from './fixtures'
+import { openSettingsPage } from './settingsNav'
 
 // The treasurer changes her own login from Pengaturan (#386): the password,
 // then the email, each asking for the current password and each signing every
@@ -35,16 +36,15 @@ test.describe('user', () => {
     await expect(page.getByText(copy.auth.login.heading)).toBeVisible()
   }
 
-  // Signing back in after logOut lands where she signed out - Pengaturan - not
-  // on Beranda.
+  // Signing back in after logOut lands where she signed out - Pengaturan's Akun
+  // bendahara page - not on Beranda.
   async function expectBackOnSettings(page: Page) {
-    await expect(page.getByRole('heading', { name: copy.settings.heading })).toBeVisible()
+    await expect(page.getByRole('heading', { name: text.heading })).toBeVisible()
     await expect(page.getByText(copy.auth.login.heading)).toBeHidden()
   }
 
   async function openSettings(page: Page) {
-    await page.getByRole('link', { name: copy.shell.nav.settings }).click()
-    await expect(page.getByRole('heading', { name: copy.settings.heading })).toBeVisible()
+    await openSettingsPage(page, 'account')
     await expect(page.getByRole('heading', { name: text.heading })).toBeVisible()
   }
 

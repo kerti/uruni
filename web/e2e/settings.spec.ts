@@ -2,6 +2,7 @@ import { copy } from '../src/copy/id'
 import { expect, test, logIn } from './fixtures'
 import { chooseOption } from './popper'
 import { cardButton } from './card'
+import { openSettingsPage } from './settingsNav'
 
 // The settings screen's locations section (PRD section 7.1: a location can be
 // added later).
@@ -25,8 +26,7 @@ test.describe('settings', () => {
     await expect(page.getByText(copy.home.balanceHeading)).toBeVisible()
 
     // The footer nav is how every screen is reached.
-    await page.getByRole('link', { name: copy.shell.nav.settings }).click()
-    await expect(page.getByRole('heading', { name: copy.settings.heading })).toBeVisible()
+    await openSettingsPage(page, 'locations')
 
     // The fixture's locations are already listed. Asserted on the bank one, not
     // "Tunai": that string is also the cash kind's label, so it appears on the
@@ -60,7 +60,7 @@ test.describe('settings', () => {
     // it. Android's back gesture is this same history step.
     await page.goBack()
     await expect(editDialog).toBeHidden()
-    await expect(page).toHaveURL(/\/settings$/)
+    await expect(page).toHaveURL(/\/settings\/locations$/)
     await row.click()
     await expect(editDialog).toBeVisible()
 
@@ -69,7 +69,7 @@ test.describe('settings', () => {
     await expect(editDialog.getByRole('button', { name: copy.common.close })).toHaveCount(1)
     await editDialog.getByRole('button', { name: copy.common.close }).click()
     await expect(editDialog).toBeHidden()
-    await expect(page).toHaveURL(/\/settings$/)
+    await expect(page).toHaveURL(/\/settings\/locations$/)
     await row.click()
     await expect(editDialog).toBeVisible()
 

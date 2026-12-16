@@ -4,6 +4,7 @@ import { copy } from '../src/copy/id'
 import { expect, test } from './fixtures'
 import { chooseOption } from './popper'
 import { cardButton } from './card'
+import { openSettingsPage } from './settingsNav'
 
 // The fund's time zone (ADR-041), end to end: chosen in Setup's first step,
 // shown in Pengaturan's "Kas ini" section, changed there, and still the server's
@@ -50,7 +51,7 @@ test.describe("the fund's time zone", () => {
     await page.getByRole('button', { name: copy.setup.roster.skip }).click()
     await expect(page.getByRole('heading', { level: 1, name: fundName })).toBeVisible()
 
-    await page.getByRole('link', { name: copy.shell.nav.settings }).click()
+    await openSettingsPage(page, 'fund')
     await expect(page.getByRole('heading', { name: copy.settings.fund.heading })).toBeVisible()
     await expect(cardButton(page, copy.settings.fund.editVerb, fundName)).toBeVisible()
     await expect(cardButton(page, copy.settings.fund.zone.editVerb, zones.options['Asia/Makassar'].label)).toBeVisible()
@@ -63,7 +64,7 @@ test.describe("the fund's time zone", () => {
     await page.getByRole('button', { name: copy.auth.login.submit }).click()
     await expect(page.getByRole('heading', { level: 1, name: fundName })).toBeVisible()
 
-    await page.getByRole('link', { name: copy.shell.nav.settings }).click()
+    await openSettingsPage(page, 'fund')
     await cardButton(page, copy.settings.fund.zone.editVerb, zones.options['Asia/Makassar'].label).click()
 
     await expect(page).toHaveURL(/[?&]edit=fund%3Atime_zone/)

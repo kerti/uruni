@@ -1,27 +1,19 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import SettingsPage from '@/screens/Settings/Pages'
 import Settings from '@/screens/Settings/index'
 import { copy } from '@/copy/id'
 import type { Account } from '@/lib/accounts'
-import type { Fund } from '@/lib/fund'
 import type { AuthUser } from '@/lib/auth'
+import type { Fund } from '@/lib/fund'
 import type { Purpose } from '@/lib/purposes'
 
-// Pengaturan as a whole, rather than one section at a time - the only way this
-// suite's subject is visible at all.
-//
-// Several sections own an `?edit=` dialog (Lokasi, Titipan, ...) and every
-// section renders against the same URL. Each strips an `?edit=` value it cannot use,
-// and they once stripped each other's: opening Amplop's dialog set
-// `?edit=incidental:new`, Lokasi's cleanup read that as malformed the moment
-// its account list resolved, and the param - and the open dialog - vanished
-// mid-edit. It raced on which list loaded first; e2e caught it as `element was
-// detached from the DOM`. Every section-level suite passed throughout, because
-// a section mounted alone has nobody to fight with. Hence this file. Amplop
-// has since moved to Beranda (ADR-047); Lokasi and Titipan, both list-backed,
-// carry the same race.
+// Pengaturan as a whole (ADR-054): the index, its rows, and the redirects that
+// keep old `?edit=` links working. Each section's own behaviour is tested in its
+// own file against the component directly.
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -31,35 +23,58 @@ function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 }
 
-/** Every GET the sections make, all answering non-empty so each list
- * reaches `success` - the state that arms the cleanup effect under test. */
-function stubSettings() {
+const offsiteBody = (status: 'off' | 'ready' | 'needs_attention') => ({
+  status,
+  endpoint: '',
+  bucket: '',
+  region: '',
+  path_style: false,
+  access_key_set: false,
+  secret_key_set: false,
+  passphrase_set: false,
+})
+
+/** Every GET the index and the pages make. `failing` makes the matching URLs answer 500. */
+function stubSettings({
+  offsite = 'off',
+  failing = [] as string[],
+}: { offsite?: 'off' | 'ready' | 'needs_attention'; failing?: string[] } = {}) {
   return vi.fn((input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input.toString()
-    // Not "Tunai": that string is also the cash kind's badge, and these
-    // assertions match on text, so the fixture's name must appear exactly once.
+    if (failing.some((f) => url.includes(f))) return Promise.resolve(jsonResponse({ error: { code: 'internal' } }, 500))
     if (url.includes('/api/accounts')) {
       return Promise.resolve(
-        jsonResponse([{ id: 1, name: 'Dompet Bendahara', kind: 'cash', inactive_on: null, created_at: 1 }] satisfies Account[]),
+        jsonResponse([
+          { id: 1, name: 'Dompet Bendahara', kind: 'cash', inactive_on: null, created_at: 1 },
+          { id: 2, name: 'Rekening lama', kind: 'bank', inactive_on: '2026-01-01', created_at: 1 },
+        ] satisfies Account[]),
       )
     }
     if (url.includes('/api/purposes')) {
-      return Promise.resolve(jsonResponse([{ id: 2, kind: 'pass_through', name: 'Seragam', created_at: 1 }] satisfies Purpose[]))
-    }
-    if (url.includes('/api/offsite')) {
       return Promise.resolve(
-        jsonResponse({
-          status: 'off',
-          endpoint: '',
-          bucket: '',
-          region: '',
-          path_style: false,
-          access_key_set: false,
-          secret_key_set: false,
-          passphrase_set: false,
-        }),
+        jsonResponse([
+          { id: 2, kind: 'pass_through', name: 'Seragam', created_at: 1 },
+          { id: 3, kind: 'incidental', name: 'Lain', created_at: 1 },
+        ] satisfies Purpose[]),
       )
     }
+    if (url.includes('/api/dues-tiers')) return Promise.resolve(jsonResponse([]))
+    if (url.includes('/api/backups')) {
+      return Promise.resolve(
+        jsonResponse([
+          {
+            name: 'a.zip',
+            date: '2026-09-30',
+            kind: 'daily',
+            format_version: 1,
+            is_current_format: true,
+            can_restore: true,
+            size_bytes: 10,
+          },
+        ]),
+      )
+    }
+    if (url.includes('/api/offsite')) return Promise.resolve(jsonResponse(offsiteBody(offsite)))
     if (url.includes('/api/user')) {
       return Promise.resolve(jsonResponse({ id: 1, email: 'bendahara@example.org', created_at: 1 } satisfies AuthUser))
     }
@@ -79,7 +94,7 @@ const fund: Fund = {
 
 function LocationProbe() {
   const location = useLocation()
-  return <output data-testid="location-probe">{location.search}</output>
+  return <output data-testid="location-probe">{location.pathname + location.search}</output>
 }
 
 function renderAt(entry: string) {
@@ -90,7 +105,16 @@ function renderAt(entry: string) {
           path="/settings"
           element={
             <>
-              <Settings fund={fund} onFundChanged={vi.fn()} refreshFund={() => Promise.resolve()} />
+              <Settings fund={fund} />
+              <LocationProbe />
+            </>
+          }
+        />
+        <Route
+          path="/settings/:section"
+          element={
+            <>
+              <SettingsPage fund={fund} onFundChanged={vi.fn()} refreshFund={() => Promise.resolve()} />
               <LocationProbe />
             </>
           }
@@ -100,73 +124,154 @@ function renderAt(entry: string) {
   )
 }
 
-function search() {
+function where() {
   return screen.getByTestId('location-probe').textContent
 }
 
-/**
- * Gives every pending effect its turn before the param is read back.
- *
- * Without this the survival assertions pass vacuously: the cleanup that
- * stripped a sibling's param runs in an effect keyed on the list reaching
- * `success`, which lands *after* the render that puts the list's text on
- * screen. Asserting the moment the text appears reads the param before
- * anything could remove it, so the test stays green against code that does
- * remove it.
- */
-async function flushEffects() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0))
-  })
-}
+const idx = copy.settings.index
 
-describe('Settings, all sections against one URL', () => {
-  it("keeps Titipan's dialog open once every sibling section has loaded", async () => {
+describe('Pengaturan index', () => {
+  it('lists the four groups in order, each with its sentence', async () => {
     vi.stubGlobal('fetch', stubSettings())
-    renderAt('/settings?edit=pass-through:new')
+    renderAt('/settings')
 
-    const dialog = await screen.findByRole('dialog', { name: copy.settings.passThrough.add })
-    expect(dialog).toBeInTheDocument()
-
-    // Lokasi's list resolving is what used to strip the param: wait for it to
-    // be on screen before believing the dialog survived.
-    //
-    // By text, never by role. Radix inerts everything behind an open modal
-    // (dialog.tsx), so *ByRole - which skips aria-hidden subtrees - cannot see a
-    // background section while a dialog is up, and a wait written that way fails
-    // whether or not the bug is present.
-    await screen.findByText('Dompet Bendahara')
-    await flushEffects()
-
-    // The literal value, not percent-encoded: this entry was pushed as a
-    // string rather than written through setSearchParams.
-    expect(search()).toBe('?edit=pass-through:new')
-    expect(screen.getByRole('dialog', { name: copy.settings.passThrough.add })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { level: 1, name: copy.settings.heading })).toBeInTheDocument()
+    const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
+    expect(headings).toEqual([idx.groups.fund.heading, idx.groups.report.heading, idx.groups.account.heading, idx.groups.backup.heading])
+    expect(screen.getByText(idx.groups.fund.body)).toBeInTheDocument()
   })
 
-  it("keeps Lokasi's dialog open once every sibling section has loaded", async () => {
-    vi.stubGlobal('fetch', stubSettings())
-    renderAt('/settings?edit=location:new')
+  it('shows each row with its state', async () => {
+    vi.stubGlobal('fetch', stubSettings({ offsite: 'ready' }))
+    renderAt('/settings')
 
-    const dialog = await screen.findByRole('dialog', { name: copy.settings.locations.add })
-    expect(dialog).toBeInTheDocument()
-
-    // The mirror case: Titipan's list resolving must not strip a value that
-    // belongs to Lokasi. By text, for the inerting reason above.
-    await screen.findByText('Seragam')
-    await flushEffects()
-
-    expect(search()).toBe('?edit=location:new')
-    expect(screen.getByRole('dialog', { name: copy.settings.locations.add })).toBeInTheDocument()
+    expect(await screen.findByRole('link', { name: `${copy.settings.fund.heading} Kas RT 05` })).toHaveAttribute('href', '/settings/fund')
+    expect(await screen.findByRole('link', { name: `${copy.settings.locations.heading} ${idx.locationsCount(1)}` })).toHaveAttribute(
+      'href',
+      '/settings/locations',
+    )
+    expect(await screen.findByRole('link', { name: `${copy.settings.passThrough.heading} ${idx.passThroughCount(1)}` })).toHaveAttribute(
+      'href',
+      '/settings/pass-through',
+    )
+    expect(await screen.findByRole('link', { name: `${copy.settings.tiers.heading} ${idx.tiersCount(0)}` })).toHaveAttribute(
+      'href',
+      '/settings/dues-tiers',
+    )
+    expect(screen.getByRole('link', { name: copy.settings.report.heading })).toHaveAttribute('href', '/settings/report')
+    expect(await screen.findByRole('link', { name: `${copy.settings.user.heading} bendahara@example.org` })).toHaveAttribute(
+      'href',
+      '/settings/account',
+    )
+    expect(await screen.findByRole('link', { name: `${copy.settings.backup.heading} 30 September 2026` })).toHaveAttribute(
+      'href',
+      '/settings/backup',
+    )
+    expect(await screen.findByRole('link', { name: `${copy.settings.offsite.heading} ${idx.offsiteReady}` })).toHaveAttribute(
+      'href',
+      '/settings/offsite',
+    )
   })
 
-  it('still strips a value that is malformed for the section which owns it', async () => {
-    vi.stubGlobal('fetch', stubSettings())
-    renderAt('/settings?edit=location:99')
+  it('words the off-site states, the last in the attention colour', async () => {
+    vi.stubGlobal('fetch', stubSettings({ offsite: 'needs_attention' }))
+    renderAt('/settings')
+    expect(await screen.findByText(idx.offsiteNeedsAttention)).toHaveClass('text-attention-text')
+  })
 
-    // `location:` is Lokasi's prefix and 99 names no location, so this one is
-    // its to clear - the foreign-value rule must not have disabled that.
-    await waitFor(() => expect(search()).toBe(''))
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  it('shows a row without its state when that read fails, and omits an empty Titipan count', async () => {
+    vi.stubGlobal('fetch', stubSettings({ failing: ['/api/accounts', '/api/user', '/api/offsite', '/api/backups'] }))
+    renderAt('/settings')
+
+    expect(await screen.findByRole('link', { name: copy.settings.locations.heading })).toBeInTheDocument()
+    await screen.findByRole('link', { name: `${copy.settings.tiers.heading} ${idx.tiersCount(0)}` })
+    expect(screen.getByRole('link', { name: copy.settings.user.heading })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: copy.settings.backup.heading })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: copy.settings.offsite.heading })).toBeInTheDocument()
+  })
+
+  it('omits the Titipan state when there is none', async () => {
+    const fetchStub = stubSettings()
+    vi.stubGlobal('fetch', (input: RequestInfo | URL) =>
+      String(input).includes('/api/purposes') ? Promise.resolve(jsonResponse([])) : fetchStub(input),
+    )
+    renderAt('/settings')
+    await screen.findByRole('link', { name: `${copy.settings.tiers.heading} ${idx.tiersCount(0)}` })
+    expect(screen.getByRole('link', { name: copy.settings.passThrough.heading })).toBeInTheDocument()
+  })
+
+  it.each([
+    [copy.settings.fund.heading, 'Kas RT 05', '/settings/fund'],
+    [copy.settings.locations.heading, '', '/settings/locations'],
+    [copy.settings.passThrough.heading, '', '/settings/pass-through'],
+    [copy.settings.tiers.heading, '', '/settings/dues-tiers'],
+    [copy.settings.report.heading, '', '/settings/report'],
+    [copy.settings.user.heading, '', '/settings/account'],
+    [copy.settings.backup.heading, '', '/settings/backup'],
+    [copy.settings.offsite.heading, '', '/settings/offsite'],
+  ])('opens %s as its own page', async (label, _state, path) => {
+    vi.stubGlobal('fetch', stubSettings())
+    renderAt('/settings')
+    await screen.findByRole('heading', { level: 1, name: copy.settings.heading })
+    await userEvent.click(screen.getAllByRole('link').find((a) => a.getAttribute('href') === path)!)
+    await waitFor(() => expect(where()).toBe(path))
+    // The page's one h1 is the section's own heading.
+    expect(await screen.findByRole('heading', { level: 1, name: label })).toBeInTheDocument()
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+  })
+})
+
+describe('a Pengaturan sub-page', () => {
+  it('has a back link to the index', async () => {
+    vi.stubGlobal('fetch', stubSettings())
+    renderAt('/settings/locations')
+    await screen.findByRole('heading', { level: 1, name: copy.settings.locations.heading })
+    await userEvent.click(screen.getByRole('button', { name: copy.settings.index.back }))
+    await waitFor(() => expect(where()).toBe('/settings'))
+  })
+
+  it('sends an unknown section back to the index', async () => {
+    vi.stubGlobal('fetch', stubSettings())
+    renderAt('/settings/nonsense')
+    await screen.findByRole('heading', { level: 1, name: copy.settings.heading })
+    expect(where()).toBe('/settings')
+  })
+
+  it('keeps the Cadangan page and the off-site page apart', async () => {
+    vi.stubGlobal('fetch', stubSettings({ offsite: 'ready' }))
+    renderAt('/settings/backup')
+    await screen.findByRole('heading', { level: 1, name: copy.settings.backup.heading })
+    expect(screen.queryByRole('heading', { level: 1, name: copy.settings.offsite.heading })).not.toBeInTheDocument()
+  })
+})
+
+describe('old ?edit= links', () => {
+  it.each([
+    ['fund:name', '/settings/fund'],
+    ['fund:time_zone', '/settings/fund'],
+    ['location:new', '/settings/locations'],
+    ['location:1', '/settings/locations'],
+    ['pass-through:new', '/settings/pass-through'],
+    ['tier:new', '/settings/dues-tiers'],
+    ['report:pdf', '/settings/report'],
+    ['user:email', '/settings/account'],
+  ])('sends ?edit=%s to %s, parameter kept', async (value, path) => {
+    vi.stubGlobal('fetch', stubSettings())
+    renderAt(`/settings?edit=${value}`)
+    await waitFor(() => expect(where()).toBe(`${path}?edit=${value}`))
+  })
+
+  it('leaves a value no section owns on the index', async () => {
+    vi.stubGlobal('fetch', stubSettings())
+    renderAt('/settings?edit=incidental:new')
+    await screen.findByRole('heading', { level: 1, name: copy.settings.heading })
+    expect(where()).toBe('/settings?edit=incidental:new')
+  })
+
+  it("keeps Titipan's dialog open once the page has loaded", async () => {
+    vi.stubGlobal('fetch', stubSettings())
+    renderAt('/settings/pass-through?edit=pass-through:new')
+    expect(await screen.findByRole('dialog', { name: copy.settings.passThrough.add })).toBeInTheDocument()
+    expect(where()).toBe('/settings/pass-through?edit=pass-through:new')
   })
 })

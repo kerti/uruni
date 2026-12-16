@@ -39,8 +39,7 @@ const text = copy.settings.backup
  * needs to disable itself while the zip is built and show the ErrorState a
  * failed save would.
  */
-/** `offsiteVersion` goes up when the off-site settings below may have moved the status; the line reads it again. */
-export default function Backup({ offsiteVersion = 0 }: { offsiteVersion?: number } = {}) {
+export default function Backup() {
   const [state, run] = useApi<void>()
   const busy = state.status === 'loading'
   // Shared with AutoBackupList's per-row "pulihkan" control: one RestoreDialog
@@ -51,7 +50,7 @@ export default function Backup({ offsiteVersion = 0 }: { offsiteVersion?: number
   return (
     <section className="flex flex-col gap-3">
       <div className="flex flex-col gap-1">
-        <SectionLabel>{text.heading}</SectionLabel>
+        <SectionLabel level={1}>{text.heading}</SectionLabel>
         <p className="text-sm text-muted-foreground">{text.body}</p>
       </div>
 
@@ -73,7 +72,7 @@ export default function Backup({ offsiteVersion = 0 }: { offsiteVersion?: number
 
       <AutoBackupList onRestore={(name) => restoreDialogRef.current?.openForStoredBackup(name)} />
 
-      <OffsiteSection version={offsiteVersion} onRestore={(name) => restoreDialogRef.current?.openForOffsiteBackup(name)} />
+      <OffsiteSection onRestore={(name) => restoreDialogRef.current?.openForOffsiteBackup(name)} />
     </section>
   )
 }
@@ -89,7 +88,7 @@ export default function Backup({ offsiteVersion = 0 }: { offsiteVersion?: number
  * adding an error to a card about something else. The bucket has no download
  * control: the server has no route for one.
  */
-function OffsiteSection({ version, onRestore }: { version: number; onRestore: (name: string) => void }) {
+function OffsiteSection({ onRestore }: { onRestore: (name: string) => void }) {
   const [settingsStatus, setSettingsStatus] = useState<OffsiteSettings['status']>('off')
   const [status, setStatus] = useState<OffsiteStatus | null>(null)
   const [listState, listRun] = useApi<OffsiteBackup[]>()
@@ -135,7 +134,7 @@ function OffsiteSection({ version, onRestore }: { version: number; onRestore: (n
       alive = false
       clearTimeout(timer)
     }
-  }, [version, listRun])
+  }, [listRun])
 
   if (settingsStatus === 'off') return null
 

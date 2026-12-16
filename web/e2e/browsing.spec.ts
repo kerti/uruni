@@ -6,6 +6,7 @@ import { formatIDR } from '../src/lib/money'
 import { expect, logIn, test } from './fixtures'
 import { chooseOption, popperContent } from './popper'
 import { cardButton } from './card'
+import { gotoSettingsPage } from './settingsNav'
 
 // Finding things again. Riwayat's four tabs (search, the Transaksi filter
 // dialog and its chips, paging), the roster (search, paging, the arrears
@@ -341,7 +342,7 @@ test.describe('browsing Riwayat, the roster and the locations', () => {
 
   test('locations: edit, retire and reinstate', async ({ page }) => {
     await logIn(page)
-    await page.goto('/settings')
+    await gotoSettingsPage(page, 'locations')
     const text = copy.settings.locations
 
     await cardButton(page, text.editVerb, 'Bank Uji Coba').click()
@@ -369,7 +370,7 @@ test.describe('browsing Riwayat, the roster and the locations', () => {
     await expect(page.getByRole('listbox').getByRole('option', { name: 'Bank Uji Baru' })).toHaveCount(0)
     await page.keyboard.press('Escape')
 
-    await page.goto('/settings')
+    await gotoSettingsPage(page, 'locations')
     await row.click()
     dialog = page.getByRole('dialog', { name: text.editTitle })
     await dialog.getByRole('button', { name: text.reinstate }).click()
@@ -379,7 +380,7 @@ test.describe('browsing Riwayat, the roster and the locations', () => {
 
   test('locations: add a bank with an opening balance, and it shows on Beranda', async ({ page }) => {
     await logIn(page)
-    await page.goto('/settings')
+    await gotoSettingsPage(page, 'locations')
     const text = copy.settings.locations
     const name = 'Rekening Uji Awal'
     const opening = 250_000

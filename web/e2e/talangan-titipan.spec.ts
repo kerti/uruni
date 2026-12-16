@@ -6,6 +6,7 @@ import { expectAccessible } from './a11y'
 import { expect, logIn, test } from './fixtures'
 import { chooseMenuItem, chooseOption } from './popper'
 import { cardButton } from './card'
+import { gotoSettingsPage } from './settingsNav'
 
 // The two ways money sits in the fund without being the fund's own. Talangan -
 // a member's money paid for the kas (removing a claim, its receipt photo, what
@@ -274,8 +275,7 @@ test.describe('talangan and titipan', () => {
 
   test('create a Titipan in Pengaturan; it starts at zero on Beranda', async ({ page }) => {
     await logIn(page)
-    await page.goto('/settings')
-    await expect(page.getByRole('heading', { name: copy.settings.heading })).toBeVisible()
+    await gotoSettingsPage(page, 'pass-through')
     await page.getByRole('button', { name: copy.settings.passThrough.add }).click()
     const dialog = page.getByRole('dialog', { name: copy.settings.passThrough.add })
     await dialog.getByLabel(copy.settings.passThrough.nameLabel).fill(titipan)
@@ -283,6 +283,7 @@ test.describe('talangan and titipan', () => {
     await expect(dialog).toBeHidden()
     await expect(cardButton(page, copy.settings.passThrough.editVerb, titipan)).toBeVisible()
 
+    await gotoSettingsPage(page, 'report')
     const card = page.locator('section').filter({ has: page.getByRole('heading', { name: copy.settings.report.heading }) })
     const href = await card.getByRole('link', { name: copy.settings.report.open }).getAttribute('href')
     expect(href).toMatch(/\/report\/[A-Za-z0-9]{22,}$/)
@@ -322,7 +323,7 @@ test.describe('talangan and titipan', () => {
 
   test('rename it: the new name shows in Pengaturan, Beranda and the report, the money stays', async ({ page }) => {
     await logIn(page)
-    await page.goto('/settings')
+    await gotoSettingsPage(page, 'pass-through')
     await cardButton(page, copy.settings.passThrough.editVerb, titipan).click()
     const dialog = page.getByRole('dialog', { name: copy.settings.passThrough.editTitle })
     await dialog.getByLabel(copy.settings.passThrough.nameLabel).fill(titipanRenamed)
