@@ -1,6 +1,6 @@
 # ADR-052 - One port grid across the sibling projects
 
-**Status:** Accepted · implemented at M12 ([#921](https://github.com/kerti/uruni/issues/921)) · decided with the maintainer 2026-12-09 · change only by adding a superseding ADR, or by amendment for a new role or project · supersedes in part [ADR-019](./019-cli-surface-and-runtime-config.md) (the `PORT` default `8080`) · [ADR index](./README.md)
+**Status:** Accepted · implemented at M12 ([#921](https://github.com/kerti/uruni/issues/921)) · decided with the maintainer 2026-12-09 · change only by adding a superseding ADR, or by amendment for a new role or project · amended 2026-12-16 (role `9`, database host port) · supersedes in part [ADR-019](./019-cli-surface-and-runtime-config.md) (the `PORT` default `8080`) · [ADR index](./README.md)
 
 **Context.** Uruni listens on the ports every project reaches for first: `8080` for the Go server, Vite's `5173`. The maintainer runs three sibling projects on one machine (Balances, Uruni, Afloat, plus the Sites repository of Astro sites), and they are being aligned on one layout and one way of working, with Uruni as the canonical example the others copy. Their ports had already drifted three ways: Balances moved to `16701` with a `519x` block (its ADR-0059), Afloat to `16703` with `518x`, and Uruni stayed on the defaults. Two collisions were live: Uruni and Balances both run their e2e backend on `8099`, and any other project on `8080` or `5173` answers in Uruni's place.
 
@@ -19,7 +19,7 @@ The **project digit** keeps the order the projects already had: `0` Sites, `1` B
 | `6` | Mail catcher, SMTP | | 16716 | - | - |
 | `7` | Mail catcher, web UI | | 16717 | - | - |
 | `8` | OIDC mock | | 16718 | - | - |
-| `9` | Spare, claimed by the first project that needs a tenth role | | | | |
+| `9` | Database, host side: the host port of a database that runs in a container. Temporary (amendment of 2026-12-16) | | 16719 | - | - |
 
 The table shows the cells each project uses or will use once it is aligned. Sites (the maintainer's Astro sites, one repository) holds block `1670x` and fills its own column from its repository; its roles may differ, since it is not a Go-and-Vite app, but its ports stay inside its block. A `-` is a cell no project uses today. A cell a project does not use stays reserved: it is never lent to another role or another project, so a new role in one project never moves a port in another. A new sibling project takes the next free block (`1674x`).
 
@@ -28,6 +28,8 @@ Reading a port names its owner and its job: `16722` can only be Uruni's e2e serv
 1. **Never a service's default** (`8080`, `5173`, `5432`, `3000`, `8000`): those collide because everyone uses them.
 2. **Never `5000` or `7000`**: macOS binds both for AirPlay Receiver.
 3. **Between 1024 and 32767**: above that is the ephemeral range, where an outbound connection can briefly hold a port and a bind fails at random.
+
+**Amendment, 2026-12-16: role `9` is the database's host port, for now.** Uruni and Afloat use SQLite and bind no database port, so the grid had no database role. Balances runs PostgreSQL in `docker-compose.dev.yml`, and its host side sat on `5194`, outside the grid. The spare role `9` is claimed for it: **the host side of a database that runs in a container**, used only by a project that has one, so Balances' is `16719` and every other project's cell stays `-`. The port inside the container is not the grid's concern (rule 1 keeps `5432` off the host). This is temporary: Balances plans to move to SQLite, and when it does, role `9` goes back to spare by a further amendment. Decided by the maintainer in [kerti/balances-v2#1033](https://github.com/kerti/balances-v2/issues/1033) (option a).
 
 **Development puts Vite on the front door.** The browser, the phone, the dev tunnel and `URUNI_BASE_URL` all see `16720`, the same single origin a release serves ([ADR-001](./001-one-go-binary-single-origin.md)), with hot reload. Vite proxies `/api`, `/report` and `/healthz` to the Go server on `16721`. A tunnel or proxy in front of any environment points at the front door and nothing else.
 
