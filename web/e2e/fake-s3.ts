@@ -10,12 +10,15 @@ import type { AddressInfo } from 'node:net'
 export type FakeS3 = {
   endpoint: string
   keys: () => string[]
+  /** From now on a PUT of any key matching `pattern` is refused (403), so a spec can hold the bucket at what it has. */
+  refusePuts: (pattern: RegExp) => void
   close: () => Promise<void>
 }
 
 const xmlEscape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 export async function startFakeS3(bucket: string): Promise<FakeS3> {
+  let refused: RegExp | null = null
   const objects = new Map<string, { body: Buffer; modified: Date }>()
 
   const server: Server = createServer((req, res) => {
@@ -52,6 +55,10 @@ export async function startFakeS3(bucket: string): Promise<FakeS3> {
       const found = objects.get(key)
       switch (req.method) {
         case 'PUT':
+          if (refused?.test(key)) {
+            res.writeHead(403, { 'Content-Type': 'application/xml' }).end('<Error><Code>AccessDenied</Code></Error>')
+            return
+          }
           objects.set(key, { body: Buffer.concat(chunks), modified: new Date() })
           res.writeHead(200, { ETag: '"fake"' }).end()
           return
@@ -76,6 +83,9 @@ export async function startFakeS3(bucket: string): Promise<FakeS3> {
   return {
     endpoint: `http://127.0.0.1:${port}`,
     keys: () => [...objects.keys()],
+    refusePuts: (pattern) => {
+      refused = pattern
+    },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   }
 }

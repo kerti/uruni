@@ -16,6 +16,8 @@ import { startFakeS3, type FakeS3 } from './fake-s3'
 
 const text = copy.settings.offsite
 const bucket = 'kas-uji'
+const firstPassphrase = 'frasa-sandi-uji-coba'
+const secondPassphrase = 'frasa-sandi-pengganti'
 const successLines = [text.backupNowUploadedFresh, text.backupNowUploadedExisting, text.backupNowNothingNew]
 
 test.describe('off-site backups', () => {
@@ -51,8 +53,8 @@ test.describe('off-site backups', () => {
     await card.getByRole('checkbox', { name: text.pathStyleLabel }).check()
     await card.getByLabel(text.accessKeyLabel, { exact: true }).fill('AKIAUJI')
     await card.getByLabel(text.secretKeyLabel, { exact: true }).fill('rahasia-uji-coba')
-    await card.getByLabel(text.passphraseLabel, { exact: true }).fill('frasa-sandi-uji-coba')
-    await card.getByLabel(text.passphraseRepeatLabel).fill('frasa-sandi-uji-coba')
+    await card.getByLabel(text.passphraseLabel, { exact: true }).fill(firstPassphrase)
+    await card.getByLabel(text.passphraseRepeatLabel).fill(firstPassphrase)
     await card.getByLabel(text.currentPasswordLabel).fill(seedPassword)
     await card.getByRole('button', { name: text.save, exact: true }).click()
     await expect(card.getByText(text.statusReady)).toBeVisible()
@@ -79,5 +81,55 @@ test.describe('off-site backups', () => {
     await page.reload()
     await expect(backupCard(page).getByText(copy.settings.backup.offsiteLabel)).toBeVisible()
     await expect(backupCard(page).getByText(/^Terakhir terkirim /)).toBeVisible()
+  })
+
+  test('restores a bucket backup that the stored passphrase no longer opens, asking for the old one', async ({ page }) => {
+    // Hold the bucket at what it has: the catch-up that follows a new passphrase would otherwise
+    // re-upload every dump under the new generation, which the stored passphrase opens.
+    s3.refusePuts(/\.k2\./)
+
+    await logIn(page)
+    await page.goto('/')
+    await page.getByRole('link', { name: copy.shell.nav.settings }).click()
+
+    const card = offsiteCard(page)
+    await card.getByLabel(text.passphraseLabel, { exact: true }).fill(secondPassphrase)
+    await card.getByLabel(text.passphraseRepeatLabel).fill(secondPassphrase)
+    await card.getByLabel(text.currentPasswordLabel).fill(seedPassword)
+    await card.getByRole('button', { name: text.save, exact: true }).click()
+    await expect(card.getByText(text.statusReady)).toBeVisible()
+    expect(dumps().every((key) => key.includes('.k1.'))).toBe(true)
+
+    await page.reload()
+    const backups = copy.settings.backup
+    await page
+      .getByRole('button', { name: new RegExp(`^${backups.offsiteRestoreRowAria('')}`) })
+      .first()
+      .click()
+
+    const dialog = page.getByRole('dialog', { name: copy.restoreConfirm.heading })
+    await expect(dialog.getByText(backups.passphraseHintBucket)).toBeVisible()
+    await expect(dialog.getByLabel(backups.passphraseLabel)).toBeFocused()
+
+    // A wrong one first: the field keeps what was typed.
+    await dialog.getByLabel(backups.passphraseLabel).fill('bukan-frasa-yang-benar')
+    await dialog.getByRole('button', { name: backups.passphraseOpen, exact: true }).click()
+    await expect(dialog.getByText(copy.common.errors.restore_wrong_passphrase)).toBeVisible()
+
+    await dialog.getByLabel(backups.passphraseLabel).fill(firstPassphrase)
+    await dialog.getByRole('button', { name: backups.passphraseOpen, exact: true }).click()
+    await expect(dialog.getByText(copy.restoreConfirm.fundKeptSafe('Kas RT Uji Coba'))).toBeVisible()
+
+    await dialog.getByLabel(copy.restoreConfirm.passwordLabel).fill(seedPassword)
+    await dialog.getByRole('button', { name: copy.restoreConfirm.confirm, exact: true }).click()
+    await expect(page.getByRole('button', { name: copy.auth.login.submit })).toBeVisible()
+
+    // The restore wrote its safety net first, and the instance still works.
+    await logIn(page)
+    await page.goto('/')
+    await page.getByRole('link', { name: copy.shell.nav.settings }).click()
+    await expect(
+      page.getByRole('button', { name: new RegExp(`^${backups.restoreRowAria(backups.kindPreRestore, '').trim()}`) }).first(),
+    ).toBeVisible()
   })
 })

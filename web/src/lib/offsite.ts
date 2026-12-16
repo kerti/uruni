@@ -104,3 +104,28 @@ export function runCategoryText(category: string | undefined): string {
   const known = category !== undefined && category in categories
   return (known ? (runCategories[category] ?? categories[category]) : undefined) ?? runCategories.other
 }
+
+/** One dump in the bucket, as GET /api/offsite/backups lists it (ADR-053). Same shape as a
+ * stored one, plus the key generation it is locked under. */
+export interface OffsiteBackup {
+  name: string
+  date: string
+  kind: 'daily' | 'pre-restore'
+  format_version: number
+  is_current_format: boolean
+  can_restore: boolean
+  size_bytes: number
+  key_generation: number
+}
+
+/** GET /api/offsite/backups: newest first, and empty unless the status is `ready`. A bucket that
+ * cannot be reached is a 502 `offsite_bucket_unreachable` with a `category`. */
+export function listOffsiteBackups(): Promise<{ status: OffsiteSettings['status']; items: OffsiteBackup[] }> {
+  return apiFetch('/api/offsite/backups')
+}
+
+/** The sentence a category adds to a failed list; `other` and anything unknown add none. */
+export function listCategoryText(category: string | undefined): string {
+  const { categories } = copy.settings.offsite
+  return category !== undefined && category !== 'other' && category in categories ? categories[category] : ''
+}

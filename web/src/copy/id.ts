@@ -1490,6 +1490,19 @@ export const copy = {
       offsiteNone: 'Belum ada yang terkirim.',
       offsiteSent: (time: string) => `Terakhir terkirim ${time}.`,
       offsiteFailing: (time: string) => `Belum berhasil terkirim sejak ${time}.`,
+      // The bucket's own list under that line, and restoring from it (ADR-053).
+      offsiteListLoading: 'Mengambil daftar dari bucket…',
+      offsiteListEmpty: 'Belum ada cadangan di bucket.',
+      offsiteListFailed: 'Daftar cadangan di bucket belum bisa diambil.',
+      offsiteRestoreRowAria: (date: string) => `Pulihkan cadangan di luar server ${date}`,
+      // The passphrase step of the restore dialog: asked only when the stored passphrase did not
+      // open a bucket backup (it may be locked under an older one), or a .age file was uploaded.
+      passphraseLabel: 'Frasa sandi cadangan ini',
+      passphraseHintBucket:
+        'Frasa sandi yang tersimpan tidak bisa membuka cadangan ini. Mungkin cadangan ini dikunci dengan frasa sandi lama.',
+      passphraseHintUpload: 'File ini dikunci. Masukkan frasa sandi yang dipakai saat cadangan ini dibuat.',
+      passphraseOpen: 'Buka',
+      passphraseOpening: 'Membuka…',
     },
   },
   // The confirm dialog restoring from an uploaded backup opens into (ADR-012),
