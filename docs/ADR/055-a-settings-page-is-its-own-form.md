@@ -1,6 +1,6 @@
 # ADR-055 - A page for one thing's settings is its own form
 
-**Status:** Proposed · `draft` · drafted with the maintainer 2026-12-17, grilled once, widened to the whole app the same day · supersedes in part, when implemented, [ADR-032](./032-two-level-navigation.md) ("every non-posting edit is a dialog", and *rename fund* in its dialog table), [ADR-041](./041-the-funds-time-zone.md) (the zone's card and dialog) and [ADR-054](./054-pengaturan-is-an-index-of-sub-pages.md) ("its edits stay dialogs"), for the pages named below; each clause is named at the foot · [ADR index](./README.md)
+**Status:** Accepted · implemented at M13 ([#971](https://github.com/kerti/uruni/issues/971)) · drafted with the maintainer 2026-12-17, grilled once, widened to the whole app the same day · change only by adding a superseding ADR · supersedes in part [ADR-032](./032-two-level-navigation.md) ("every non-posting edit is a dialog", and *rename fund* in its dialog table), [ADR-041](./041-the-funds-time-zone.md) (the zone's card and dialog) and [ADR-054](./054-pengaturan-is-an-index-of-sub-pages.md) ("its edits stay dialogs"), for the pages named below; each clause is named at the foot · [ADR index](./README.md)
 
 **Context.** [ADR-032](./032-two-level-navigation.md) made every non-posting edit a dialog, and gave the reason: "with inline forms gone, Anggota and Pengaturan become card lists, which is what keeps them short enough that sections beat tabs." Pengaturan was then one screen, and an inline form in one section pushed every other section down.
 
@@ -51,7 +51,7 @@ A future page takes the shape of its subject: settings, activity or list.
 - Copy: the fund page's one toast is new, and so is where the zone dialog's sentence (`zone.body`) goes, since the page's own sentence already says most of it. *Ubah email* / *Ubah kata sandi* become section headings, and *Simpan email* / *Simpan kata sandi* exist. Proposed in the implementing issue before it is written.
 - Tests that open those dialogs drive the page instead: `web/e2e/user.spec.ts`, `time-zone.spec.ts`, `first-run.spec.ts` (the rename), `web/e2e/COVERAGE.md`, and the Settings unit tests including the index's redirect tests.
 
-**Superseded, by clause (when implemented).**
+**Superseded, by clause.**
 
 - **In ADR-032:** "Every non-posting edit is a dialog" gives way to the three cases above; it still holds for a list page and an activity page, which is every place it was first written for except Pengaturan. *Rename fund* leaves the dialog column of its table. Everything else in the dialog section stands.
 - **In ADR-041:** the zone's card and its dialog at `?edit=fund:time_zone` (with its *Batal*) become a field on the fund page, saved by its one *Simpan*. The three zones, `PATCH /api/fund` and the save with no confirm stand.

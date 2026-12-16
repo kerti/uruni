@@ -1134,36 +1134,27 @@ export const copy = {
       nameLabel: 'Nama kas',
       save: 'Simpan',
       saving: 'Menyimpan…',
-      // The whole card is the edit affordance, so the word for the action
-      // lives on the dialog it opens. There is one kas, so the card never
-      // needs to say which one.
       // The toast after a rename (#743).
       saved: 'Nama kas sudah disimpan.',
-      editTitle: 'Ubah nama kas',
-      // Read before the card's visible text (a visually hidden prefix), so the
-      // button's name is "Ubah <label> <value>" and holds every visible word.
-      editVerb: 'Ubah',
-      // The fund's second setting (ADR-041): a card opening a dialog at
-      // ?edit=fund:time_zone, showing the zone's label from copy.timeZone.options.
+      // The toast when one save changed both fields (ADR-055).
+      savedBoth: 'Nama kas dan zona waktu sudah disimpan.',
+      // The fund's second setting (ADR-041), a field of the same form (ADR-055).
       zone: {
-        // The toast after the zone is changed (#743).
+        // The toast after only the zone is changed (#743).
         saved: 'Zona waktu sudah disimpan.',
-        editTitle: 'Ubah zona waktu',
-        body: 'Dipakai untuk tanggal hari ini, pergantian bulan, dan laporan publik. Menggantinya tidak mengubah catatan yang sudah ada.',
-        editVerb: 'Ubah',
+        // Under the zone field; the page's own sentence says nothing recorded changes.
+        hint: 'Dipakai untuk tanggal hari ini, pergantian bulan, dan laporan publik.',
       },
     },
     // The treasurer's own login (#386; "user" as CONTEXT.md names the login, not
     // an account, which is a place money sits): who is signed in, and the two edits it
-    // offers. Each edit asks for the current password and signs the other
+    // offers, two forms in sections titled email.title and password.title (ADR-055). Each edit asks for the current password and signs the other
     // devices out, which the notes say before she commits to it. The mismatch
     // is caught in the browser; a too-short password reuses auth.register's
     // sentence, and a wrong current password is common.errors'.
     user: {
       heading: 'Akun bendahara',
       body: (email: string) => `Masuk sebagai ${email}`,
-      changeEmail: 'Ubah email',
-      changePassword: 'Ubah kata sandi',
       email: {
         title: 'Ubah email',
         newLabel: 'Email baru',

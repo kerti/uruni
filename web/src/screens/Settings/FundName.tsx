@@ -3,10 +3,10 @@ import SectionLabel from '@/components/SectionLabel'
 
 import { Button } from '@/components/ui/button'
 import { useToast } from '@/components/toast/useToast'
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import ErrorState from '@/components/states/ErrorState'
+import TimeZoneField from '@/components/TimeZoneField'
 import { copy } from '@/copy/id'
 import { parseDialogTarget } from '@/lib/dialogTarget'
 import { type Fund, updateFund } from '@/lib/fund'
@@ -14,15 +14,15 @@ import { useWrite } from '@/lib/useApi'
 import { isTimeZone, DEFAULT_TIME_ZONE } from '@/lib/timeZones'
 import { useDialogParam } from '@/lib/useDialogParam'
 import { useResetWhen } from '@/lib/useResetWhen'
-import { EditTimeZoneDialog } from '@/screens/Settings/FundTimeZone'
-import { tappableCard } from '@/components/cardClasses'
 
 const text = copy.settings.fund
 
 /**
- * The kas's own settings, "Kas ini": its name and its time zone, each a card-plus-dialog
- * (ADR-032) at `?edit=fund:name` / `?edit=fund:time_zone` (ADR-041). The setup wizard
- * promises both - "bisa diganti nanti kalau perlu".
+ * The kas's own settings, "Nama dan zona waktu": one form on the page with the
+ * name and the time zone, filled with the current values, and one Simpan
+ * (ADR-055; the setup wizard promises both - "bisa diganti nanti kalau perlu").
+ * `PATCH /api/fund` takes both fields, so one form is one write, and it sends
+ * only what changed; nothing changed sends nothing.
  *
  * The name is a display label: it heads every screen and the public report,
  * and nothing posted references it, so a rename rewrites no history. It does
@@ -36,11 +36,12 @@ const text = copy.settings.fund
  *
  * The fund is App.tsx's, read once at boot and passed down rather than fetched
  * again here. `onChanged` hands a saved fund back to it, which updates Shell's
- * header and this section together; `refresh` re-reads it after a write whose
+ * header and this form together; `refresh` re-reads it after a write whose
  * outcome is unknown.
  *
- * There is exactly one fund, so the dialogs carry no id: `fund:name` and
- * `fund:time_zone` are the only values; any other `?edit=fund:<x>` is cleared once.
+ * Old links at `?edit=fund:name` / `?edit=fund:time_zone` still land here (the
+ * index redirects them); there is no dialog to open any more, so the parameter
+ * is dropped, replacing the history entry.
  */
 export default function FundName({
   fund,
@@ -51,25 +52,43 @@ export default function FundName({
   onChanged: (fund: Fund) => void
   refresh: () => Promise<void>
 }) {
-  const { value, open, close, clear } = useDialogParam()
+  const { value, clear } = useDialogParam()
   const toast = useToast()
+  const [state, run] = useWrite<Fund>(refresh)
 
-  // 'fund' is this section's prefix (dialogTarget.ts). The rename dialog is
-  // addressed by name rather than id, so it lands as `invalid` on that parser -
-  // this section's one owned value, told apart from a real dead link by
-  // comparing the raw string.
-  const target = parseDialogTarget('fund', value)
-  const isOwn = target.kind !== 'foreign'
-  const editing = value === 'fund:name'
-  const editingZone = value === 'fund:time_zone'
+  const savedZone = isTimeZone(fund.time_zone) ? fund.time_zone : DEFAULT_TIME_ZONE
+  const [name, setName] = useState(fund.name)
+  const [zone, setZone] = useState<string>(savedZone)
+  // Follow the saved fund (the save's own answer, or a re-read) during render,
+  // never in an effect that could land after her next keystroke.
+  useResetWhen(fund.name, () => setName(fund.name))
+  useResetWhen(savedZone, () => setZone(savedZone))
 
-  // A `fund:` value this section cannot use: strip it once, rather than leave a
-  // param no dialog answers to. Never a `foreign` value - that belongs to a
-  // sibling section. `clear`, not `close`, for the reason Locations documents.
+  // Any `fund:` value is a dead link now: strip it once. A `foreign` value
+  // belongs to a sibling section and is never touched.
+  const isOwn = parseDialogTarget('fund', value).kind !== 'foreign'
   useEffect(() => {
-    if (!isOwn || editing || editingZone) return
-    clear()
-  }, [value, isOwn, editing, editingZone, clear])
+    if (isOwn) clear()
+  }, [value, isOwn, clear])
+
+  const busy = state.status === 'loading'
+  const trimmed = name.trim()
+  const nameChanged = trimmed !== fund.name
+  const zoneChanged = zone !== savedZone
+
+  function handleSubmit(event: FormEvent) {
+    event.preventDefault()
+    if (trimmed === '' || (!nameChanged && !zoneChanged)) return
+    void run(async () => {
+      const updated = await updateFund({
+        ...(nameChanged ? { name: trimmed } : {}),
+        ...(zoneChanged ? { timeZone: zone } : {}),
+      })
+      onChanged(updated)
+      toast.success(nameChanged && zoneChanged ? text.savedBoth : nameChanged ? text.saved : text.zone.saved)
+      return updated
+    })
+  }
 
   return (
     <section className="flex flex-col gap-3">
@@ -78,121 +97,21 @@ export default function FundName({
         <p className="text-sm text-muted-foreground">{text.body}</p>
       </div>
 
-      <div className="flex flex-col gap-2">
-        <SettingCard verb={text.editVerb} label={text.nameLabel} value={fund.name} onClick={() => open('fund:name')} />
-        <SettingCard
-          verb={text.zone.editVerb}
-          label={copy.timeZone.label}
-          value={copy.timeZone.options[isTimeZone(fund.time_zone) ? fund.time_zone : DEFAULT_TIME_ZONE].label}
-          onClick={() => open('fund:time_zone')}
-        />
-      </div>
-
-      <EditFundNameDialog
-        fund={fund}
-        open={editing}
-        onClose={close}
-        onRenamed={(updated) => {
-          onChanged(updated)
-          toast.success(text.saved)
-          close()
-        }}
-        refresh={refresh}
-      />
-      <EditTimeZoneDialog
-        fund={fund}
-        open={editingZone}
-        onClose={close}
-        onChanged={(updated) => {
-          onChanged(updated)
-          toast.success(text.zone.saved)
-          close()
-        }}
-        refresh={refresh}
-      />
+      <form className="flex flex-col gap-3" onSubmit={handleSubmit} noValidate>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="fund-name">{text.nameLabel}</Label>
+          <Input id="fund-name" type="text" value={name} onChange={(event) => setName(event.target.value)} disabled={busy} />
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor="fund-time-zone">{copy.timeZone.label}</Label>
+          <TimeZoneField id="fund-time-zone" value={zone} onChange={setZone} disabled={busy} />
+          <p className="text-sm text-muted-foreground">{text.zone.hint}</p>
+        </div>
+        {state.status === 'error' && state.error && <ErrorState error={state.error} />}
+        <Button type="submit" size="lg" className="self-end" disabled={busy || trimmed === '' || (!nameChanged && !zoneChanged)}>
+          {busy ? text.saving : text.save}
+        </Button>
+      </form>
     </section>
-  )
-}
-
-/** One setting as a card: its label small above its value, the whole card the
- * edit affordance. */
-function SettingCard({ verb, label, value, onClick }: { verb: string; label: string; value: string; onClick: () => void }) {
-  return (
-    <button type="button" onClick={onClick} className={`flex flex-col items-start ${tappableCard}`}>
-      {/* The verb is visually hidden text, first in the button, so the
-          accessible name is built from the content and holds every visible
-          word (WCAG 2.5.3) - an aria-label would replace it. */}
-      <span className="sr-only">{verb}</span> <span className="text-xs text-muted-foreground">{label}</span>
-      <span className="w-full min-w-0 truncate">{value}</span>
-    </button>
-  )
-}
-
-/**
- * The rename dialog. `fund` is null only while closing (the window
- * EditLocationDialog documents), so the last known name stays on screen
- * rather than the field blanking mid-close.
- */
-function EditFundNameDialog({
-  fund,
-  open,
-  onClose,
-  onRenamed,
-  refresh,
-}: {
-  fund: Fund | null
-  open: boolean
-  onClose: () => void
-  onRenamed: (fund: Fund) => void
-  refresh: () => Promise<void>
-}) {
-  const [state, run] = useWrite<Fund>(refresh)
-  const [name, setName] = useState('')
-
-  // Reset to the fund's current name each time the dialog opens, so a cancelled
-  // edit never leaves its text waiting for the next one.
-  useResetWhen(open ? fund : null, () => {
-    if (open && fund !== null) setName(fund.name)
-  })
-
-  const busy = state.status === 'loading'
-  const trimmed = name.trim()
-  const unchanged = fund !== null && trimmed === fund.name
-
-  function handleSubmit(event: FormEvent) {
-    event.preventDefault()
-    if (trimmed === '' || unchanged) return
-    void run(async () => {
-      const updated = await updateFund({ name: trimmed })
-      onRenamed(updated)
-      return updated
-    })
-  }
-
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) onClose()
-      }}
-    >
-      <DialogContent closeLabel={copy.common.close}>
-        <DialogHeader>
-          <DialogTitle>{text.editTitle}</DialogTitle>
-        </DialogHeader>
-        <form className="flex flex-col gap-3" onSubmit={handleSubmit} noValidate>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="fund-name">{text.nameLabel}</Label>
-            <Input id="fund-name" type="text" value={name} onChange={(event) => setName(event.target.value)} />
-          </div>
-          {state.status === 'error' && state.error && <ErrorState error={state.error} />}
-          <DialogFooter className="mt-1">
-            <Button type="submit" size="lg" disabled={busy || trimmed === '' || unchanged}>
-              {busy ? text.saving : text.save}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
   )
 }

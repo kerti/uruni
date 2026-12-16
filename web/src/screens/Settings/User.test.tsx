@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -71,16 +71,39 @@ function currentSearch() {
   return screen.getByTestId('location-search').textContent
 }
 
+/** The two named sections: the two "Kata sandi saat ini" fields are told apart by the section they sit in. */
+function emailSection() {
+  return within(screen.getByRole('region', { name: text.email.title }))
+}
+function passwordSection() {
+  return within(screen.getByRole('region', { name: text.password.title }))
+}
+
+async function ready() {
+  await screen.findByText(text.body('bendahara@example.org'))
+}
+
+async function fillEmail(address = 'baru@example.org', current = 'kata-sandi-lama') {
+  await userEvent.type(emailSection().getByLabelText(text.email.newLabel), address)
+  await userEvent.type(emailSection().getByLabelText(text.email.currentLabel), current)
+}
+
+async function fillPassword(current = 'kata-sandi-lama', next = 'kata-sandi-baru', repeat = next) {
+  await userEvent.type(passwordSection().getByLabelText(text.password.currentLabel), current)
+  await userEvent.type(passwordSection().getByLabelText(text.password.newLabel), next)
+  await userEvent.type(passwordSection().getByLabelText(text.password.repeatLabel), repeat)
+}
+
 describe('Settings user in the public demo (ADR-045)', () => {
   it('shows the usual email form with its save disabled under the demo line', async () => {
     const { fetchMock, posts } = stubUser()
     vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=user:email', true)
+    renderAt('/settings', true)
+    await ready()
 
-    await userEvent.type(await screen.findByLabelText(text.email.newLabel), 'baru@example.org')
-    await userEvent.type(screen.getByLabelText(text.email.currentLabel), 'coba-uruni')
+    await fillEmail('baru@example.org', 'coba-uruni')
 
-    expect(screen.getByText(text.email.demoLocked)).toBeInTheDocument()
+    expect(emailSection().getByText(text.email.demoLocked)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: text.email.save })).toBeDisabled()
     expect(posts).toHaveLength(0)
   })
@@ -88,13 +111,12 @@ describe('Settings user in the public demo (ADR-045)', () => {
   it('shows the usual password form with its save disabled under the demo line', async () => {
     const { fetchMock, posts } = stubUser()
     vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=user:password', true)
+    renderAt('/settings', true)
+    await ready()
 
-    await userEvent.type(await screen.findByLabelText(text.password.currentLabel), 'coba-uruni')
-    await userEvent.type(screen.getByLabelText(text.password.newLabel), 'kata-sandi-baru')
-    await userEvent.type(screen.getByLabelText(text.password.repeatLabel), 'kata-sandi-baru')
+    await fillPassword('coba-uruni', 'kata-sandi-baru')
 
-    expect(screen.getByText(text.password.demoLocked)).toBeInTheDocument()
+    expect(passwordSection().getByText(text.password.demoLocked)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: text.password.save })).toBeDisabled()
     expect(posts).toHaveLength(0)
   })
@@ -105,13 +127,13 @@ describe('Settings user in the public demo (ADR-045)', () => {
     expect(text.email.demoLocked).toBe('Di demo, email dan kata sandi tidak bisa diubah supaya pengunjung lain tetap bisa masuk.')
   })
 
-  it('leaves both buttons on the card, and the forms enabled, outside the demo', async () => {
+  it('leaves the forms enabled outside the demo', async () => {
     const { fetchMock } = stubUser()
     vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=user:email')
+    renderAt()
+    await ready()
 
-    await userEvent.type(await screen.findByLabelText(text.email.newLabel), 'baru@example.org')
-    await userEvent.type(screen.getByLabelText(text.email.currentLabel), 'kata-sandi-lama')
+    await fillEmail()
 
     expect(screen.queryByText(text.email.demoLocked)).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: text.email.save })).toBeEnabled()
@@ -119,103 +141,138 @@ describe('Settings user in the public demo (ADR-045)', () => {
 })
 
 describe('Settings user', () => {
-  it('says who is signed in and offers the two edits, with no form until one is opened', async () => {
+  it('says who is signed in and shows both forms in named sections, hairline between, with no dialog', async () => {
     const { fetchMock } = stubUser()
     vi.stubGlobal('fetch', fetchMock)
     renderAt()
+    await ready()
 
-    expect(await screen.findByText(text.body('bendahara@example.org'))).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: text.heading })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: text.changeEmail })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: text.changePassword })).toBeInTheDocument()
-    expect(screen.queryByLabelText(text.email.newLabel)).not.toBeInTheDocument()
-  })
-
-  it('opens each edit on the URL, and from a deep link', async () => {
-    const { fetchMock } = stubUser()
-    vi.stubGlobal('fetch', fetchMock)
-    renderAt()
-
-    await userEvent.click(await screen.findByRole('button', { name: text.changePassword }))
-    expect(await screen.findByLabelText(text.password.repeatLabel)).toBeInTheDocument()
-    expect(currentSearch()).toBe('?edit=user%3Apassword')
-  })
-
-  it('opens the email dialog straight from a deep link, with its note and no extra close button', async () => {
-    const { fetchMock } = stubUser()
-    vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=user:email')
-
-    expect(await screen.findByLabelText(text.email.newLabel)).toHaveValue('')
-    expect(screen.getByLabelText(text.email.currentLabel)).toHaveValue('')
-    expect(screen.getByText(text.email.note)).toBeInTheDocument()
-    // The dialog's X is the one way out; the footer holds the save button alone.
-    expect(screen.getAllByRole('button', { name: copy.common.close })).toHaveLength(1)
+    expect(screen.getByRole('heading', { level: 1, name: text.heading })).toBeInTheDocument()
+    const email = screen.getByRole('region', { name: text.email.title })
+    const password = screen.getByRole('region', { name: text.password.title })
+    // Ubah email first, then the hairline, then Ubah kata sandi.
+    expect(email.compareDocumentPosition(screen.getByRole('separator')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByRole('separator').compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(email).getByRole('heading', { name: text.email.title })).toBeInTheDocument()
+    expect(within(password).getByRole('heading', { name: text.password.title })).toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Batal' })).not.toBeInTheDocument()
+    expect(screen.getByText(text.email.note)).toBeInTheDocument()
+    expect(screen.getByText(text.password.note)).toBeInTheDocument()
   })
 
-  it('changes the email with the current password, then closes, shows the new address and says so', async () => {
+  it('starts the email field empty, and enables Simpan email only for a different address', async () => {
+    const { fetchMock } = stubUser()
+    vi.stubGlobal('fetch', fetchMock)
+    renderAt()
+    await ready()
+
+    const field = emailSection().getByLabelText(text.email.newLabel)
+    expect(field).toHaveValue('')
+    await userEvent.type(emailSection().getByLabelText(text.email.currentLabel), 'kata-sandi-lama')
+    expect(screen.getByRole('button', { name: text.email.save })).toBeDisabled()
+
+    // The same address, in another case and with spaces: not a change.
+    await userEvent.type(field, '  Bendahara@Example.org ')
+    expect(screen.getByRole('button', { name: text.email.save })).toBeDisabled()
+
+    await userEvent.clear(field)
+    await userEvent.type(field, 'baru@example.org')
+    expect(screen.getByRole('button', { name: text.email.save })).toBeEnabled()
+  })
+
+  it('changes the email with the current password, shows the new address, says so and empties every password field', async () => {
     const { fetchMock, posts } = stubUser()
     vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=user:email')
+    renderAt()
+    await ready()
 
-    await userEvent.type(await screen.findByLabelText(text.email.newLabel), 'baru@example.org')
-    await userEvent.type(screen.getByLabelText(text.email.currentLabel), 'kata-sandi-lama')
+    await fillPassword('tengah-ketik', 'setengah-jadi')
+    await fillEmail()
     await userEvent.click(screen.getByRole('button', { name: text.email.save }))
 
     await waitFor(() => expect(posts).toHaveLength(1))
     expect(posts[0]).toEqual({ path: '/api/user/email', body: { email: 'baru@example.org', current_password: 'kata-sandi-lama' } })
-    await waitFor(() => expect(currentSearch()).toBe(''))
     expect(await screen.findByText(text.body('baru@example.org'))).toBeInTheDocument()
     expect(screen.getByText(text.email.success).closest('[role="status"]')).not.toBeNull()
+    expect(emailSection().getByLabelText(text.email.currentLabel)).toHaveValue('')
+    expect(passwordSection().getByLabelText(text.password.currentLabel)).toHaveValue('')
+    expect(passwordSection().getByLabelText(text.password.newLabel)).toHaveValue('')
+    expect(passwordSection().getByLabelText(text.password.repeatLabel)).toHaveValue('')
   })
 
-  it('shows the wrong-current-password sentence and keeps the dialog open', async () => {
+  it("on a wrong current password empties and focuses only that form's field, keeping the rest", async () => {
     const { fetchMock } = stubUser(() => jsonResponse({ error: { code: 'wrong_current_password', message: 'no' } }, 403))
     vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=user:email')
+    renderAt()
+    await ready()
 
-    await userEvent.type(await screen.findByLabelText(text.email.newLabel), 'baru@example.org')
-    await userEvent.type(screen.getByLabelText(text.email.currentLabel), 'salah')
+    await fillPassword('tengah-ketik', 'setengah-jadi')
+    await fillEmail('baru@example.org', 'salah')
     await userEvent.click(screen.getByRole('button', { name: text.email.save }))
 
     expect(await screen.findByText(copy.common.errors.wrong_current_password)).toBeInTheDocument()
-    expect(currentSearch()).toBe('?edit=user:email')
+    const current = emailSection().getByLabelText(text.email.currentLabel)
+    expect(current).toHaveValue('')
+    expect(current).toHaveFocus()
+    expect(emailSection().getByLabelText(text.email.newLabel)).toHaveValue('baru@example.org')
+    // The other form is untouched.
+    expect(passwordSection().getByLabelText(text.password.currentLabel)).toHaveValue('tengah-ketik')
+    expect(passwordSection().getByLabelText(text.password.newLabel)).toHaveValue('setengah-jadi')
     expect(screen.queryByText(text.email.success)).not.toBeInTheDocument()
   })
 
-  it('shows the too-common-password sentence and keeps the dialog open', async () => {
+  it('on a wrong current password in the password form empties and focuses only its current field', async () => {
+    const { fetchMock } = stubUser(() => jsonResponse({ error: { code: 'wrong_current_password', message: 'no' } }, 403))
+    vi.stubGlobal('fetch', fetchMock)
+    renderAt()
+    await ready()
+
+    await fillPassword('salah', 'kata-sandi-baru')
+    await userEvent.click(screen.getByRole('button', { name: text.password.save }))
+
+    expect(await screen.findByText(copy.common.errors.wrong_current_password)).toBeInTheDocument()
+    const current = passwordSection().getByLabelText(text.password.currentLabel)
+    expect(current).toHaveValue('')
+    expect(current).toHaveFocus()
+    expect(passwordSection().getByLabelText(text.password.newLabel)).toHaveValue('kata-sandi-baru')
+    expect(passwordSection().getByLabelText(text.password.repeatLabel)).toHaveValue('kata-sandi-baru')
+  })
+
+  it('keeps every field as typed on any other refusal', async () => {
     const { fetchMock } = stubUser(() => jsonResponse({ error: { code: 'password_too_common', message: 'no' } }, 400))
     vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=user:password')
+    renderAt()
+    await ready()
 
-    await userEvent.type(await screen.findByLabelText(text.password.currentLabel), 'kata-sandi-lama')
-    await userEvent.type(screen.getByLabelText(text.password.newLabel), 'password')
-    await userEvent.type(screen.getByLabelText(text.password.repeatLabel), 'password')
+    await fillPassword('kata-sandi-lama', 'password')
     await userEvent.click(screen.getByRole('button', { name: text.password.save }))
 
     expect(await screen.findByText(copy.common.errors.password_too_common)).toBeInTheDocument()
-    expect(currentSearch()).toBe('?edit=user:password')
+    expect(passwordSection().getByLabelText(text.password.currentLabel)).toHaveValue('kata-sandi-lama')
+    expect(passwordSection().getByLabelText(text.password.newLabel)).toHaveValue('password')
+    expect(passwordSection().getByLabelText(text.password.repeatLabel)).toHaveValue('password')
   })
 
-  it('will not submit an email dialog with an empty field', async () => {
+  it('will not submit an email form with an empty field', async () => {
     const { fetchMock, posts } = stubUser()
     vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=user:email')
+    renderAt()
+    await ready()
 
-    await userEvent.type(await screen.findByLabelText(text.email.newLabel), 'baru@example.org')
+    await userEvent.type(emailSection().getByLabelText(text.email.newLabel), 'baru@example.org')
     expect(screen.getByRole('button', { name: text.email.save })).toBeDisabled()
     expect(posts).toHaveLength(0)
   })
 
-  it('changes the password, then closes and says so', async () => {
+  it('changes the password, says so and empties every password field', async () => {
     const { fetchMock, posts } = stubUser()
     vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=user:password')
+    renderAt()
+    await ready()
 
-    await userEvent.type(await screen.findByLabelText(text.password.currentLabel), 'kata-sandi-lama')
-    await userEvent.type(screen.getByLabelText(text.password.newLabel), 'kata-sandi-baru')
-    await userEvent.type(screen.getByLabelText(text.password.repeatLabel), 'kata-sandi-baru')
+    await userEvent.type(emailSection().getByLabelText(text.email.currentLabel), 'tengah-ketik')
+    await fillPassword()
     await userEvent.click(screen.getByRole('button', { name: text.password.save }))
 
     await waitFor(() => expect(posts).toHaveLength(1))
@@ -223,67 +280,64 @@ describe('Settings user', () => {
       path: '/api/user/password',
       body: { new_password: 'kata-sandi-baru', current_password: 'kata-sandi-lama' },
     })
-    await waitFor(() => expect(currentSearch()).toBe(''))
+    expect(await screen.findByText(text.password.success)).toBeInTheDocument()
     expect(screen.getByText(text.password.success).closest('[role="status"]')).not.toBeNull()
+    expect(passwordSection().getByLabelText(text.password.currentLabel)).toHaveValue('')
+    expect(passwordSection().getByLabelText(text.password.newLabel)).toHaveValue('')
+    expect(passwordSection().getByLabelText(text.password.repeatLabel)).toHaveValue('')
+    expect(emailSection().getByLabelText(text.email.currentLabel)).toHaveValue('')
   })
 
   // Checked in the browser: a typo in the new password must not cost an attempt
   // at the rate-limited current one.
-  it('refuses mismatched new passwords without sending anything', async () => {
+  it('refuses mismatched new passwords without sending anything, and keeps the fields', async () => {
     const { fetchMock, posts } = stubUser()
     vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=user:password')
+    renderAt()
+    await ready()
 
-    await userEvent.type(await screen.findByLabelText(text.password.currentLabel), 'kata-sandi-lama')
-    await userEvent.type(screen.getByLabelText(text.password.newLabel), 'kata-sandi-baru')
-    await userEvent.type(screen.getByLabelText(text.password.repeatLabel), 'kata-sandi-beda')
+    await fillPassword('kata-sandi-lama', 'kata-sandi-baru', 'kata-sandi-beda')
     await userEvent.click(screen.getByRole('button', { name: text.password.save }))
 
     expect(await screen.findByText(text.password.mismatch)).toBeInTheDocument()
     expect(posts).toHaveLength(0)
-    expect(currentSearch()).toBe('?edit=user:password')
+    expect(passwordSection().getByLabelText(text.password.currentLabel)).toHaveValue('kata-sandi-lama')
 
     // Typing again clears the message.
-    await userEvent.type(screen.getByLabelText(text.password.repeatLabel), 'x')
+    await userEvent.type(passwordSection().getByLabelText(text.password.repeatLabel), 'x')
     expect(screen.queryByText(text.password.mismatch)).not.toBeInTheDocument()
   })
 
   it('refuses a new password under eight characters without sending anything', async () => {
     const { fetchMock, posts } = stubUser()
     vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=user:password')
+    renderAt()
+    await ready()
 
-    await userEvent.type(await screen.findByLabelText(text.password.currentLabel), 'kata-sandi-lama')
-    await userEvent.type(screen.getByLabelText(text.password.newLabel), 'pendek')
-    await userEvent.type(screen.getByLabelText(text.password.repeatLabel), 'pendek')
+    await fillPassword('kata-sandi-lama', 'pendek')
     await userEvent.click(screen.getByRole('button', { name: text.password.save }))
 
     expect(await screen.findByText(copy.auth.register.passwordTooShort)).toBeInTheDocument()
     expect(posts).toHaveLength(0)
   })
 
-  it('starts each opening from empty fields', async () => {
+  // The dialogs are gone (ADR-055): an old link lands on the page and sheds its parameter.
+  it.each(['user:email', 'user:password', 'user:nonsense'])('drops ?edit=%s and opens no dialog', async (value) => {
     const { fetchMock } = stubUser()
     vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=user:password')
+    renderAt(`/settings?edit=${value}`)
+    await ready()
 
-    await userEvent.type(await screen.findByLabelText(text.password.currentLabel), 'kata-sandi-lama')
-    await userEvent.click(screen.getByRole('button', { name: copy.common.close }))
     await waitFor(() => expect(currentSearch()).toBe(''))
-
-    await userEvent.click(screen.getByRole('button', { name: text.changePassword }))
-    expect(await screen.findByLabelText(text.password.currentLabel)).toHaveValue('')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('strips an user: value it cannot use, and leaves a sibling section alone', async () => {
+  it("leaves a sibling section's ?edit= alone", async () => {
     const { fetchMock } = stubUser()
     vi.stubGlobal('fetch', fetchMock)
-    const { unmount } = renderAt('/settings?edit=user:nonsense')
-    await waitFor(() => expect(currentSearch()).toBe(''))
-    unmount()
-
     renderAt('/settings?edit=location:3')
-    await screen.findByRole('button', { name: text.changeEmail })
+    await ready()
+
     expect(currentSearch()).toBe('?edit=location:3')
   })
 })

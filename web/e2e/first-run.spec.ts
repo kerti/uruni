@@ -4,7 +4,6 @@ import { copy } from '../src/copy/id'
 import { formatIDR } from '../src/lib/money'
 import { expectAccessible } from './a11y'
 import { expect, test } from './fixtures'
-import { cardButton } from './card'
 import { openSettingsPage } from './settingsNav'
 import { chooseOption } from './popper'
 
@@ -116,7 +115,6 @@ test.describe('first run and access', () => {
     await expect(page.getByRole('heading', { level: 1, name: fundName })).toBeVisible()
 
     await openSettingsPage(page, 'fund')
-    await cardButton(page, copy.settings.fund.editVerb, fundName).click()
     await page.getByRole('textbox', { name: copy.settings.fund.nameLabel }).fill(renamedFund)
     await page.getByRole('button', { name: copy.settings.fund.save }).click()
 
