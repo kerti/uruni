@@ -77,7 +77,7 @@ Standing decisions that no ADR owns go in [`../Decisions.md`](../Decisions.md).
 | [050](./050-waiving-a-members-dues.md) | Waiving a member's dues | implemented |
 | [051](./051-a-talangan-is-spent-when-it-was-fronted.md) | A talangan is spent when it was fronted | implemented |
 | [052](./052-one-port-grid-across-sibling-projects.md) | One port grid across the sibling projects: `167` + project + role | implemented |
-| [053](./053-off-site-backups-to-s3.md) | Off-site backups: encrypted uploads to S3-compatible storage | `draft` |
+| [053](./053-off-site-backups-to-s3.md) | Off-site backups: encrypted uploads to S3-compatible storage | implemented |
 
 The **Stage** column is the record, and it is all this index says about implementation: `draft` means editable in place, `implemented` means superseding-ADR-only. *Which* slice put code behind a given ADR belongs in that ADR and in the PR that dropped its tag — restated here, this index becomes a changelog.
 

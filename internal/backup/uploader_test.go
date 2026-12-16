@@ -520,6 +520,12 @@ func TestUploaderDoesNothingWithoutUsableSettings(t *testing.T) {
 			if st.Failure != nil || !st.LastOffsiteAt.IsZero() || st.Pending || st.Button != nil {
 				t.Errorf("status with the feature off = %+v", st)
 			}
+			// Only a file that cannot be used is worth an operator's attention; an
+			// absent or incomplete one is the feature switched off.
+			warned := strings.Contains(f.logs.String(), "level=WARN")
+			if want := tc.name == "invalid"; warned != want {
+				t.Errorf("WARN logged = %v, want %v: %s", warned, want, f.logs.String())
+			}
 			f.noTemps()
 		})
 	}

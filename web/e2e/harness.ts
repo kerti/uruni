@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { copyFileSync, mkdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 // Plain Node, no Playwright: the pieces global-setup.ts (build + templates) and
@@ -82,6 +82,10 @@ export function resetFiles(p: InstancePaths, template: string) {
     // serve refuses to boot when either directory is missing.
     mkdirSync(dir, { recursive: true })
   }
+  // The off-site settings file lives beside the database (offsite.DirFor), not in
+  // either directory above: left in place, the next file's server would boot
+  // pointed at a fake S3 that offsite.spec.ts has already closed.
+  rmSync(join(dirname(p.db), 'offsite'), { recursive: true, force: true })
   copyFileSync(template, p.db)
 }
 
