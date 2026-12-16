@@ -44,10 +44,11 @@ func (a *api) refuseInDemo(next http.Handler) http.Handler {
 	})
 }
 
-// refuseOffsiteInDemo refuses the off-site backup settings' three writes in the
-// demo (ADR-053): its login is published, so any visitor could otherwise make the
-// server send requests to an address of their choosing, and the test's two
-// encryptions would run scrypt at 128 MiB on a small machine. A sibling of
+// refuseOffsiteInDemo refuses the off-site backup settings' three writes, and the
+// "Cadangkan sekarang" press that sits beside them, in the demo (ADR-053): its
+// login is published, so any visitor could otherwise make the server send
+// requests to an address of their choosing, and the test's two encryptions would
+// run scrypt at 128 MiB on a small machine. A sibling of
 // refuseInDemo rather than a parameter of it, because error_codes_test reads each
 // code from a string literal at the writeAPIError call. Outside the demo it is a
 // pass-through; behind the session gate, like refuseInDemo, so a signed-out caller

@@ -46,36 +46,78 @@ const schedulerInterval = time.Hour
 // this goroutine sits outside chi's Recoverer, so an unrecovered panic here
 // would take the whole process down, request handlers and all.
 func RunScheduler(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, logger *slog.Logger) {
-	tick := func() {
-		name, written, err := writeDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, time.Now(), logger)
+	RunSchedulerWithHooks(ctx, sqlDB, uploadsDir, backupDir, logger, SchedulerHooks{})
+}
+
+// SchedulerHooks are the two optional seams the off-site uploader hangs on the
+// scheduler (ADR-053). The zero value is RunScheduler's behaviour exactly.
+type SchedulerHooks struct {
+	// RunNow carries a request for an immediate tick with the "once a day" clause
+	// lifted ("Cadangkan sekarang"); the "only if the fund changed" clause stands.
+	// It should have a buffer of one: the loop receives from it beside its ticker,
+	// and a sender that finds it full has a request pending already. nil never fires.
+	RunNow <-chan struct{}
+	// AfterTick is called after every tick, the immediate one at start included,
+	// with how that tick ended. It runs on the scheduler's goroutine, so it must
+	// not block: it only signals the uploader. A tick that failed or panicked still
+	// calls it (the uploader heals what exists), with the failure in Err. It is
+	// not called once ctx is cancelled. nil is skipped.
+	AfterTick func(TickResult)
+}
+
+// TickResult is how one scheduler tick ended.
+type TickResult struct {
+	// WroteDump is true when the tick wrote a daily dump.
+	WroteDump bool
+	// Err is why the tick could not do its work: the dump write or its integrity
+	// check failed, or the tick panicked (errTickPanicked; the panic value is
+	// never carried, it could hold ledger data). Nil for a tick that wrote or
+	// found nothing to write. It is a local failure, not an off-site one.
+	Err error
+}
+
+// errTickPanicked is TickResult.Err for a tick that panicked and was recovered.
+var errTickPanicked = errors.New("backup: the scheduled tick panicked")
+
+// RunSchedulerWithHooks is RunScheduler with the off-site hooks.
+func RunSchedulerWithHooks(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, logger *slog.Logger, hooks SchedulerHooks) {
+	tick := func(lift bool) TickResult {
+		name, written, err := writeDaily(ctx, sqlDB, uploadsDir, backupDir, time.Now(), lift, logger)
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				// Shutdown cut the tick short; the next boot's dump picks the day up.
 				// Any other error, even one that lands as shutdown starts, is a real
 				// failure and logged as one.
 				logger.Info("scheduled backup dump interrupted by shutdown")
-				return
+				return TickResult{}
 			}
 			logger.Error("scheduled backup dump failed", "error", err)
-			return
+			return TickResult{Err: err}
 		}
 		if !written {
-			return
+			return TickResult{}
 		}
 		logger.Info("wrote daily backup dump", "name", name)
+		return TickResult{WroteDump: true}
 	}
 
-	runLoop(ctx, schedulerInterval, tick, logger)
+	runHookedLoop(ctx, schedulerInterval, tick, hooks, logger)
 }
 
 // runLoop is RunScheduler's loop over an injectable tick and interval, the seam
 // the tests use to make a tick panic or an interval short.
 func runLoop(ctx context.Context, interval time.Duration, tick func(), logger *slog.Logger) {
+	runHookedLoop(ctx, interval, func(bool) TickResult { tick(); return TickResult{} }, SchedulerHooks{}, logger)
+}
+
+// runHookedLoop is the loop itself: the hourly ticker, plus RunNow when hooks has
+// one. tick is told whether the "once a day" clause is lifted and says how it ended.
+func runHookedLoop(ctx context.Context, interval time.Duration, tick func(lift bool) TickResult, hooks SchedulerHooks, logger *slog.Logger) {
 	// Fires once immediately, not only on the first hourly tick: a treasurer who
 	// restarts after days down should not wait up to an hour for the day's dump.
 	// writeDailyIfNeeded is cheap when there is nothing to do (one directory
 	// listing, no write) and idempotent either way.
-	safeTick(tick, logger)
+	runTick(ctx, tick, false, hooks, logger)
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -89,9 +131,27 @@ func runLoop(ctx context.Context, interval time.Duration, tick func(), logger *s
 			if ctx.Err() != nil {
 				return
 			}
-			safeTick(tick, logger)
+			runTick(ctx, tick, false, hooks, logger)
+		case <-hooks.RunNow: // a nil channel is never ready
+			if ctx.Err() != nil {
+				return
+			}
+			runTick(ctx, tick, true, hooks, logger)
 		}
 	}
+}
+
+// runTick is one tick and the AfterTick that follows it, each behind its own
+// recover so neither can end the loop.
+func runTick(ctx context.Context, tick func(lift bool) TickResult, lift bool, hooks SchedulerHooks, logger *slog.Logger) {
+	var res TickResult
+	if safeTick(func() { res = tick(lift) }, logger) {
+		res = TickResult{Err: errTickPanicked}
+	}
+	if hooks.AfterTick == nil || ctx.Err() != nil {
+		return
+	}
+	safeTick(func() { hooks.AfterTick(res) }, logger)
 }
 
 // safeTick runs one tick and turns a panic into an error log with the stack, so
@@ -100,13 +160,17 @@ func runLoop(ctx context.Context, interval time.Duration, tick func(), logger *s
 // ledger data); any other value is reduced to its type, because a value built
 // by the program could hold a name or an amount and ADR-022 keeps those out of
 // the log. The stack says where it happened either way.
-func safeTick(tick func(), logger *slog.Logger) {
+//
+// It reports whether the tick panicked.
+func safeTick(tick func(), logger *slog.Logger) (panicked bool) {
 	defer func() {
 		v := recover()
 		if v == nil {
 			return
 		}
+		panicked = true
 		logger.Error("scheduled backup tick panicked", "panic", stack.Describe(v), "stack", stack.WithoutArgs(debug.Stack()))
 	}()
 	tick()
+	return false
 }

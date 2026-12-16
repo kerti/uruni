@@ -30,6 +30,8 @@ var gatedRoutes = []struct {
 	{http.MethodPut, "/api/offsite"},
 	{http.MethodPost, "/api/offsite/remove"},
 	{http.MethodPost, "/api/offsite/test"},
+	{http.MethodGet, "/api/offsite/status"},
+	{http.MethodPost, "/api/offsite/backup-now"},
 	{http.MethodPost, "/api/setup"},
 	{http.MethodGet, "/api/fund"},
 	{http.MethodPatch, "/api/fund"},

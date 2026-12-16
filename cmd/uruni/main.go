@@ -178,10 +178,30 @@ func serveContext(parent context.Context) error {
 	// same ctx that gracefully shuts the HTTP server, and joined through
 	// schedulerDone before the deferred sqlDB.Close above runs, so a tick never
 	// writes a dump against a closed database.
+	//
+	// The off-site uploader (ADR-053) runs beside it on its own goroutine, so a slow
+	// upload never delays a dump tick. It reads dump files and never the database.
+	// Both are joined by the one schedulerDone, concurrently, under the one
+	// schedulerShutdownTimeout: the shutdown budget gains no line, and a PUT in
+	// flight is cancelled by the same ctx.
+	uploader := backup.NewUploader(backup.UploaderConfig{
+		BackupDir: cfg.BackupDir, SettingsDir: offsite.DirFor(cfg.DBPath), Logger: logger,
+	})
 	schedulerDone := make(chan struct{})
+	var background sync.WaitGroup
+	background.Add(2)
 	go func() {
-		defer close(schedulerDone)
-		backup.RunScheduler(ctx, sqlDB, cfg.UploadsDir, cfg.BackupDir, logger)
+		defer background.Done()
+		backup.RunSchedulerWithHooks(ctx, sqlDB, cfg.UploadsDir, cfg.BackupDir, logger,
+			backup.SchedulerHooks{RunNow: uploader.RunNow(), AfterTick: uploader.AfterTick})
+	}()
+	go func() {
+		defer background.Done()
+		uploader.Run(ctx)
+	}()
+	go func() {
+		background.Wait()
+		close(schedulerDone)
 	}()
 	scheduler := newSchedulerJoin(schedulerDone)
 	// Every return path, not only the signal: a listener that fails at boot
@@ -199,7 +219,7 @@ func serveContext(parent context.Context) error {
 			Assets: assets, Build: uruniHTTP.Build{Version: version, Commit: buildCommit()},
 			Ledger: l, Queries: q, DB: sqlDB, DBFileCheck: dbFile.Check, Logger: logger,
 			Auth: au, BaseURL: cfg.BaseURL, UploadsDir: cfg.UploadsDir, BackupDir: cfg.BackupDir, TrustedProxies: cfg.TrustedProxies, Demo: demoLogin,
-			OffsiteDir: offsite.DirFor(cfg.DBPath),
+			OffsiteDir: offsite.DirFor(cfg.DBPath), Offsite: uploader,
 		}))
 
 	errc := make(chan error, 1)
