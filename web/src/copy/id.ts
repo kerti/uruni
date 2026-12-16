@@ -266,12 +266,18 @@ export const copy = {
       // The public demo refuses to save, test or remove the off-site backup
       // settings (ADR-053): its login is published, so any visitor could aim the
       // server at an address of their choosing. The controls are disabled there;
-      // this is the backstop.
-      demo_offsite_locked: 'Di demo, cadangan di luar server tidak bisa diatur.',
+      // this is the backstop. It also refuses restoring an encrypted (.age) upload.
+      demo_offsite_locked: 'Di demo, cadangan di luar server tidak bisa diatur atau dipulihkan.',
       // A save that had to list the bucket first (to choose the key generation)
       // and could not reach it (502). The envelope's `category` says why; the
       // settings screen words the category.
       offsite_unreachable: 'Bucket belum bisa dihubungi, jadi pengaturannya belum disimpan.',
+      // Listing or fetching from the bucket for a restore failed (502); the
+      // envelope's `category` says why and the screen appends its sentence.
+      offsite_bucket_unreachable: 'Bucket belum bisa dihubungi.',
+      // A bucket restore with nothing usable set up (409): not set up, or the
+      // settings file cannot be read, so it does not say "belum diatur".
+      offsite_not_configured: 'Cadangan di luar server belum siap dipakai. Periksa pengaturannya di Pengaturan.',
       // Every slot for checking a password is busy (503). Nothing is wrong with
       // what she typed and she is not locked out - the server is occupied for a
       // moment - so it says to try again right away, unlike too_many_requests
@@ -413,6 +419,14 @@ export const copy = {
       restore_invalid_file: 'File ini bukan cadangan Uruni yang sah.',
       restore_bad_image: 'Salah satu foto nota di dalam cadangan tidak bisa dibaca.',
       restore_file_too_large: 'File ini lebih besar daripada cadangan Uruni pada umumnya.',
+      // Encrypted backups (ADR-053): an off-site one from the bucket, or a .age
+      // file she uploaded. "Required" means the dialog must ask for the
+      // passphrase; "wrong" means the one she typed did not open it.
+      restore_passphrase_required: 'Cadangan ini perlu frasa sandi untuk dibuka.',
+      restore_wrong_passphrase: 'Frasa sandi ini tidak cocok untuk cadangan ini. Periksa ketikannya, lalu coba lagi.',
+      restore_file_damaged: 'File cadangan ini rusak atau tidak utuh, jadi tidak bisa dibuka.',
+      restore_age_work_factor:
+        'File ini dikunci dengan pengaturan yang terlalu berat untuk dibuka di sini. Buka dulu dengan perintah age -d, lalu pulihkan file zip-nya.',
       // The inspect step: the file's totals do not match its entries, so it is
       // refused before she is asked for her password. Not
       // restore_totals_mismatch below, which is about a restore that already

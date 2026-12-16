@@ -327,6 +327,8 @@ func (a *api) routes(r chi.Router) {
 		// is polled, the button asks the scheduler's goroutine for a tick and answers
 		// at once (offsite_run.go).
 		r.Get("/offsite/status", a.getOffsiteStatus)
+		// The bucket's dumps for Cadangan's restore list (ADR-053): one row per dump.
+		r.With(offsiteCall).Get("/offsite/backups", a.listOffsiteBackups)
 		r.With(a.refuseOffsiteInDemo).Post("/offsite/backup-now", a.offsiteBackupNow)
 
 		// The Cadangan card's two routes (ADR-012/013): what server-side dumps
@@ -340,6 +342,9 @@ func (a *api) routes(r chi.Router) {
 		// restore.go for the three-route shape.
 		backupTransfer.Post("/restore/inspect", a.inspectRestoreUpload)
 		backupTransfer.Post("/restore/inspect-stored/{name}", a.inspectStoredBackup)
+		// From the bucket (ADR-053): fetch, decrypt, then the same token and confirm.
+		// The upload route above also takes an age file with its passphrase.
+		backupTransfer.Post("/restore/inspect-offsite/{name}", a.inspectOffsiteBackup)
 		backupTransfer.Post("/restore/confirm", a.confirmRestore)
 	})
 }
