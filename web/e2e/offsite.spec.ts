@@ -3,6 +3,7 @@ import type { Locator, Page } from '@playwright/test'
 import { copy } from '../src/copy/id'
 import { expect, logIn, seedPassword, test } from './fixtures'
 import { startFakeS3, type FakeS3 } from './fake-s3'
+import { openSettingsPage } from './settingsNav'
 
 // Off-site backups (ADR-053): Pengaturan's "Cadangan di luar server" pointed at a
 // fake S3 on loopback (e2e/fake-s3.ts), then Tes koneksi and Cadangkan sekarang.
@@ -40,11 +41,11 @@ test.describe('off-site backups', () => {
   test('saves the settings and tests the connection', async ({ page }) => {
     await logIn(page)
     await page.goto('/')
-    await page.getByRole('link', { name: copy.shell.nav.settings }).click()
-    await expect(page.getByRole('heading', { name: copy.settings.heading })).toBeVisible()
+    await openSettingsPage(page, 'backup')
 
     // Nothing set up: no off-site line on the Cadangan card.
     await expect(backupCard(page).getByText(copy.settings.backup.offsiteLabel)).toHaveCount(0)
+    await openSettingsPage(page, 'offsite')
 
     const card = offsiteCard(page)
     await card.getByLabel(text.endpointLabel).fill(s3.endpoint)
@@ -67,7 +68,7 @@ test.describe('off-site backups', () => {
   test('Cadangkan sekarang puts a locked dump in the bucket and the Cadangan card says so', async ({ page }) => {
     await logIn(page)
     await page.goto('/')
-    await page.getByRole('link', { name: copy.shell.nav.settings }).click()
+    await openSettingsPage(page, 'offsite')
 
     const card = offsiteCard(page)
     await card.getByRole('button', { name: text.backupNow, exact: true }).click()
@@ -78,7 +79,7 @@ test.describe('off-site backups', () => {
     await expect(line).toBeVisible({ timeout: 30_000 })
     await expect.poll(() => dumps().length).toBeGreaterThan(0)
 
-    await page.reload()
+    await openSettingsPage(page, 'backup')
     await expect(backupCard(page).getByText(copy.settings.backup.offsiteLabel)).toBeVisible()
     await expect(backupCard(page).getByText(/^Terakhir terkirim /)).toBeVisible()
   })
@@ -90,7 +91,7 @@ test.describe('off-site backups', () => {
 
     await logIn(page)
     await page.goto('/')
-    await page.getByRole('link', { name: copy.shell.nav.settings }).click()
+    await openSettingsPage(page, 'offsite')
 
     const card = offsiteCard(page)
     await card.getByLabel(text.passphraseLabel, { exact: true }).fill(secondPassphrase)
@@ -100,7 +101,7 @@ test.describe('off-site backups', () => {
     await expect(card.getByText(text.statusReady)).toBeVisible()
     expect(dumps().every((key) => key.includes('.k1.'))).toBe(true)
 
-    await page.reload()
+    await openSettingsPage(page, 'backup')
     const backups = copy.settings.backup
     await page
       .getByRole('button', { name: new RegExp(`^${backups.offsiteRestoreRowAria('')}`) })
@@ -127,7 +128,7 @@ test.describe('off-site backups', () => {
     // The restore wrote its safety net first, and the instance still works.
     await logIn(page)
     await page.goto('/')
-    await page.getByRole('link', { name: copy.shell.nav.settings }).click()
+    await openSettingsPage(page, 'backup')
     await expect(
       page.getByRole('button', { name: new RegExp(`^${backups.restoreRowAria(backups.kindPreRestore, '').trim()}`) }).first(),
     ).toBeVisible()

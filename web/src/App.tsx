@@ -28,6 +28,7 @@ import PaymentHistory from '@/screens/Dues/PaymentHistory'
 import Home from '@/screens/Home'
 import Members from '@/screens/Members'
 import Settings from '@/screens/Settings'
+import SettingsPage from '@/screens/Settings/Pages'
 import ClosedIncidentals from '@/screens/ClosedIncidentals'
 import type { IncidentalOpenedState } from '@/components/OpenIncidentalDialog'
 import { demoLoginOf, getSession } from '@/lib/auth'
@@ -445,15 +446,24 @@ function AuthedGate({ onLoggedOut }: { onLoggedOut: () => void }) {
           </Shell>
         }
       />
+      {/* Pengaturan is an index with a page per section (ADR-054). Both read the
+          fund this gate already holds rather than fetching it again, and a
+          change lands here silently: a visible run would drop to the loading
+          screen and remount the page. */}
       <Route
         path="/settings"
         element={
           <Shell title={title} onLoggedOut={onLoggedOut}>
-            {/* Pengaturan reads the fund this gate already holds rather than
-                fetching it again, and a change lands here silently: a visible
-                run would drop to the loading screen and remount every section. */}
+            {state.data && <Settings fund={state.data} />}
+          </Shell>
+        }
+      />
+      <Route
+        path="/settings/:section"
+        element={
+          <Shell title={title} onLoggedOut={onLoggedOut}>
             {state.data && (
-              <Settings
+              <SettingsPage
                 fund={state.data}
                 onFundChanged={(fund) => void run(async () => fund, { silent: true })}
                 refreshFund={() => run(getFund, { silent: true })}
@@ -504,15 +514,15 @@ function AuthedGate({ onLoggedOut }: { onLoggedOut: () => void }) {
           has neither the height for nor one unambiguous way out of. Like
           /incidentals, this route is only ever a detail view: without a
           usable ?tier=<id> there is nothing to show, so it redirects to
-          Pengaturan, the screen that owns the list. */}
+          Pengaturan's Kategori iuran page, which owns the list. */}
       <Route
         path="/dues-tiers"
         element={
           tierId === null ? (
-            <Navigate to="/settings" replace />
+            <Navigate to="/settings/dues-tiers" replace />
           ) : (
             <Shell title={title} onLoggedOut={onLoggedOut}>
-              <DuesTierScreen tierId={tierId} onBack={() => navigate('/settings')} />
+              <DuesTierScreen tierId={tierId} onBack={() => navigate('/settings/dues-tiers')} />
             </Shell>
           )
         }

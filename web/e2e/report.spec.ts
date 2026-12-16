@@ -5,6 +5,7 @@ import { formatIsoDate } from '../src/lib/dates'
 import { formatIDR } from '../src/lib/money'
 import { expect, test, logIn } from './fixtures'
 import { expectAccessible } from './a11y'
+import { openSettingsPage } from './settingsNav'
 
 // The public report (ADR-015 "the public report renders"): reach it from the
 // Laporan publik card in Pengaturan, read its sections, use a filter, meet the
@@ -38,8 +39,7 @@ test.describe('report', () => {
     await page.goto('/')
     await expect(page.getByText(copy.home.balanceHeading)).toBeVisible()
 
-    await page.getByRole('link', { name: copy.shell.nav.settings }).click()
-    await expect(page.getByRole('heading', { name: copy.settings.heading })).toBeVisible()
+    await openSettingsPage(page, 'report')
 
     // The card is a plain <section> with an <h2>; scoped to it, since Pengaturan
     // has a dozen buttons and other sections' headings.

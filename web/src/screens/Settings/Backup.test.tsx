@@ -445,22 +445,6 @@ describe('Settings backup card - off-site line', () => {
     expect(line).toHaveTextContent(copy.settings.offsite.runCategories.other)
     expect(line).not.toHaveTextContent(/Tes koneksi/)
   })
-
-  it('reads the status again when the off-site section says it may have moved', async () => {
-    let reads = 0
-    stubFetch({
-      offsite: ready,
-      offsiteStatus: () => {
-        reads++
-        return jsonResponse(reads === 1 ? blankStatus : { ...blankStatus, last_offsite_at: '2026-12-01T06:42:00Z' })
-      },
-    })
-    const { rerender } = render(<Backup offsiteVersion={0} />)
-    expect(await screen.findByText(text.offsiteNone)).toBeInTheDocument()
-    rerender(<Backup offsiteVersion={1} />)
-    expect(await screen.findByText(/Terakhir terkirim/)).toBeInTheDocument()
-    expect(reads).toBe(2)
-  })
 })
 
 describe('Settings backup card - the bucket list', () => {

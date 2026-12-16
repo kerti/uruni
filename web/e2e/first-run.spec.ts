@@ -5,6 +5,7 @@ import { formatIDR } from '../src/lib/money'
 import { expectAccessible } from './a11y'
 import { expect, test } from './fixtures'
 import { cardButton } from './card'
+import { openSettingsPage } from './settingsNav'
 import { chooseOption } from './popper'
 
 // The treasurer's first hour, on an instance with nothing in it - register, the
@@ -114,7 +115,7 @@ test.describe('first run and access', () => {
     await submitLogin(page, password)
     await expect(page.getByRole('heading', { level: 1, name: fundName })).toBeVisible()
 
-    await page.getByRole('link', { name: copy.shell.nav.settings }).click()
+    await openSettingsPage(page, 'fund')
     await cardButton(page, copy.settings.fund.editVerb, fundName).click()
     await page.getByRole('textbox', { name: copy.settings.fund.nameLabel }).fill(renamedFund)
     await page.getByRole('button', { name: copy.settings.fund.save }).click()

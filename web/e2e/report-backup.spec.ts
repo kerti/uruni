@@ -5,6 +5,7 @@ import type { APIRequestContext, Locator, Page } from '@playwright/test'
 import { copy } from '../src/copy/id'
 import { formatPeriod } from '../src/lib/dates'
 import { expect, logIn, seedPassword, test } from './fixtures'
+import { openSettingsPage, type SettingsSection } from './settingsNav'
 
 // The public report's month walk, its pos / anggota / status iuran filters, its
 // PDF, and Salin / Bagikan on the Laporan publik card; then Cadangan's
@@ -58,11 +59,10 @@ function txn(page: Page, note: string) {
   return txns(page).filter({ hasText: note })
 }
 
-async function openSettings(page: Page) {
+async function openSettings(page: Page, section: SettingsSection) {
   await page.goto('/')
   await expect(page.getByText(copy.home.balanceHeading)).toBeVisible()
-  await page.getByRole('link', { name: copy.shell.nav.settings }).click()
-  await expect(page.getByRole('heading', { name: copy.settings.heading })).toBeVisible()
+  await openSettingsPage(page, section)
 }
 
 function reportCard(page: Page) {
@@ -120,7 +120,7 @@ test.describe('report and backup', () => {
       periods: [{ dues_period: thisMonth, amount: 50_000 }],
     })
 
-    await openSettings(page)
+    await openSettings(page, 'report')
     const href = await reportCard(page).getByRole('link', { name: copy.settings.report.open }).getAttribute('href')
     expect(href).toMatch(/\/report\/[A-Za-z0-9]{22,}$/)
     reportPath = new URL(href ?? '').pathname
@@ -242,7 +242,7 @@ test.describe('report and backup', () => {
 
   test('downloads a chosen month as a PDF from Pengaturan', async ({ page }) => {
     await logIn(page)
-    await openSettings(page)
+    await openSettings(page, 'report')
     const card = reportCard(page)
     await card.getByRole('button', { name: copy.settings.report.downloadPdf }).click()
 
@@ -269,7 +269,7 @@ test.describe('report and backup', () => {
   test('Salin copies the link and says so', async ({ page }) => {
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
     await logIn(page)
-    await openSettings(page)
+    await openSettings(page, 'report')
     const card = reportCard(page)
     const href = await card.getByRole('link', { name: copy.settings.report.open }).getAttribute('href')
 
@@ -282,7 +282,7 @@ test.describe('report and backup', () => {
 
   test('Bagikan is absent without a share sheet, and hands the link to one when there is', async ({ page }) => {
     await logIn(page)
-    await openSettings(page)
+    await openSettings(page, 'report')
     const card = reportCard(page)
     const href = await card.getByRole('link', { name: copy.settings.report.open }).getAttribute('href')
 
@@ -300,7 +300,7 @@ test.describe('report and backup', () => {
       }
     })
     await page.reload()
-    await expect(page.getByRole('heading', { name: copy.settings.heading })).toBeVisible()
+    await expect(page.getByRole('heading', { name: copy.settings.report.heading })).toBeVisible()
     await card.getByRole('button', { name: copy.settings.report.share }).click()
     await expect
       .poll(() => page.evaluate(() => (window as unknown as { __shared: unknown[] }).__shared))
@@ -309,7 +309,7 @@ test.describe('report and backup', () => {
 
   test('a wrong password is refused with the app copy, and nothing is restored', async ({ page }) => {
     await logIn(page)
-    await openSettings(page)
+    await openSettings(page, 'backup')
 
     const downloadEvent = page.waitForEvent('download')
     await page.getByRole('button', { name: backupText.download, exact: true }).click()
@@ -327,7 +327,7 @@ test.describe('report and backup', () => {
     await expect(dialog.getByLabel(confirmText.passwordLabel)).toBeVisible()
     await dialog.getByRole('button', { name: copy.common.close }).first().click()
     await expect(dialog).not.toBeVisible()
-    await expect(page.getByRole('heading', { name: copy.settings.heading })).toBeVisible()
+    await expect(page.getByRole('heading', { name: copy.settings.backup.heading, exact: true })).toBeVisible()
 
     // A restore writes a safety-net dump first; there is none.
     const preRestorePrefix = backupText.downloadRowAria(backupText.kindPreRestore, '').trim()
@@ -336,7 +336,7 @@ test.describe('report and backup', () => {
 
   test('a file that is not a backup is refused with the app copy, and nothing is restored', async ({ page }) => {
     await logIn(page)
-    await openSettings(page)
+    await openSettings(page, 'backup')
 
     await page
       .getByLabel(backupText.restoreLabel)
@@ -356,7 +356,7 @@ test.describe('report and backup', () => {
 
   test('the server wrote a Harian backup on its own, and its row downloads as a zip', async ({ page }) => {
     await logIn(page)
-    await openSettings(page)
+    await openSettings(page, 'backup')
 
     // The boot dump (EnsureBootDump): a fresh instance has no dump in the
     // current format, so starting the server wrote one of kind daily.

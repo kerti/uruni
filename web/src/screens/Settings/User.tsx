@@ -67,7 +67,7 @@ export default function User() {
   return (
     <section className="flex flex-col gap-3">
       <div className="flex flex-col gap-1">
-        <SectionLabel>{text.heading}</SectionLabel>
+        <SectionLabel level={1}>{text.heading}</SectionLabel>
         {user && <p className="text-sm break-all text-muted-foreground">{text.body(user.email)}</p>}
       </div>
 

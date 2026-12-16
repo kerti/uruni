@@ -211,13 +211,13 @@ describe('Settings fund (Kas ini)', () => {
     expect(input.selectionEnd).toBe(input.value.length)
   })
 
-  it('is headed "Kas ini", with an intro for both settings', async () => {
+  it('is the page heading, with an intro for both settings', async () => {
     const { fetchMock } = stubFund()
     vi.stubGlobal('fetch', fetchMock)
     renderAt()
 
     await screen.findByRole('button', { name: cardName(text.editVerb, 'Kas Ruang 3A') })
-    expect(screen.getByRole('heading', { name: 'Kas ini' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: text.heading })).toBeInTheDocument()
     expect(screen.getByText(text.body)).toBeInTheDocument()
   })
 

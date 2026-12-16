@@ -6,6 +6,7 @@ import { formatIDR } from '../src/lib/money'
 import { expect, logIn, test } from './fixtures'
 import { chooseOption, popperContent } from './popper'
 import { cardButton } from './card'
+import { gotoSettingsPage } from './settingsNav'
 
 // Dues past the one multi-month payment dues.spec.ts walks: paying a month
 // ahead, paying part of a month, the belum-bayar filter, a backdated join date
@@ -238,7 +239,7 @@ test.describe('dues in depth', () => {
     page,
   }) => {
     await logIn(page)
-    await page.goto('/settings')
+    await gotoSettingsPage(page, 'dues-tiers')
     const text = copy.settings.tiers
 
     await page.getByRole('button', { name: text.add }).click()

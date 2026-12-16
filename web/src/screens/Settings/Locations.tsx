@@ -83,7 +83,7 @@ export default function Locations() {
   return (
     <section className="flex flex-col gap-3">
       <div className="flex flex-col gap-1">
-        <SectionLabel>{text.heading}</SectionLabel>
+        <SectionLabel level={1}>{text.heading}</SectionLabel>
         <p className="text-sm text-muted-foreground">{text.body}</p>
       </div>
 

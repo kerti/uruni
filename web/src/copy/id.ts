@@ -1107,11 +1107,29 @@ export const copy = {
     // The running build, under the fund name in the header (AppVersion.tsx). A
     // product name and a version string, so nothing here needs translating.
     versionLine: (version: string) => `Uruni ${version}`,
+    // The index (ADR-054): four groups, each a heading and one sentence, whose
+    // rows open a sub-page. A row's label is its page's heading; the state on the
+    // right is optional and short.
+    index: {
+      back: 'Kembali ke pengaturan',
+      groups: {
+        fund: { heading: 'Kas ini', body: 'Nama, zona waktu, dan tempat uangnya disimpan.' },
+        report: { heading: 'Laporan', body: 'Yang bisa dilihat warga tanpa masuk.' },
+        account: { heading: 'Akun', body: 'Cara Anda masuk ke Uruni.' },
+        backup: { heading: 'Cadangan', body: 'Salinan seluruh data kas, di server ini dan di luar.' },
+      },
+      locationsCount: (n: number) => `${n} lokasi`,
+      passThroughCount: (n: number) => `${n} titipan`,
+      tiersCount: (n: number) => `${n} kategori`,
+      offsiteReady: 'Sudah diatur',
+      offsiteOff: 'Belum diatur',
+      offsiteNeedsAttention: 'Perlu perhatian',
+    },
     // Renaming the kas (PRD section 7.1's promise: "bisa diganti nanti kalau
     // perlu"). The name is a label - it heads every screen and the public
     // report - so this changes nothing already recorded.
     fund: {
-      heading: 'Kas ini',
+      heading: 'Nama dan zona waktu',
       body: 'Nama kas muncul di seluruh aplikasi dan di laporan publik; zona waktunya menentukan kapan hari dan bulan berganti. Menggantinya tidak mengubah catatan apa pun.',
       nameLabel: 'Nama kas',
       save: 'Simpan',
@@ -1377,7 +1395,7 @@ export const copy = {
       cardVerb: 'Atur',
       // The screen's way back. Pengaturan is where it was opened from, and the
       // only place it is reached from - as the envelope detail's back control.
-      backToSettings: 'Kembali ke pengaturan',
+      backToSettings: 'Kembali ke kategori iuran',
       // The heading over the name field on that screen. The screen's h1 is the
       // tier's name, so this names the field's purpose rather than
       // repeating it.
