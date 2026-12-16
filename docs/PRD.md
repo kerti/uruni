@@ -137,7 +137,7 @@ Key entities:
 ### 7.10 Backup / export
 - A full-data **backup file** (canonical: the data as JSON plus every receipt photo) that the treasurer can download anytime, and **restore from inside the app** — no server access needed. An **Excel workbook** is offered as an optional, human-readable secondary format (not necessarily re-importable).
 - **Automatic daily backups on the server**, kept for the last several changes, listed in the app and restorable from there. A restore first saves the current state, so it can itself be undone.
-- Off-site copies are the host's job (e.g. syncing the backup folder to object storage), recommended in the self-host guide — not an app feature.
+- **Optional off-site backups, set up inside the app** (reversed 2026-12-13, [ADR-053](./ADR/053-off-site-backups-to-s3.md)): the treasurer can point Uruni at her own S3-compatible bucket in Pengaturan, and every daily dump is then sent there, **encrypted with a passphrase only she holds**, in the open `age` format, so a dead disk or a deleted server no longer takes the backups with it and a copy opens even without Uruni — no cron job or shell work on the host. Uruni retries on its own until the bucket has every daily dump, shows the last successful off-site backup, and can restore from the bucket in the app. It never deletes remote backups (the bucket's own expiry rule prunes them). A lost passphrase cannot be recovered. Nothing is sent until she turns it on.
 - **No email delivery** (cut 2026-09-28): a backup with photos is too large to attach, and scheduled mail is the machinery reminders are built from (§4).
 
 ## 8. Non-functional requirements

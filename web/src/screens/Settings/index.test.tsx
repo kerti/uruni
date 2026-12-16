@@ -46,6 +46,20 @@ function stubSettings() {
     if (url.includes('/api/purposes')) {
       return Promise.resolve(jsonResponse([{ id: 2, kind: 'pass_through', name: 'Seragam', created_at: 1 }] satisfies Purpose[]))
     }
+    if (url.includes('/api/offsite')) {
+      return Promise.resolve(
+        jsonResponse({
+          status: 'off',
+          endpoint: '',
+          bucket: '',
+          region: '',
+          path_style: false,
+          access_key_set: false,
+          secret_key_set: false,
+          passphrase_set: false,
+        }),
+      )
+    }
     if (url.includes('/api/user')) {
       return Promise.resolve(jsonResponse({ id: 1, email: 'bendahara@example.org', created_at: 1 } satisfies AuthUser))
     }

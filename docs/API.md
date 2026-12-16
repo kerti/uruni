@@ -46,6 +46,13 @@ Anything not listed falls through to the SPA (outside `/api` and `/report`) or a
 | POST | `/api/members/{id}/dues-waivers` | required |
 | DELETE | `/api/members/{id}/dues-waivers/{period}` | required |
 | GET | `/api/members/{id}/outstanding-dues` | required |
+| GET | `/api/offsite` | required |
+| PUT | `/api/offsite` | required |
+| POST | `/api/offsite/backup-now` | required |
+| GET | `/api/offsite/backups` | required |
+| POST | `/api/offsite/remove` | required |
+| GET | `/api/offsite/status` | required |
+| POST | `/api/offsite/test` | required |
 | POST | `/api/pass-through-purposes` | required |
 | POST | `/api/purpose-moves` | required |
 | GET | `/api/purposes` | required |
@@ -68,6 +75,7 @@ Anything not listed falls through to the SPA (outside `/api` and `/report`) or a
 | GET | `/api/report/months` | required |
 | POST | `/api/restore/confirm` | required |
 | POST | `/api/restore/inspect` | required |
+| POST | `/api/restore/inspect-offsite/{name}` | required |
 | POST | `/api/restore/inspect-stored/{name}` | required |
 | GET | `/api/session` | public |
 | POST | `/api/setup` | required |

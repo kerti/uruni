@@ -26,6 +26,13 @@ var gatedRoutes = []struct {
 	{http.MethodGet, "/api/user"},
 	{http.MethodPost, "/api/user/email"},
 	{http.MethodPost, "/api/user/password"},
+	{http.MethodGet, "/api/offsite"},
+	{http.MethodPut, "/api/offsite"},
+	{http.MethodPost, "/api/offsite/remove"},
+	{http.MethodPost, "/api/offsite/test"},
+	{http.MethodGet, "/api/offsite/status"},
+	{http.MethodPost, "/api/offsite/backup-now"},
+	{http.MethodGet, "/api/offsite/backups"},
 	{http.MethodPost, "/api/setup"},
 	{http.MethodGet, "/api/fund"},
 	{http.MethodPatch, "/api/fund"},
@@ -91,6 +98,7 @@ var gatedRoutes = []struct {
 	{http.MethodGet, "/api/backups/uruni-20260930-140501-daily-fv1-3f9a2c8e10b4.zip"},
 	{http.MethodPost, "/api/restore/inspect"},
 	{http.MethodPost, "/api/restore/inspect-stored/uruni-20260930-140501-daily-fv1-3f9a2c8e10b4.zip"},
+	{http.MethodPost, "/api/restore/inspect-offsite/uruni-20260930-140501-daily-fv1-3f9a2c8e10b4.k1.zip.age"},
 	{http.MethodPost, "/api/restore/confirm"},
 }
 

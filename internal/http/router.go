@@ -26,6 +26,7 @@ import (
 	"github.com/kerti/uruni/internal/auth"
 	"github.com/kerti/uruni/internal/backup"
 	"github.com/kerti/uruni/internal/ledger"
+	"github.com/kerti/uruni/internal/offsite"
 	"github.com/kerti/uruni/internal/store"
 )
 
@@ -93,6 +94,20 @@ type Deps struct {
 	// refused, and every response carries X-Robots-Tag. nil is every other
 	// instance, where none of that exists.
 	Demo *DemoLogin
+
+	// OffsiteDir is the directory of the off-site backup settings file (ADR-053),
+	// offsite.DirFor(URUNI_DB). Empty reads as "no settings could be read".
+	OffsiteDir string
+	// OffsiteStore builds the S3 client for a set of settings. nil is the real
+	// client; tests inject a fake behind the same interface.
+	OffsiteStore func(offsite.Config) (offsite.Store, error)
+	// OffsiteSave writes the settings file. nil is offsite.SaveSettings; tests
+	// inject a failure at a step of the atomic write.
+	OffsiteSave func(dir string, s offsite.Settings) error
+	// Offsite is the uploader (ADR-053): "Cadangkan sekarang" asks it for a run and
+	// the status line and /healthz read what it knows. nil is no uploader: the
+	// button answers "not set up" and the status is blank.
+	Offsite OffsiteRunner
 }
 
 // New builds the router over the embedded SPA assets.
@@ -117,7 +132,8 @@ func New(d Deps) http.Handler {
 		r.Use(noIndex)
 	}
 
-	r.Get("/healthz", healthz(d.Build, d.DBFileCheck, pingStore(q), lastDumpIn(backupDir), logger))
+	r.Get("/healthz", healthz(d.Build, d.DBFileCheck, pingStore(q), lastDumpIn(backupDir), logger,
+		offsiteHealth(d.OffsiteDir, backupDir, d.Offsite)))
 
 	// The third-party licence notices the binary carries (#521), public like
 	// the signed-out footer that links to it. Registered here so the SPA
@@ -155,6 +171,17 @@ func New(d Deps) http.Handler {
 		demo:            d.Demo,
 		now:             now,
 		restoreStage:    newRestoreStage(),
+		offsiteDir:      d.OffsiteDir,
+		offsiteStore:    d.OffsiteStore,
+		offsiteSave:     d.OffsiteSave,
+		offsiteMu:       newCtxLock(),
+		offsiteRunner:   d.Offsite,
+	}
+	if a.offsiteStore == nil {
+		a.offsiteStore = newOffsiteClient
+	}
+	if a.offsiteSave == nil {
+		a.offsiteSave = offsite.SaveSettings
 	}
 	r.Route("/api", a.routes)
 
@@ -199,6 +226,20 @@ type health struct {
 	// dump is no reason to stop serving. Absent when there is no dump or the
 	// directory can't be read.
 	LastDumpAt *time.Time `json:"last_dump_at,omitempty"`
+	// LastOffsiteAt and LastDailyDumpAt are the two off-site fields (ADR-053,
+	// "Status is a line and two /healthz fields"), present only when off-site
+	// backups are set up and never touching Status, like LastDumpAt. The first is
+	// the instant of the newest daily dump the bucket is known to hold under the
+	// current key generation; the second the newest local daily dump. When they are
+	// equal the newest daily dump is off-site, and that is all it proves.
+	LastOffsiteAt   *time.Time `json:"last_offsite_at,omitempty"`
+	LastDailyDumpAt *time.Time `json:"last_daily_dump_at,omitempty"`
+	// Offsite is "needs_attention" when the off-site settings file is there and
+	// cannot be read or used, and absent otherwise. Without it a broken file looks
+	// exactly like off-site never set up (both fields above vanish), so a monitor
+	// alerting on a stale last_offsite_at goes quiet instead of firing. It never
+	// touches Status either, and names nothing about the destination.
+	Offsite string `json:"offsite,omitempty"`
 }
 
 // healthzPingTimeout bounds /healthz's database query (#505). It is under the
@@ -231,6 +272,37 @@ func lastDumpIn(backupDir string) func() (time.Time, bool) {
 	}
 }
 
+// offsiteHealth fills the two off-site fields when off-site backups are set up:
+// the settings file is read on each probe (a small file, and the answer must follow
+// a save or a removal at once) and an absent, unusable or switched-off one leaves
+// both out; an unusable one sets offsite to needs_attention instead. last_daily_dump_at is a directory listing, no file opened;
+// last_offsite_at is what the uploader last learned from the bucket, absent until
+// its first run has listed it.
+func offsiteHealth(settingsDir, backupDir string, runner OffsiteRunner) func(*health) {
+	return func(h *health) {
+		if settingsDir == "" {
+			return
+		}
+		s, err := offsite.LoadSettings(settingsDir)
+		if err != nil {
+			h.Offsite = offsiteNeedsAttention
+			return
+		}
+		if s.IsEmpty() {
+			return
+		}
+		if at, ok := backup.NewestDailyDump(backupDir); ok {
+			h.LastDailyDumpAt = &at
+		}
+		if runner == nil {
+			return
+		}
+		if at := runner.Status().LastOffsiteAt; !at.IsZero() {
+			h.LastOffsiteAt = &at
+		}
+	}
+}
+
 // healthz is unauthenticated by design: the dev-server readiness poll and the
 // container HEALTHCHECK call it before any session exists (ADR-019).
 //
@@ -253,7 +325,10 @@ func lastDumpIn(backupDir string) func() (time.Time, bool) {
 // Either way the body says only "database unavailable"; the detail, which
 // can carry the database path, goes to the log, never to an unauthenticated
 // caller (#505).
-func healthz(build Build, dbFileCheck func() error, ping func(context.Context) error, lastDump func() (time.Time, bool), logger *slog.Logger) http.HandlerFunc {
+//
+// extras are further informational fields (offsiteHealth); like lastDump they
+// never change the status.
+func healthz(build Build, dbFileCheck func() error, ping func(context.Context) error, lastDump func() (time.Time, bool), logger *slog.Logger, extras ...func(*health)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		body := health{Status: "ok", Version: build.Version, Commit: build.Commit}
 		code := http.StatusOK
@@ -280,6 +355,9 @@ func healthz(build Build, dbFileCheck func() error, ping func(context.Context) e
 			if at, ok := lastDump(); ok {
 				body.LastDumpAt = &at
 			}
+		}
+		for _, extra := range extras {
+			extra(&body)
 		}
 
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")

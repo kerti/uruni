@@ -263,6 +263,21 @@ export const copy = {
       // The public demo refuses a change of its shared login (ADR-045); the save
       // button is disabled there, so this is the backstop.
       demo_login_locked: demoLoginLocked,
+      // The public demo refuses to save, test or remove the off-site backup
+      // settings (ADR-053): its login is published, so any visitor could aim the
+      // server at an address of their choosing. The controls are disabled there;
+      // this is the backstop. It also refuses restoring an encrypted (.age) upload.
+      demo_offsite_locked: 'Di demo, cadangan di luar server tidak bisa diatur atau dipulihkan.',
+      // A save that had to list the bucket first (to choose the key generation)
+      // and could not reach it (502). The envelope's `category` says why; the
+      // settings screen words the category.
+      offsite_unreachable: 'Bucket belum bisa dihubungi, jadi pengaturannya belum disimpan.',
+      // Listing or fetching from the bucket for a restore failed (502); the
+      // envelope's `category` says why and the screen appends its sentence.
+      offsite_bucket_unreachable: 'Bucket belum bisa dihubungi.',
+      // A bucket restore with nothing usable set up (409): not set up, or the
+      // settings file cannot be read, so it does not say "belum diatur".
+      offsite_not_configured: 'Cadangan di luar server belum siap dipakai. Periksa pengaturannya di Pengaturan.',
       // Every slot for checking a password is busy (503). Nothing is wrong with
       // what she typed and she is not locked out - the server is occupied for a
       // moment - so it says to try again right away, unlike too_many_requests
@@ -404,6 +419,14 @@ export const copy = {
       restore_invalid_file: 'File ini bukan cadangan Uruni yang sah.',
       restore_bad_image: 'Salah satu foto nota di dalam cadangan tidak bisa dibaca.',
       restore_file_too_large: 'File ini lebih besar daripada cadangan Uruni pada umumnya.',
+      // Encrypted backups (ADR-053): an off-site one from the bucket, or a .age
+      // file she uploaded. "Required" means the dialog must ask for the
+      // passphrase; "wrong" means the one she typed did not open it.
+      restore_passphrase_required: 'Cadangan ini perlu frasa sandi untuk dibuka.',
+      restore_wrong_passphrase: 'Frasa sandi ini tidak cocok untuk cadangan ini. Periksa ketikannya, lalu coba lagi.',
+      restore_file_damaged: 'File cadangan ini rusak atau tidak utuh, jadi tidak bisa dibuka.',
+      restore_age_work_factor:
+        'File ini dikunci dengan pengaturan yang terlalu berat untuk dibuka di sini. Buka dulu dengan perintah age -d, lalu pulihkan file zip-nya.',
       // The inspect step: the file's totals do not match its entries, so it is
       // refused before she is asked for her password. Not
       // restore_totals_mismatch below, which is about a restore that already
@@ -1146,6 +1169,94 @@ export const copy = {
         mismatch: 'Kedua kata sandi baru belum sama.',
       },
     },
+    // Cadangan di luar server (ADR-053): where the daily dumps are sent, locked
+    // with a passphrase. The field labels stay English (they are the provider's
+    // own words); each carries a short Indonesian hint. The passphrase is never
+    // called a kata sandi: that is the login.
+    offsite: {
+      heading: 'Cadangan di luar server',
+      body: 'Kirim cadangan harian yang sudah dikunci ke bucket milik sendiri, supaya tetap ada kalau server rusak.',
+      statusOff: 'Belum diatur.',
+      statusReady: 'Sudah diatur.',
+      statusNeedsAttention:
+        'Pengaturan sebelumnya tidak bisa dibaca. Isi ulang endpoint, access key, secret key, dan frasa sandi, lalu simpan.',
+      endpointLabel: 'Endpoint',
+      endpointHint: 'Alamat penyedia penyimpanan, diawali https://.',
+      bucketLabel: 'Bucket',
+      bucketHint: 'Nama bucket yang sudah dibuat di sana.',
+      regionLabel: 'Region',
+      regionHint: 'Wilayah bucket, misalnya ap-southeast-1.',
+      pathStyleLabel: 'Path-style',
+      pathStyleHint: 'Nyalakan kalau penyedia meminta nama bucket di belakang endpoint.',
+      accessKeyLabel: 'Access key',
+      accessKeyHint: 'Dari penyedia, untuk akun yang boleh menulis ke bucket.',
+      secretKeyLabel: 'Secret key',
+      secretKeyHint: 'Pasangan access key. Disimpan di server dan tidak pernah ditampilkan lagi.',
+      // On a secret field that already holds a value: the field itself stays empty.
+      keptPlaceholder: 'Sudah tersimpan.',
+      // Appended to a secret field's hint while that secret is set.
+      keptHintSuffix: ' Kosongkan untuk tetap memakainya.',
+      passphraseLabel: 'Frasa sandi',
+      passphraseHint: 'Bukan kata sandi akun.',
+      passphraseRepeatLabel: 'Ulangi frasa sandi',
+      passphraseWarning:
+        'Simpan frasa sandi ini di tempat yang aman. Kalau hilang, cadangan di luar server tidak bisa dibuka lagi, oleh siapa pun.',
+      passphraseChangeNote: 'Cadangan lama tetap memakai frasa sandi lama. Simpan juga frasa sandi lama sampai cadangan itu kedaluwarsa.',
+      mismatch: 'Kedua frasa sandi belum sama.',
+      currentPasswordLabel: 'Kata sandi saat ini',
+      save: 'Simpan pengaturan',
+      saving: 'Menyimpan\u2026',
+      saved: 'Pengaturan cadangan di luar server sudah disimpan.',
+      test: 'Tes koneksi',
+      testing: 'Mengetes\u2026',
+      // Cadangkan sekarang: the button, the line while it runs, and how a run ended.
+      backupNow: 'Cadangkan sekarang',
+      backupNowRunning: 'Mengirim cadangan\u2026',
+      backupNowAlreadyPending: 'Cadangan sedang dikirim. Tunggu sebentar, ya.',
+      backupNowNothingNew: 'Tidak ada perubahan sejak cadangan terakhir. Cadangan terbaru sudah aman di luar server.',
+      backupNowUploadedExisting: 'Cadangan terbaru sudah dikirim ke luar server.',
+      backupNowUploadedFresh: 'Cadangan baru sudah dibuat dan dikirim ke luar server.',
+      backupNowFailed: 'Cadangan belum terkirim.',
+      backupNowRetry: 'Uruni akan mencoba lagi sendiri.',
+      testOk: 'Koneksi berhasil. Cadangan bisa dikirim ke bucket ini.',
+      remove: 'Hapus pengaturan',
+      removeTitle: 'Hapus pengaturan',
+      removeBody: 'Cadangan baru tidak lagi dikirim ke luar server. Yang sudah ada di bucket tetap di sana.',
+      removeConfirmAction: 'Ya, hapus',
+      removing: 'Menghapus\u2026',
+      removed: 'Pengaturan cadangan di luar server sudah dihapus.',
+      // The 400's field, in words; a field not listed falls back to invalid_argument's.
+      fieldErrors: {
+        endpoint: 'Endpoint belum sesuai. Tulis alamat lengkap dengan https://, tanpa jalur di belakangnya.',
+        path_style: 'Endpoint berupa angka harus memakai path-style. Nyalakan pilihan itu.',
+        bucket: 'Nama bucket belum sesuai. Pakai huruf kecil, angka, titik, dan tanda hubung.',
+        region: 'Region belum diisi.',
+        access_key: 'Access key belum diisi.',
+        secret_key: 'Secret key belum diisi.',
+        passphrase: 'Frasa sandi belum sesuai. Pakai paling sedikit 12 karakter, tanpa spasi di awal atau akhir.',
+      } as Record<string, string>,
+      // A failed test, and the reason offsite_unreachable gives for a refused save.
+      categories: {
+        cannot_connect: 'Server bucket tidak bisa dihubungi. Periksa alamat endpoint.',
+        address_refused: 'Alamat endpoint ini tidak diizinkan.',
+        use_https: 'Endpoint harus memakai https.',
+        access_denied: 'Akses ditolak. Periksa access key dan secret key.',
+        bucket_missing: 'Bucket dengan nama ini tidak ditemukan.',
+        wrong_region: 'Region tidak cocok dengan bucket ini.',
+        clock_skew: 'Jam server tidak cocok dengan penyedia penyimpanan. Minta pengelola server memeriksanya.',
+        not_found: 'Berkas uji tidak ditemukan setelah diunggah. Coba lagi.',
+        bad_passphrase: 'Berkas uji tidak bisa dibuka dengan frasa sandi ini.',
+        not_configured: 'Simpan pengaturannya dulu, lalu tes koneksi.',
+        other: 'Tes koneksi gagal karena hal yang tidak terduga. Coba lagi nanti.',
+      } as Record<string, string>,
+      // Where a failed backup run needs other words than a failed test; every other
+      // category reads the same either way and falls back to `categories`.
+      runCategories: {
+        not_found: 'Cadangan tidak ditemukan di bucket setelah diunggah.',
+        bad_passphrase: 'Cadangan yang terkirim tidak bisa dibuka dengan frasa sandi ini.',
+        other: 'Pengiriman gagal karena hal yang tidak terduga.',
+      } as Record<string, string>,
+    },
     // The public report's link card (ADR-035): heading, Salin, Bagikan and the
     // confirm sentence, plus the smallest wording the card needs.
     report: {
@@ -1374,6 +1485,24 @@ export const copy = {
       // to offer plainly.
       restoreLabel: 'Pulihkan dari cadangan',
       inspecting: 'Memeriksa file…',
+      // The off-site line on this card (ADR-053): shown only once off-site backups are set up.
+      offsiteLabel: 'Cadangan di luar server',
+      offsiteNone: 'Belum ada yang terkirim.',
+      offsiteSent: (time: string) => `Terakhir terkirim ${time}.`,
+      offsiteFailing: (time: string) => `Belum berhasil terkirim sejak ${time}.`,
+      // The bucket's own list under that line, and restoring from it (ADR-053).
+      offsiteListLoading: 'Mengambil daftar dari bucket…',
+      offsiteListEmpty: 'Belum ada cadangan di bucket.',
+      offsiteListFailed: 'Daftar cadangan di bucket belum bisa diambil.',
+      offsiteRestoreRowAria: (date: string) => `Pulihkan cadangan di luar server ${date}`,
+      // The passphrase step of the restore dialog: asked only when the stored passphrase did not
+      // open a bucket backup (it may be locked under an older one), or a .age file was uploaded.
+      passphraseLabel: 'Frasa sandi cadangan ini',
+      passphraseHintBucket:
+        'Frasa sandi yang tersimpan tidak bisa membuka cadangan ini. Mungkin cadangan ini dikunci dengan frasa sandi lama.',
+      passphraseHintUpload: 'File ini dikunci. Masukkan frasa sandi yang dipakai saat cadangan ini dibuat.',
+      passphraseOpen: 'Buka',
+      passphraseOpening: 'Membuka…',
     },
   },
   // The confirm dialog restoring from an uploaded backup opens into (ADR-012),

@@ -5,8 +5,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import Backup from '@/screens/Settings/Backup'
 import { copy } from '@/copy/id'
 import { formatIsoDate } from '@/lib/dates'
+import { formatOffsiteTime } from '@/lib/offsite'
 import { todayISODate } from '@/lib/dates'
 import type { StoredBackup } from '@/lib/backup'
+import type { OffsiteBackup } from '@/lib/offsite'
+import type { OffsiteStatus } from '@/lib/offsite'
 import type { RestoreInspectResult } from '@/lib/restore'
 
 const text = copy.settings.backup
@@ -42,6 +45,8 @@ function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 }
 
+const blankStatus: OffsiteStatus = { running: false, pending: false, button: null, last_offsite_at: null, failure: null }
+
 function emptyListResponse() {
   return jsonResponse([])
 }
@@ -59,10 +64,25 @@ function requestURL(input: RequestInfo | URL): string {
  * asks otherwise, and fail loudly on an unexpected path rather than returning
  * undefined (a confusing "res.ok of undefined").
  */
-function stubFetch(overrides: { download?: () => Response; list?: () => Response; restoreInspectStored?: () => Response }) {
-  const fetchMock = vi.fn((input: RequestInfo | URL) => {
+function stubFetch(overrides: {
+  download?: () => Response
+  list?: () => Response
+  restoreInspectStored?: () => Response
+  offsite?: () => Response
+  offsiteStatus?: () => Response
+  offsiteBackups?: () => Response
+  restoreInspectOffsite?: (init: RequestInit | undefined) => Response
+}) {
+  const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = requestURL(input)
     if (url === '/api/backup') return Promise.resolve((overrides.download ?? zipResponse)())
+    // Off-site backups are not set up unless a test says so: the card hides its line.
+    if (url === '/api/offsite') return Promise.resolve((overrides.offsite ?? (() => jsonResponse({ status: 'off' })))())
+    if (url === '/api/offsite/status') return Promise.resolve((overrides.offsiteStatus ?? (() => jsonResponse(blankStatus)))())
+    if (url === '/api/offsite/backups')
+      return Promise.resolve((overrides.offsiteBackups ?? (() => jsonResponse({ status: 'ready', items: [] })))())
+    if (url.startsWith('/api/restore/inspect-offsite/'))
+      return Promise.resolve((overrides.restoreInspectOffsite ?? (() => jsonResponse(stagedPreview)))(init))
     if (url === '/api/backups') return Promise.resolve((overrides.list ?? emptyListResponse)())
     if (url.startsWith('/api/restore/inspect-stored/')) {
       return Promise.resolve((overrides.restoreInspectStored ?? (() => jsonResponse(stagedPreview)))())
@@ -353,5 +373,221 @@ describe('Settings backup card - automatic backup list', () => {
     // size-11 is Tailwind's 44px, the scale h-11 uses elsewhere on this screen -
     // a row control this small still needs the full touch target.
     expect(rowButton.className).toContain('size-11')
+  })
+})
+
+describe('Settings backup card - off-site line', () => {
+  const ready = () => jsonResponse({ status: 'ready' })
+  const status = (over: Partial<OffsiteStatus>) => () => jsonResponse({ ...blankStatus, ...over })
+
+  it('is hidden while off-site backups are not set up', async () => {
+    const fetchMock = stubFetch({})
+    render(<Backup />)
+    await screen.findByText(text.empty)
+    expect(screen.queryByText(text.offsiteLabel)).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/offsite/status', undefined)
+  })
+
+  it('says nothing has been sent yet', async () => {
+    stubFetch({ offsite: ready })
+    render(<Backup />)
+    expect(await screen.findByText(text.offsiteLabel)).toBeInTheDocument()
+    expect(screen.getByText(text.offsiteNone)).toBeInTheDocument()
+  })
+
+  it('names when the last one arrived, in the fund time zone', async () => {
+    stubFetch({ offsite: ready, offsiteStatus: status({ last_offsite_at: '2026-12-01T06:42:00Z' }) })
+    render(<Backup />)
+    expect(await screen.findByText(text.offsiteSent(formatOffsiteTime('2026-12-01T06:42:00Z')))).toBeInTheDocument()
+    expect(screen.getByText(/Terakhir terkirim 1 Desember 2026 pukul 13\.42 WIB\./)).toBeInTheDocument()
+  })
+
+  it('names since when it has failed, with the category sentence, in the attention tone', async () => {
+    stubFetch({
+      offsite: ready,
+      offsiteStatus: status({
+        last_offsite_at: '2026-11-01T06:42:00Z',
+        failure: { category: 'access_denied', since: '2026-12-01T06:42:00Z', at: '2026-12-02T06:42:00Z' },
+      }),
+    })
+    render(<Backup />)
+    const line = await screen.findByText(
+      new RegExp(`^${text.offsiteFailing(formatOffsiteTime('2026-12-01T06:42:00Z')).replace('.', '\\.')}`),
+    )
+    expect(line).toHaveTextContent(copy.settings.offsite.categories.access_denied)
+    expect(line).toHaveClass('text-attention-text')
+    expect(screen.queryByText(/Terakhir terkirim/)).toBeNull()
+  })
+
+  it('reads the status again while a run is pending, and stops once it is not', async () => {
+    let reads = 0
+    stubFetch({
+      offsite: ready,
+      offsiteStatus: () => {
+        reads++
+        return jsonResponse(reads === 1 ? { ...blankStatus, pending: true } : { ...blankStatus, last_offsite_at: '2026-12-01T06:42:00Z' })
+      },
+    })
+    render(<Backup />)
+    expect(await screen.findByText(text.offsiteNone)).toBeInTheDocument()
+    expect(await screen.findByText(/Terakhir terkirim/, undefined, { timeout: 3000 })).toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 1300))
+    expect(reads).toBe(2)
+  })
+
+  it('words a failed run as a run, not as a connection test', async () => {
+    stubFetch({
+      offsite: ready,
+      offsiteStatus: status({ failure: { category: 'other', since: '2026-12-01T06:42:00Z', at: '2026-12-02T06:42:00Z' } }),
+    })
+    render(<Backup />)
+    const line = await screen.findByText(/^Belum berhasil terkirim sejak/)
+    expect(line).toHaveTextContent(copy.settings.offsite.runCategories.other)
+    expect(line).not.toHaveTextContent(/Tes koneksi/)
+  })
+
+  it('reads the status again when the off-site section says it may have moved', async () => {
+    let reads = 0
+    stubFetch({
+      offsite: ready,
+      offsiteStatus: () => {
+        reads++
+        return jsonResponse(reads === 1 ? blankStatus : { ...blankStatus, last_offsite_at: '2026-12-01T06:42:00Z' })
+      },
+    })
+    const { rerender } = render(<Backup offsiteVersion={0} />)
+    expect(await screen.findByText(text.offsiteNone)).toBeInTheDocument()
+    rerender(<Backup offsiteVersion={1} />)
+    expect(await screen.findByText(/Terakhir terkirim/)).toBeInTheDocument()
+    expect(reads).toBe(2)
+  })
+})
+
+describe('Settings backup card - the bucket list', () => {
+  const ready = () => jsonResponse({ status: 'ready' })
+  const name = 'uruni-20260930-010000-daily-fv1-aaaaaaaaaaaa.zip.age'
+  const item = (over: Partial<OffsiteBackup> = {}): OffsiteBackup => ({
+    name,
+    date: '2026-09-30',
+    kind: 'daily',
+    format_version: 1,
+    is_current_format: true,
+    can_restore: true,
+    size_bytes: 2048,
+    key_generation: 1,
+    ...over,
+  })
+  const list = (items: OffsiteBackup[]) => () => jsonResponse({ status: 'ready', items })
+  const failure = (category?: string) => () =>
+    jsonResponse({ error: { code: 'offsite_bucket_unreachable', message: 'x', ...(category && { category }) } }, 502)
+
+  it('is hidden while off-site backups are not set up, and asks nothing of the bucket', async () => {
+    const fetchMock = stubFetch({})
+    render(<Backup />)
+    await screen.findByText(text.empty)
+    expect(screen.queryByText(text.offsiteListLoading)).toBeNull()
+    expect(screen.queryByText(text.offsiteListEmpty)).toBeNull()
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/offsite/backups', undefined)
+  })
+
+  it('says it is loading, then that the bucket is empty', async () => {
+    const fetchMock = stubFetch({ offsite: ready })
+    const real = fetchMock.getMockImplementation()!
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    fetchMock.mockImplementation(async (input, init) => {
+      if (requestURL(input) === '/api/offsite/backups') await held
+      return real(input, init)
+    })
+    render(<Backup />)
+    expect(await screen.findByText(text.offsiteListLoading)).toBeInTheDocument()
+    release()
+    expect(await screen.findByText(text.offsiteListEmpty)).toBeInTheDocument()
+  })
+
+  it('puts the status line inside the subsection, under one label', async () => {
+    stubFetch({ offsite: ready, offsiteBackups: list([item()]) })
+    render(<Backup />)
+    const line = await screen.findByText(text.offsiteNone)
+    expect(screen.getAllByText(text.offsiteLabel)).toHaveLength(1)
+    const subsection = line.closest('div.border-t') as HTMLElement
+    expect(within(subsection).getByText(text.offsiteLabel)).toBeInTheDocument()
+    expect(await within(subsection).findByText(formatIsoDate('2026-09-30'))).toBeInTheDocument()
+  })
+
+  it('lists rows with the older-format label, a restore control only where can_restore, and no download', async () => {
+    stubFetch({
+      offsite: ready,
+      offsiteBackups: list([item(), item({ name: 'old.zip.age', date: '2026-09-29', can_restore: false, is_current_format: false })]),
+    })
+    render(<Backup />)
+    expect(await screen.findByRole('button', { name: text.offsiteRestoreRowAria(formatIsoDate('2026-09-30')) })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: text.offsiteRestoreRowAria(formatIsoDate('2026-09-29')) })).toBeNull()
+    expect(screen.getByText(new RegExp(text.olderFormat))).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: new RegExp(`Unduh cadangan.*${formatIsoDate('2026-09-30')}`) })).toBeNull()
+  })
+
+  it('names why the list failed, and adds nothing for category other or an unknown one', async () => {
+    stubFetch({ offsite: ready, offsiteBackups: failure('access_denied') })
+    const { unmount } = render(<Backup />)
+    const line = await screen.findByText(new RegExp(text.offsiteListFailed))
+    expect(line).toHaveTextContent(`${text.offsiteListFailed} ${copy.settings.offsite.categories.access_denied}`)
+    unmount()
+
+    for (const category of ['other', 'tidak_dikenal', undefined]) {
+      stubFetch({ offsite: ready, offsiteBackups: failure(category) })
+      const view = render(<Backup />)
+      const bare = await screen.findByText(new RegExp(text.offsiteListFailed))
+      expect(bare.textContent?.trim()).toBe(text.offsiteListFailed)
+      view.unmount()
+    }
+  })
+
+  it('says the settings need attention, without asking the bucket', async () => {
+    const fetchMock = stubFetch({ offsite: () => jsonResponse({ status: 'needs_attention' }) })
+    render(<Backup />)
+    expect(await screen.findByText(copy.common.errors.offsite_not_configured)).toBeInTheDocument()
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/offsite/backups', undefined)
+  })
+
+  it('restores from the bucket: passphrase step, a wrong one, the right one, then the preview', async () => {
+    let calls = 0
+    const bodies: (BodyInit | null | undefined)[] = []
+    const fetchMock = stubFetch({
+      offsite: ready,
+      offsiteBackups: list([item()]),
+      restoreInspectOffsite: (init) => {
+        bodies.push(init?.body)
+        calls++
+        if (calls === 1) return jsonResponse({ error: { code: 'restore_passphrase_required', message: 'x' } }, 422)
+        if (calls === 2) return jsonResponse({ error: { code: 'restore_wrong_passphrase', message: 'x' } }, 422)
+        return jsonResponse(stagedPreview)
+      },
+    })
+    const user = userEvent.setup()
+    render(<Backup />)
+
+    await user.click(await screen.findByRole('button', { name: text.offsiteRestoreRowAria(formatIsoDate('2026-09-30')) }))
+    expect(fetchMock).toHaveBeenCalledWith(
+      `/api/restore/inspect-offsite/${encodeURIComponent(name)}`,
+      expect.objectContaining({ method: 'POST' }),
+    )
+    expect(bodies[0]).toBeUndefined()
+
+    const dialog = await screen.findByRole('dialog', { name: copy.restoreConfirm.heading })
+    expect(within(dialog).getByText(text.passphraseHintBucket)).toBeInTheDocument()
+    const field = within(dialog).getByLabelText(text.passphraseLabel)
+    await waitFor(() => expect(field).toHaveFocus())
+
+    await user.type(field, 'frasa-lama')
+    await user.click(within(dialog).getByRole('button', { name: text.passphraseOpen }))
+    expect(await within(dialog).findByText(copy.common.errors.restore_wrong_passphrase)).toBeInTheDocument()
+    expect(within(dialog).getByLabelText(text.passphraseLabel)).toHaveValue('frasa-lama')
+    expect(bodies[1]).toBe(JSON.stringify({ passphrase: 'frasa-lama' }))
+
+    await user.click(within(dialog).getByRole('button', { name: text.passphraseOpen }))
+    expect(await within(dialog).findByText(formatIsoDate('2026-09-30'))).toBeInTheDocument()
+    expect(within(dialog).getByLabelText(copy.restoreConfirm.passwordLabel)).toBeInTheDocument()
+    expect(within(dialog).queryByLabelText(text.passphraseLabel)).toBeNull()
   })
 })

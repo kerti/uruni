@@ -187,3 +187,46 @@ describe('RestoreDialog', () => {
     expect(screen.queryByText(common.errors.invalid_credentials)).not.toBeInTheDocument()
   })
 })
+
+describe('RestoreDialog - a hand-uploaded .age', () => {
+  const ageFile = () => new File(['age-encryption.org/v1'], 'uruni-2026-09-28.zip.age', { type: 'application/octet-stream' })
+  const upload = () => userEvent.upload(screen.getByLabelText(text.restoreLabel, { selector: 'input[type="file"]' }), ageFile())
+
+  it('asks for the passphrase, keeps the file, and resends with the passphrase part before the file', async () => {
+    const bodies: FormData[] = []
+    let calls = 0
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = requestURL(input)
+      if (url !== '/api/restore/inspect') throw new Error(`unexpected ${url}`)
+      bodies.push(init?.body as FormData)
+      calls++
+      return Promise.resolve(
+        calls === 1 ? jsonResponse({ error: { code: 'restore_passphrase_required', message: 'x' } }, 422) : jsonResponse(stagedPreview),
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const user = userEvent.setup()
+    render(<RestoreDialog />)
+
+    await upload()
+    const field = await screen.findByLabelText(text.passphraseLabel)
+    expect(screen.getByText(text.passphraseHintUpload)).toBeInTheDocument()
+    await waitFor(() => expect(field).toHaveFocus())
+    expect([...bodies[0].keys()]).toEqual(['file'])
+
+    await user.type(field, 'frasa-sandi')
+    await user.click(screen.getByRole('button', { name: text.passphraseOpen }))
+
+    expect(await screen.findByText(formatIsoDate('2026-09-28'))).toBeInTheDocument()
+    expect([...bodies[1].keys()]).toEqual(['passphrase', 'file'])
+    expect(bodies[1].get('passphrase')).toBe('frasa-sandi')
+    expect((bodies[1].get('file') as File).name).toBe('uruni-2026-09-28.zip.age')
+  })
+
+  it('shows the demo refusal', async () => {
+    stubFetch({ inspect: () => jsonResponse({ error: { code: 'demo_offsite_locked', message: 'x' } }, 403) })
+    render(<RestoreDialog />)
+    await upload()
+    expect(await screen.findByText(common.errors.demo_offsite_locked)).toBeInTheDocument()
+  })
+})

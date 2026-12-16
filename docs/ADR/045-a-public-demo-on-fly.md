@@ -21,7 +21,7 @@ Uruni has an advantage Balances did not: its only store is a SQLite file. On a m
 - One `shared-cpu-1x` machine with 256 MB. `min_machines_running = 1` with `auto_start_machines = true`: Fly never stops it for being idle, and starts it again after the app's own hourly exit (decision 3). About $2 a month. Scale to zero was the first plan and failed on the live demo: Fly's idle stop fires a few minutes after the last open connection, the app holds none between clicks, and every start is a fresh demo, so a visitor who paused to read lost what they had entered and could fairly take the app for a static front.
 - The hostname is a Cloudflare DNS-only CNAME to `uruni-demo.fly.dev`, with Fly's own Let's Encrypt certificate, as Balances does. No Fly volume.
 
-**2. The demo is the shipped image with one setting: `URUNI_DEMO=true`.** `flyctl deploy --image ghcr.io/kerti/uruni:<tag>` runs no build of its own. Every other instance leaves the setting unset, and with it unset nothing below exists. With it set, `serve` changes exactly five things - the four below, and the uptime limit of decision 3:
+**2. The demo is the shipped image with one setting: `URUNI_DEMO=true`.** `flyctl deploy --image ghcr.io/kerti/uruni:<tag>` runs no build of its own. Every other instance leaves the setting unset, and with it unset nothing below exists. With it set, `serve` changes exactly six things - the five below, and the uptime limit of decision 3:
 
 - **It seeds an empty database at boot.** No login yet means the demo fixture (decision 5) is written before the server listens.
 - **It refuses to boot on someone else's data.** A database whose one login is not the demo login makes `serve` stop with an error naming `URUNI_DEMO`. The setting cannot be turned on over a real fund by accident.
@@ -34,17 +34,18 @@ Uruni has an advantage Balances did not: its only store is a SQLite file. On a m
   > Kata sandi `coba-uruni`
 
   The email sits under the reserved `.test` domain, like `seed-e2e`'s. The password must clear the `password_too_common` denylist.
-- **The demo login cannot be changed.** `POST /api/user/password` and `POST /api/user/email` are refused with one error code of their own. Both settings screens stay reachable and show their usual form - a visitor deciding whether to adopt Uruni should see that the login can be changed - with the save button disabled under one line: *Di demo, email dan kata sandi tidak bisa diubah supaya pengunjung lain tetap bisa masuk.* Either change would lock every later visitor out of the pre-filled login until the next reset - Uruni's version of Balances' blocked Erasure. Nothing else is blocked:
+- **The demo login cannot be changed.** `POST /api/user/password` and `POST /api/user/email` are refused with one error code of their own. Both settings screens stay reachable and show their usual form - a visitor deciding whether to adopt Uruni should see that the login can be changed - with the save button disabled under one line: *Di demo, email dan kata sandi tidak bisa diubah supaya pengunjung lain tetap bisa masuk.* Either change would lock every later visitor out of the pre-filled login until the next reset - Uruni's version of Balances' blocked Erasure. Nothing else is blocked, bar the off-site settings below:
   - **restore** keeps the live login (`keepLiveUser`, [ADR-012](./012-backup-and-export.md)), so it cannot strand anyone;
   - **regenerating the report link** breaks the README's link to the demo report (decision 5 fixes its slug) until the next reset, which is defacement like any other;
   - every other write is defacement at worst, and the reset (decision 3) undoes it.
+- **Off-site backup settings cannot be saved, tested or removed, and encrypted (`.age`) restore uploads are refused.** The demo's login is published, so a server that connects to whatever endpoint a visitor types is an open door to its own network, and an encrypted upload makes a 256 MB machine run scrypt at 128 MiB. These routes answer with their own error code, `demo_offsite_locked`, not the login's ([ADR-053](./053-off-site-backups-to-s3.md)).
 
 Responses also carry `X-Robots-Tag: noindex, nofollow` (decision 6).
 
 **3. Every start is a reset, and no demo lives longer than an hour.** A Fly machine's root filesystem is rebuilt from its image at every start (`persist_rootfs = "never"`, the default). With decision 2, every start is therefore a fresh demo:
 - **One hour of uptime:** the machine is never stopped for idling (decision 1), so under `URUNI_DEMO`, `serve` shuts down gracefully after one hour of uptime and exits 0. Under `[[restart]] policy = "on-failure"` Fly leaves the machine stopped, and the next request starts a fresh one. That bounds anything a visitor leaves behind to one hour: spam in the notes the public report shows, a stranger's backup restored over the fund, or 50 failed logins that close the demo account under the identifier ceiling (`login.go`, which lives in memory).
 
-This is a fifth behavior of the switch, chosen over an hourly `flyctl machine restart` from a GitHub `schedule`:
+This is a sixth behavior of the switch, chosen over an hourly `flyctl machine restart` from a GitHub `schedule`:
 - A scheduled job runs late or not at all under load, is disabled after 60 days without repo activity, and holds a deploy-capable token every hour.
 - A restart *starts* a stopped machine, so a careless cron wakes an idle demo 24 times a day.
 - The uptime limit only ever stops a machine. It never wakes one, so a demo nobody visits stays stopped after its hour.
@@ -121,3 +122,11 @@ There are no Fly secrets. `noindex` is a header `serve` sets under `URUNI_DEMO`,
 ## Amends
 
 - **ADR-019**: a `URUNI_DEMO` row in the runtime-config table (optional, off by default), on the same maintainer's-call stretch as `URUNI_TRUSTED_PROXIES` (#447). It lands in the PR that ships the setting.
+
+## Amendments
+
+An amendment corrects a statement of fact about the code that has since become false. It never changes a decision, a trade-off or an accepted cost - that is still a superseding ADR. See the [ADR index](./README.md) for the rule.
+
+**2026-12-13 ([#940](https://github.com/kerti/uruni/issues/940))** - the demo gains a sixth change to `serve`, on the maintainer's call, the same stretch past the amendment rule's letter as ADR-019's `URUNI_DEMO` row: with `URUNI_DEMO` set, the off-site backup settings of [ADR-053](./053-off-site-backups-to-s3.md) are refused (save, test and remove), and so are encrypted `.age` restore uploads. Decision 2 read "`serve` changes exactly five things - the four below, and the uptime limit of decision 3", its login bullet ended "Nothing else is blocked:", and decision 3 read "This is a fifth behavior of the switch"; they now say six, the five below, "Nothing else is blocked, bar the off-site settings below" and a sixth behavior, and a bullet states the new refusal. The reason is the one that bullet gives: a published login plus an endpoint the visitor types would let any visitor make the server open connections to addresses of their choosing, and an encrypted upload costs a small machine 128 MiB of scrypt. The decision is unchanged: the demo is the shipped image with one setting, and with the setting unset nothing here exists. This edit rides the epic branch (`epic/m13-offsite-backup`) with the code that makes it true, and reaches `main` only with the epic merge, as the [ADR index](./README.md) asks of an amendment.
+
+**2026-12-16 ([#949](https://github.com/kerti/uruni/issues/949))** - the demo's refusal of the off-site backup settings (the 2026-12-13 entry above) also covers *Cadangkan sekarang*, `POST /api/offsite/backup-now` of [ADR-053](./053-off-site-backups-to-s3.md), with the same `demo_offsite_locked` code: nothing is set up in the demo for it to send, and a press would ask the scheduler for a tick. A statement of fact about what the demo refuses; no decision or trade-off here changes. Approved by the maintainer. This edit rides the epic branch (`epic/m13-offsite-backup`) with the code that makes it true, and reaches `main` only with the epic merge, as the [ADR index](./README.md) asks of an amendment.

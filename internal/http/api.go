@@ -19,6 +19,7 @@ import (
 
 	"github.com/kerti/uruni/internal/auth"
 	"github.com/kerti/uruni/internal/ledger"
+	"github.com/kerti/uruni/internal/offsite"
 	"github.com/kerti/uruni/internal/store"
 )
 
@@ -81,6 +82,18 @@ type api struct {
 
 	// demo is Deps.Demo: non-nil only in the public demo (ADR-045).
 	demo *DemoLogin
+
+	// offsiteDir is the directory of the off-site settings file (ADR-053), beside
+	// the database; offsiteStore builds the S3 client for a set of settings and
+	// offsiteSave writes the file (tests swap both); offsiteMu serialises the
+	// read-modify-write of a save or remove, and a queued request gives up when its
+	// context ends.
+	offsiteDir   string
+	offsiteStore func(offsite.Config) (offsite.Store, error)
+	offsiteSave  func(dir string, s offsite.Settings) error
+	offsiteMu    ctxLock
+	// offsiteRunner is the uploader "Cadangkan sekarang" asks and the status reads; nil in a test with none.
+	offsiteRunner OffsiteRunner
 
 	// restoreStage is the one-slot stash between the upload/inspect step and the
 	// confirm step; see restore.go.
@@ -300,6 +313,24 @@ func (a *api) routes(r chi.Router) {
 		backupTransfer := r.With(extendDeadlines(a.logger, backupTransferTimeout))
 		backupTransfer.Get("/backup", a.downloadBackup)
 
+		// The off-site backup settings (ADR-053): one file, never a secret on the
+		// wire. Reading is open to the session; every write is refused in the demo,
+		// and a change to where backups go, what locks them or switching them off
+		// re-asks the current password. The save may list the bucket once and the
+		// test makes four requests and two encryptions, so both get a longer deadline.
+		offsiteCall := extendDeadlines(a.logger, offsiteCallTimeout+30*time.Second)
+		r.Get("/offsite", a.getOffsite)
+		r.With(a.refuseOffsiteInDemo, offsiteCall).Put("/offsite", a.saveOffsite)
+		r.With(a.refuseOffsiteInDemo).Post("/offsite/remove", a.removeOffsite)
+		r.With(a.refuseOffsiteInDemo, offsiteCall).Post("/offsite/test", a.testOffsite)
+		// The run behind the Cadangan card's off-site line and its button: the status
+		// is polled, the button asks the scheduler's goroutine for a tick and answers
+		// at once (offsite_run.go).
+		r.Get("/offsite/status", a.getOffsiteStatus)
+		// The bucket's dumps for Cadangan's restore list (ADR-053): one row per dump.
+		r.With(offsiteCall).Get("/offsite/backups", a.listOffsiteBackups)
+		r.With(a.refuseOffsiteInDemo).Post("/offsite/backup-now", a.offsiteBackupNow)
+
 		// The Cadangan card's two routes (ADR-012/013): what server-side dumps
 		// exist, and downloading one by name. Distinct from the singular /backup,
 		// which builds a fresh zip on demand; these only read URUNI_BACKUP_DIR.
@@ -311,6 +342,9 @@ func (a *api) routes(r chi.Router) {
 		// restore.go for the three-route shape.
 		backupTransfer.Post("/restore/inspect", a.inspectRestoreUpload)
 		backupTransfer.Post("/restore/inspect-stored/{name}", a.inspectStoredBackup)
+		// From the bucket (ADR-053): fetch, decrypt, then the same token and confirm.
+		// The upload route above also takes an age file with its passphrase.
+		backupTransfer.Post("/restore/inspect-offsite/{name}", a.inspectOffsiteBackup)
 		backupTransfer.Post("/restore/confirm", a.confirmRestore)
 	})
 }

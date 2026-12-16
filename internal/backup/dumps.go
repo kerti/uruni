@@ -408,12 +408,20 @@ func writeDump(ctx context.Context, read documentReader, assemble zipAssembler, 
 // calls applyRetention itself, and a prune that fails is logged on logger, not
 // returned, because the dump it follows exists. logger must not be nil.
 func writeDailyIfNeeded(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, now time.Time, logger *slog.Logger) (name string, written bool, err error) {
+	return writeDaily(ctx, sqlDB, uploadsDir, backupDir, now, false, logger)
+}
+
+// writeDaily is writeDailyIfNeeded with the one-per-day clause optionally lifted
+// (lift): the fund-changed clause always stands. lift is what "Cadangkan
+// sekarang" asks for (ADR-053): a second dump on one day when, and only when, the
+// fund changed since the newest daily dump.
+func writeDaily(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, now time.Time, lift bool, logger *slog.Logger) (name string, written bool, err error) {
 	zone, err := InstanceZone(ctx, store.New(sqlDB))
 	if err != nil {
 		return "", false, err
 	}
 	check := func(ctx context.Context) error { return db.QuickCheck(ctx, sqlDB) }
-	name, written, err = writeDailyIfNeededWith(ctx, readDocumentFrom(sqlDB), assembleZip, check, uploadsDir, backupDir, zone, now)
+	name, written, err = writeDailyWith(ctx, readDocumentFrom(sqlDB), assembleZip, check, uploadsDir, backupDir, zone, now, lift)
 	if err != nil || !written {
 		return name, written, err
 	}
@@ -425,6 +433,12 @@ func writeDailyIfNeeded(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDi
 // zip assembler and integrity check (nil skips the check), with the fund's zone
 // already resolved.
 func writeDailyIfNeededWith(ctx context.Context, read documentReader, assemble zipAssembler, check func(context.Context) error, uploadsDir, backupDir, zone string, now time.Time) (name string, written bool, err error) {
+	return writeDailyWith(ctx, read, assemble, check, uploadsDir, backupDir, zone, now, false)
+}
+
+// writeDailyWith is writeDailyIfNeededWith with the one-per-day clause optionally
+// lifted, see writeDaily.
+func writeDailyWith(ctx context.Context, read documentReader, assemble zipAssembler, check func(context.Context) error, uploadsDir, backupDir, zone string, now time.Time, lift bool) (name string, written bool, err error) {
 	loc, err := tz.Load(zone)
 	if err != nil {
 		return "", false, fmt.Errorf("backup: %w", err)
@@ -445,7 +459,7 @@ func writeDailyIfNeededWith(ctx context.Context, read documentReader, assemble z
 			mostRecentDailyHash = d.Hash
 			haveMostRecentDaily = true
 		}
-		if d.When.In(loc).Format("2006-01-02") == today {
+		if !lift && d.When.In(loc).Format("2006-01-02") == today {
 			return "", false, nil
 		}
 	}

@@ -1,0 +1,135 @@
+import type { Locator, Page } from '@playwright/test'
+
+import { copy } from '../src/copy/id'
+import { expect, logIn, seedPassword, test } from './fixtures'
+import { startFakeS3, type FakeS3 } from './fake-s3'
+
+// Off-site backups (ADR-053): Pengaturan's "Cadangan di luar server" pointed at a
+// fake S3 on loopback (e2e/fake-s3.ts), then Tes koneksi and Cadangkan sekarang.
+// What only the real server proves: the settings file is written, the connection
+// test round-trips an encrypted probe through the S3 client, and the uploader puts
+// an age-locked dump in the bucket. Serial, one story on the seeded fixture.
+//
+// Whether the press ends as "uploaded_fresh", "uploaded_existing" or "nothing_new"
+// depends on whether the save's own catch-up run got there first, so the spec
+// accepts any of the three success lines and asserts on the bucket instead.
+
+const text = copy.settings.offsite
+const bucket = 'kas-uji'
+const firstPassphrase = 'frasa-sandi-uji-coba'
+const secondPassphrase = 'frasa-sandi-pengganti'
+const successLines = [text.backupNowUploadedFresh, text.backupNowUploadedExisting, text.backupNowNothingNew]
+
+test.describe('off-site backups', () => {
+  test.describe.configure({ mode: 'serial' })
+  test.beforeAll(({ instance }) => instance.reset())
+
+  let s3: FakeS3
+  test.beforeAll(async () => {
+    s3 = await startFakeS3(bucket)
+  })
+  test.afterAll(async () => {
+    await s3.close()
+  })
+
+  const offsiteCard = (page: Page): Locator => page.locator('section').filter({ has: page.getByLabel(text.endpointLabel) })
+  const backupCard = (page: Page): Locator =>
+    page.locator('section').filter({ has: page.getByRole('button', { name: copy.settings.backup.download }) })
+  const dumps = () => s3.keys().filter((key) => key.endsWith('.zip.age'))
+
+  test('saves the settings and tests the connection', async ({ page }) => {
+    await logIn(page)
+    await page.goto('/')
+    await page.getByRole('link', { name: copy.shell.nav.settings }).click()
+    await expect(page.getByRole('heading', { name: copy.settings.heading })).toBeVisible()
+
+    // Nothing set up: no off-site line on the Cadangan card.
+    await expect(backupCard(page).getByText(copy.settings.backup.offsiteLabel)).toHaveCount(0)
+
+    const card = offsiteCard(page)
+    await card.getByLabel(text.endpointLabel).fill(s3.endpoint)
+    await card.getByLabel(text.bucketLabel).fill(bucket)
+    await card.getByLabel(text.regionLabel).fill('us-east-1')
+    await card.getByRole('checkbox', { name: text.pathStyleLabel }).check()
+    await card.getByLabel(text.accessKeyLabel, { exact: true }).fill('AKIAUJI')
+    await card.getByLabel(text.secretKeyLabel, { exact: true }).fill('rahasia-uji-coba')
+    await card.getByLabel(text.passphraseLabel, { exact: true }).fill(firstPassphrase)
+    await card.getByLabel(text.passphraseRepeatLabel).fill(firstPassphrase)
+    await card.getByLabel(text.currentPasswordLabel).fill(seedPassword)
+    await card.getByRole('button', { name: text.save, exact: true }).click()
+    await expect(card.getByText(text.statusReady)).toBeVisible()
+
+    await card.getByRole('button', { name: text.test, exact: true }).click()
+    await expect(card.getByText(text.testOk)).toBeVisible()
+    expect(s3.keys()).toContain('uruni-connection-test.age')
+  })
+
+  test('Cadangkan sekarang puts a locked dump in the bucket and the Cadangan card says so', async ({ page }) => {
+    await logIn(page)
+    await page.goto('/')
+    await page.getByRole('link', { name: copy.shell.nav.settings }).click()
+
+    const card = offsiteCard(page)
+    await card.getByRole('button', { name: text.backupNow, exact: true }).click()
+
+    const line = card
+      .getByRole('status')
+      .filter({ hasText: new RegExp(successLines.map((l) => l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')) })
+    await expect(line).toBeVisible({ timeout: 30_000 })
+    await expect.poll(() => dumps().length).toBeGreaterThan(0)
+
+    await page.reload()
+    await expect(backupCard(page).getByText(copy.settings.backup.offsiteLabel)).toBeVisible()
+    await expect(backupCard(page).getByText(/^Terakhir terkirim /)).toBeVisible()
+  })
+
+  test('restores a bucket backup that the stored passphrase no longer opens, asking for the old one', async ({ page }) => {
+    // Hold the bucket at what it has: the catch-up that follows a new passphrase would otherwise
+    // re-upload every dump under the new generation, which the stored passphrase opens.
+    s3.refusePuts(/\.k2\./)
+
+    await logIn(page)
+    await page.goto('/')
+    await page.getByRole('link', { name: copy.shell.nav.settings }).click()
+
+    const card = offsiteCard(page)
+    await card.getByLabel(text.passphraseLabel, { exact: true }).fill(secondPassphrase)
+    await card.getByLabel(text.passphraseRepeatLabel).fill(secondPassphrase)
+    await card.getByLabel(text.currentPasswordLabel).fill(seedPassword)
+    await card.getByRole('button', { name: text.save, exact: true }).click()
+    await expect(card.getByText(text.statusReady)).toBeVisible()
+    expect(dumps().every((key) => key.includes('.k1.'))).toBe(true)
+
+    await page.reload()
+    const backups = copy.settings.backup
+    await page
+      .getByRole('button', { name: new RegExp(`^${backups.offsiteRestoreRowAria('')}`) })
+      .first()
+      .click()
+
+    const dialog = page.getByRole('dialog', { name: copy.restoreConfirm.heading })
+    await expect(dialog.getByText(backups.passphraseHintBucket)).toBeVisible()
+    await expect(dialog.getByLabel(backups.passphraseLabel)).toBeFocused()
+
+    // A wrong one first: the field keeps what was typed.
+    await dialog.getByLabel(backups.passphraseLabel).fill('bukan-frasa-yang-benar')
+    await dialog.getByRole('button', { name: backups.passphraseOpen, exact: true }).click()
+    await expect(dialog.getByText(copy.common.errors.restore_wrong_passphrase)).toBeVisible()
+
+    await dialog.getByLabel(backups.passphraseLabel).fill(firstPassphrase)
+    await dialog.getByRole('button', { name: backups.passphraseOpen, exact: true }).click()
+    await expect(dialog.getByText(copy.restoreConfirm.fundKeptSafe('Kas RT Uji Coba'))).toBeVisible()
+
+    await dialog.getByLabel(copy.restoreConfirm.passwordLabel).fill(seedPassword)
+    await dialog.getByRole('button', { name: copy.restoreConfirm.confirm, exact: true }).click()
+    await expect(page.getByRole('button', { name: copy.auth.login.submit })).toBeVisible()
+
+    // The restore wrote its safety net first, and the instance still works.
+    await logIn(page)
+    await page.goto('/')
+    await page.getByRole('link', { name: copy.shell.nav.settings }).click()
+    await expect(
+      page.getByRole('button', { name: new RegExp(`^${backups.restoreRowAria(backups.kindPreRestore, '').trim()}`) }).first(),
+    ).toBeVisible()
+  })
+})
