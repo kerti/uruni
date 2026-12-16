@@ -17,7 +17,8 @@ import (
 // TestErrorCodesMatchTheWebList keeps web/src/test/wire/error-codes.json equal to
 // every code this package can send: the ledger's own (each ledger.Error names
 // its code), and those read from this package's source, the first string
-// argument after the status of each writeAPIError and writeAPIFieldError call.
+// argument after the status of each writeAPIError, writeAPIFieldError and
+// writeAPICategoryError call.
 // The web side asserts each one has copy (#524), so a new code cannot reach the
 // treasurer as the generic "Ada yang tidak beres".
 //
@@ -48,7 +49,7 @@ func TestErrorCodesMatchTheWebList(t *testing.T) {
 				return true
 			}
 			fn, ok := call.Fun.(*ast.Ident)
-			if !ok || (fn.Name != "writeAPIError" && fn.Name != "writeAPIFieldError") || len(call.Args) < 3 {
+			if !ok || (fn.Name != "writeAPIError" && fn.Name != "writeAPIFieldError" && fn.Name != "writeAPICategoryError") || len(call.Args) < 3 {
 				return true
 			}
 			// writeAPIError's own body forwards its parameter, and writeError sends

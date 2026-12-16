@@ -32,6 +32,9 @@ type errorBody struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
 	Field   string `json:"field,omitempty"`
+	// Category is what an off-site call failed with (offsite.Category text), on
+	// the codes that carry one (offsite_unreachable). Never a provider's words.
+	Category string `json:"category,omitempty"`
 }
 
 // writeAPIError writes the error envelope. Every failure goes through it, so
@@ -61,6 +64,16 @@ func invalidFieldOf(err error) string {
 // FieldError names, if any.
 func writeInvalidArgument(w http.ResponseWriter, err error) {
 	writeAPIFieldError(w, http.StatusBadRequest, "invalid_argument", invalidFieldOf(err), "The request contains an invalid argument.")
+}
+
+// writeAPICategoryError is writeAPIError carrying the category of a failed
+// off-site call (ADR-053), the way writeAPIFieldError carries a field. It has its
+// own body, not a call to writeAPIError, so error_codes_test sees the code literal
+// at each call of this function.
+func writeAPICategoryError(w http.ResponseWriter, status int, code, category, message string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(errorEnvelope{Error: errorBody{Code: code, Message: message, Category: category}})
 }
 
 // ledgerStatus is the one place a ledger.Class becomes an HTTP status.

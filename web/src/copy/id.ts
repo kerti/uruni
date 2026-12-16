@@ -263,6 +263,15 @@ export const copy = {
       // The public demo refuses a change of its shared login (ADR-045); the save
       // button is disabled there, so this is the backstop.
       demo_login_locked: demoLoginLocked,
+      // The public demo refuses to save, test or remove the off-site backup
+      // settings (ADR-053): its login is published, so any visitor could aim the
+      // server at an address of their choosing. The controls are disabled there;
+      // this is the backstop.
+      demo_offsite_locked: 'Di demo, cadangan di luar server tidak bisa diatur.',
+      // A save that had to list the bucket first (to choose the key generation)
+      // and could not reach it (502). The envelope's `category` says why; the
+      // settings screen words the category.
+      offsite_unreachable: 'Bucket belum bisa dihubungi, jadi pengaturannya belum disimpan.',
       // Every slot for checking a password is busy (503). Nothing is wrong with
       // what she typed and she is not locked out - the server is occupied for a
       // moment - so it says to try again right away, unlike too_many_requests

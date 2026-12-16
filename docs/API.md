@@ -46,6 +46,10 @@ Anything not listed falls through to the SPA (outside `/api` and `/report`) or a
 | POST | `/api/members/{id}/dues-waivers` | required |
 | DELETE | `/api/members/{id}/dues-waivers/{period}` | required |
 | GET | `/api/members/{id}/outstanding-dues` | required |
+| GET | `/api/offsite` | required |
+| PUT | `/api/offsite` | required |
+| POST | `/api/offsite/remove` | required |
+| POST | `/api/offsite/test` | required |
 | POST | `/api/pass-through-purposes` | required |
 | POST | `/api/purpose-moves` | required |
 | GET | `/api/purposes` | required |

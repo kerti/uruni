@@ -24,6 +24,7 @@ import (
 	uruniHTTP "github.com/kerti/uruni/internal/http"
 	"github.com/kerti/uruni/internal/ledger"
 	"github.com/kerti/uruni/internal/lock"
+	"github.com/kerti/uruni/internal/offsite"
 	"github.com/kerti/uruni/internal/store"
 )
 
@@ -198,6 +199,7 @@ func serveContext(parent context.Context) error {
 			Assets: assets, Build: uruniHTTP.Build{Version: version, Commit: buildCommit()},
 			Ledger: l, Queries: q, DB: sqlDB, DBFileCheck: dbFile.Check, Logger: logger,
 			Auth: au, BaseURL: cfg.BaseURL, UploadsDir: cfg.UploadsDir, BackupDir: cfg.BackupDir, TrustedProxies: cfg.TrustedProxies, Demo: demoLogin,
+			OffsiteDir: offsite.DirFor(cfg.DBPath),
 		}))
 
 	errc := make(chan error, 1)
