@@ -79,7 +79,7 @@ Standing decisions that no ADR owns go in [`../Decisions.md`](../Decisions.md).
 | [052](./052-one-port-grid-across-sibling-projects.md) | One port grid across the sibling projects: `167` + project + role | implemented |
 | [053](./053-off-site-backups-to-s3.md) | Off-site backups: encrypted uploads to S3-compatible storage | implemented |
 | [054](./054-pengaturan-is-an-index-of-sub-pages.md) | Pengaturan is an index of sub-pages | implemented |
-| [055](./055-a-page-for-one-thing-is-its-own-form.md) | A Pengaturan page for one thing is its own form | `draft` |
+| [055](./055-a-settings-page-is-its-own-form.md) | A page for one thing's settings is its own form | `draft` |
 
 The **Stage** column is the record, and it is all this index says about implementation: `draft` means editable in place, `implemented` means superseding-ADR-only. *Which* slice put code behind a given ADR belongs in that ADR and in the PR that dropped its tag — restated here, this index becomes a changelog.
 
