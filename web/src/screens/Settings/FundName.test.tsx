@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
+import { ToastProvider } from '@/components/toast/ToastProvider'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -9,7 +10,6 @@ import { chooseZoneOption } from '@/test/timeZone'
 import { copy } from '@/copy/id'
 import { getFundTimeZone, resetFundTimeZone } from '@/lib/dates'
 import type { Fund } from '@/lib/fund'
-import { cardName } from '@/test/card'
 
 const text = copy.settings.fund
 const zones = copy.timeZone
@@ -52,8 +52,8 @@ function stubFund() {
   return { fetchMock, calls }
 }
 
-/** Exposes the router's search string: this section's dialog IS the URL
- * (ADR-032), so `?edit=` is state worth asserting on. */
+/** Exposes the router's search string: an old `?edit=` link must be
+ * dropped from it (ADR-055). */
 function LocationProbe() {
   const location = useLocation()
   return <output data-testid="location-search">{location.search}</output>
@@ -82,10 +82,10 @@ function renderAt(entry = '/settings', onRenamed: (fund: Fund) => void = vi.fn()
         <Route
           path="/settings"
           element={
-            <>
+            <ToastProvider>
               <AppFund onChanged={onRenamed} />
               <LocationProbe />
-            </>
+            </ToastProvider>
           }
         />
       </Routes>
@@ -97,174 +97,61 @@ function currentSearch() {
   return screen.getByTestId('location-search').textContent
 }
 
-describe('Settings fund (Kas ini)', () => {
-  it("shows the fund's name as a card, with no form until the dialog opens", async () => {
+describe('Settings fund (Nama dan zona waktu)', () => {
+  it('is one form, filled with the current name and zone, with one Simpan', async () => {
     const { fetchMock } = stubFund()
     vi.stubGlobal('fetch', fetchMock)
     renderAt()
 
-    expect(await screen.findByRole('button', { name: cardName(text.editVerb, 'Kas Ruang 3A') })).toBeInTheDocument()
-    // The inline form is gone: Pengaturan has no form until she asks for one.
-    expect(screen.queryByLabelText(text.nameLabel)).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 1, name: text.heading })).toBeInTheDocument()
+    expect(screen.getByText(text.body)).toBeInTheDocument()
+    expect(screen.getByLabelText(text.nameLabel)).toHaveValue('Kas Ruang 3A')
+    expect(screen.getByRole('combobox', { name: zones.label })).toHaveTextContent(zones.options['Asia/Jakarta'].label)
+    expect(screen.getByText(text.zone.hint)).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: text.save })).toHaveLength(1)
+    expect(screen.queryByRole('button', { name: 'Batal' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    // The app already holds the fund: no request of its own.
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
-  it('opens the rename dialog on the URL, seeded with the current name', async () => {
-    const { fetchMock } = stubFund()
-    vi.stubGlobal('fetch', fetchMock)
-    renderAt()
-
-    await userEvent.click(await screen.findByRole('button', { name: cardName(text.editVerb, 'Kas Ruang 3A') }))
-
-    expect(await screen.findByLabelText(text.nameLabel)).toHaveValue('Kas Ruang 3A')
-    expect(currentSearch()).toBe('?edit=fund%3Aname')
-  })
-
-  it('opens straight from a deep link, without a tap', async () => {
-    const { fetchMock } = stubFund()
-    vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=fund:name')
-
-    expect(await screen.findByLabelText(text.nameLabel)).toHaveValue('Kas Ruang 3A')
-  })
-
-  it('renames the fund, hands the new one back to the caller and closes', async () => {
+  it('will not submit while nothing changed, or with an empty name, and sends nothing', async () => {
     const { fetchMock, calls } = stubFund()
     vi.stubGlobal('fetch', fetchMock)
-    const onRenamed = vi.fn()
-    renderAt('/settings?edit=fund:name', onRenamed)
+    renderAt()
 
-    const input = await screen.findByLabelText(text.nameLabel)
+    expect(screen.getByRole('button', { name: text.save })).toBeDisabled()
+    await userEvent.clear(screen.getByLabelText(text.nameLabel))
+    expect(screen.getByRole('button', { name: text.save })).toBeDisabled()
+    expect(calls).toHaveLength(0)
+  })
+
+  it('renames the fund: sends only the name, hands the fund back, toasts and keeps the saved value', async () => {
+    const { fetchMock, calls } = stubFund()
+    vi.stubGlobal('fetch', fetchMock)
+    const onChanged = vi.fn()
+    renderAt('/settings', onChanged)
+
+    const input = screen.getByLabelText(text.nameLabel)
     await userEvent.clear(input)
     await userEvent.type(input, 'Kas Ruang 3B')
     await userEvent.click(screen.getByRole('button', { name: text.save }))
 
     await waitFor(() => expect(calls).toHaveLength(1))
-    expect(calls[0]).toMatchObject({ method: 'PATCH', body: { name: 'Kas Ruang 3B' } })
-    // Shell's header is the same name, read once when the app booted - the
-    // callback keeps it from showing the old one until a reload.
-    await waitFor(() => expect(onRenamed).toHaveBeenCalledWith(expect.objectContaining({ name: 'Kas Ruang 3B' })))
-    // The dialog closing IS the confirmation now - no inline "saved" line.
-    await waitFor(() => expect(currentSearch()).toBe(''))
-    // The card shows the fund handed back, with no GET to read it again.
-    expect(await screen.findByRole('button', { name: cardName(text.editVerb, 'Kas Ruang 3B') })).toBeInTheDocument()
+    expect(calls[0]).toEqual({ method: 'PATCH', body: { name: 'Kas Ruang 3B' } })
+    await waitFor(() => expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({ name: 'Kas Ruang 3B' })))
+    expect(await screen.findByText(text.saved)).toBeInTheDocument()
+    expect(screen.getByLabelText(text.nameLabel)).toHaveValue('Kas Ruang 3B')
+    expect(screen.getByRole('button', { name: text.save })).toBeDisabled()
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  // The app already holds the fund; fetching it here again was Pengaturan's
-  // duplicate GET /api/fund.
-  it('reads the fund it is handed, with no request of its own', async () => {
-    const { fetchMock } = stubFund()
-    vi.stubGlobal('fetch', fetchMock)
-    renderAt()
-
-    expect(screen.getByRole('button', { name: cardName(text.editVerb, 'Kas Ruang 3A') })).toBeInTheDocument()
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
-
-  it('will not submit a name that has not changed, or an empty one', async () => {
-    const { fetchMock, calls } = stubFund()
-    vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=fund:name')
-
-    const input = await screen.findByLabelText(text.nameLabel)
-    expect(screen.getByRole('button', { name: text.save })).toBeDisabled()
-
-    await userEvent.clear(input)
-    expect(screen.getByRole('button', { name: text.save })).toBeDisabled()
-    expect(calls).toHaveLength(0)
-  })
-
-  // A `fund:` value with nothing behind it is this section's dead link.
-  it('strips a fund: value it cannot use, and opens no dialog for it', async () => {
-    const { fetchMock } = stubFund()
-    vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=fund:nonsense')
-
-    await waitFor(() => expect(currentSearch()).toBe(''))
-    expect(screen.queryByLabelText(text.nameLabel)).not.toBeInTheDocument()
-  })
-
-  // What keeps sibling sections from closing each other's dialogs: another
-  // section's param is foreign and must be left where it is.
-  it("leaves another section's ?edit= alone", async () => {
-    const { fetchMock } = stubFund()
-    vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=location:3')
-
-    await screen.findByRole('button', { name: cardName(text.editVerb, 'Kas Ruang 3A') })
-    // Byte for byte as it arrived: this section never rewrote it, so it is not
-    // re-encoded as a value this section set would be.
-    expect(currentSearch()).toBe('?edit=location:3')
-  })
-
-  // Radix's FocusScope focuses the first tabbable with `select: true`, which on
-  // a pre-filled field means her whole kas name arrives highlighted and one
-  // keystroke from gone. dialog.tsx takes that focus step over.
-  it('opens with the caret in the name, not the whole name selected', async () => {
-    const { fetchMock } = stubFund()
-    vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=fund:name')
-
-    const input = (await screen.findByLabelText(text.nameLabel)) as HTMLInputElement
-    await waitFor(() => expect(input).toHaveFocus())
-    expect(input.selectionStart).toBe(input.value.length)
-    expect(input.selectionEnd).toBe(input.value.length)
-  })
-
-  it('is the page heading, with an intro for both settings', async () => {
-    const { fetchMock } = stubFund()
-    vi.stubGlobal('fetch', fetchMock)
-    renderAt()
-
-    await screen.findByRole('button', { name: cardName(text.editVerb, 'Kas Ruang 3A') })
-    expect(screen.getByRole('heading', { level: 1, name: text.heading })).toBeInTheDocument()
-    expect(screen.getByText(text.body)).toBeInTheDocument()
-  })
-
-  it("shows the zone as a second card, in the chosen option's own words", async () => {
-    const { fetchMock } = stubFund()
-    vi.stubGlobal('fetch', fetchMock)
-    renderAt()
-
-    const card = await screen.findByRole('button', { name: cardName(text.zone.editVerb, copy.timeZone.options['Asia/Jakarta'].label) })
-    expect(card).toHaveTextContent(zones.options['Asia/Jakarta'].label)
-    expect(card).toHaveTextContent(zones.label)
-    expect(screen.queryByRole('combobox', { name: zones.label })).not.toBeInTheDocument()
-  })
-
-  it('opens the zone dialog on the URL, seeded with the current zone', async () => {
-    const { fetchMock } = stubFund()
-    vi.stubGlobal('fetch', fetchMock)
-    renderAt()
-
-    await userEvent.click(
-      await screen.findByRole('button', { name: cardName(text.zone.editVerb, copy.timeZone.options['Asia/Jakarta'].label) }),
-    )
-
-    expect(await screen.findByRole('dialog', { name: text.zone.editTitle })).toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: zones.label })).toHaveTextContent(zones.options['Asia/Jakarta'].label)
-    expect(screen.getByText(text.zone.body)).toBeInTheDocument()
-    expect(currentSearch()).toBe('?edit=fund%3Atime_zone')
-  })
-
-  it('opens the zone dialog straight from a deep link', async () => {
-    const { fetchMock } = stubFund()
-    vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=fund:time_zone')
-
-    expect(await screen.findByRole('dialog', { name: text.zone.editTitle })).toBeInTheDocument()
-    // And it is not mistaken for the name's dead link and stripped.
-    expect(currentSearch()).toBe('?edit=fund:time_zone')
-  })
-
-  it('changes the zone with PATCH /api/fund, sends only the zone, hands the fund back and closes', async () => {
+  it('changes the zone: sends only the zone, adopts it at once and toasts the zone sentence', async () => {
     const { fetchMock, calls } = stubFund()
     vi.stubGlobal('fetch', fetchMock)
     const onChanged = vi.fn()
-    renderAt('/settings?edit=fund:time_zone', onChanged)
+    renderAt('/settings', onChanged)
 
-    await screen.findByRole('dialog', { name: text.zone.editTitle })
-    expect(screen.getByRole('button', { name: text.save })).toBeDisabled()
     await chooseZoneOption('Asia/Jayapura')
     await userEvent.click(screen.getByRole('button', { name: text.save }))
 
@@ -273,39 +160,60 @@ describe('Settings fund (Kas ini)', () => {
     await waitFor(() =>
       expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({ time_zone: 'Asia/Jayapura', name: 'Kas Ruang 3A' })),
     )
-    await waitFor(() => expect(currentSearch()).toBe(''))
-    // The app is on the new zone the moment the PATCH answered: the date helpers
-    // hold it, with no reload.
+    expect(await screen.findByText(text.zone.saved)).toBeInTheDocument()
     expect(getFundTimeZone()).toBe('Asia/Jayapura')
   })
 
-  it("leaves the date helpers' zone alone when she cancels", async () => {
+  it('changes both in one request and says so in one toast', async () => {
     const { fetchMock, calls } = stubFund()
     vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=fund:time_zone')
+    renderAt()
 
-    await screen.findByRole('dialog', { name: text.zone.editTitle })
+    const input = screen.getByLabelText(text.nameLabel)
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Kas Ruang 3B')
     await chooseZoneOption('Asia/Makassar')
-    await userEvent.click(screen.getByRole('button', { name: copy.common.close }))
+    await userEvent.click(screen.getByRole('button', { name: text.save }))
 
-    await waitFor(() => expect(currentSearch()).toBe(''))
-    expect(calls).toHaveLength(0)
-    expect(getFundTimeZone()).toBe('Asia/Jakarta')
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0]).toEqual({ method: 'PATCH', body: { name: 'Kas Ruang 3B', time_zone: 'Asia/Makassar' } })
+    expect(await screen.findByText(text.savedBoth)).toBeInTheDocument()
+    expect(screen.queryByText(text.saved)).not.toBeInTheDocument()
+    expect(screen.queryByText(text.zone.saved)).not.toBeInTheDocument()
   })
 
-  it('keeps a half-made choice from one opening to the next', async () => {
+  it('shows the refusal and keeps what she typed', async () => {
+    const fetchMock = vi.fn(() => Promise.resolve(jsonResponse({ error: { code: 'unique_violation', message: 'no' } }, 409)))
+    vi.stubGlobal('fetch', fetchMock)
+    renderAt()
+
+    const input = screen.getByLabelText(text.nameLabel)
+    await userEvent.clear(input)
+    await userEvent.type(input, 'Kas Ruang 3B')
+    await userEvent.click(screen.getByRole('button', { name: text.save }))
+
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(input).toHaveValue('Kas Ruang 3B')
+  })
+
+  // The dialogs are gone (ADR-055); an old link lands on the page and sheds its parameter.
+  it.each(['fund:name', 'fund:time_zone', 'fund:nonsense'])('drops ?edit=%s and opens no dialog', async (value) => {
     const { fetchMock } = stubFund()
     vi.stubGlobal('fetch', fetchMock)
-    renderAt('/settings?edit=fund:time_zone')
+    renderAt(`/settings?edit=${value}`)
 
-    await screen.findByRole('dialog', { name: text.zone.editTitle })
-    await chooseZoneOption('Asia/Makassar')
-    await userEvent.click(screen.getByRole('button', { name: copy.common.close }))
     await waitFor(() => expect(currentSearch()).toBe(''))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByLabelText(text.nameLabel)).toBeInTheDocument()
+  })
 
-    await userEvent.click(
-      await screen.findByRole('button', { name: cardName(text.zone.editVerb, copy.timeZone.options['Asia/Jakarta'].label) }),
-    )
-    expect(await screen.findByRole('combobox', { name: zones.label })).toHaveTextContent(zones.options['Asia/Jakarta'].label)
+  // What keeps sibling sections from clearing each other's params.
+  it("leaves another section's ?edit= alone", async () => {
+    const { fetchMock } = stubFund()
+    vi.stubGlobal('fetch', fetchMock)
+    renderAt('/settings?edit=location:3')
+
+    expect(screen.getByLabelText(text.nameLabel)).toBeInTheDocument()
+    expect(currentSearch()).toBe('?edit=location:3')
   })
 })

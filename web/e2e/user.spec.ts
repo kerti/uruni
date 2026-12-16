@@ -5,8 +5,9 @@ import { expect, logIn, seedEmail, seedPassword, test } from './fixtures'
 import { openSettingsPage } from './settingsNav'
 
 // The treasurer changes her own login from Pengaturan (#386): the password,
-// then the email, each asking for the current password and each signing every
-// other device out. vitest covers the dialogs against stubbed fetches
+// then the email, each its own form on the page (ADR-055), each asking for the
+// current password and each signing every other device out. vitest covers the
+// forms against stubbed fetches
 // (User.test.tsx) and Go covers the routes, the rate limit and the session
 // rows; this proves what only a real browser against the real server can - the
 // new login works through the actual form, the old one stops, and a second
@@ -67,24 +68,28 @@ test.describe('user', () => {
       await openSettings(page)
       await expect(page.getByText(text.body(seedEmail))).toBeVisible()
 
-      await page.getByRole('button', { name: text.changePassword }).click()
-      const dialog = page.getByRole('dialog', { name: text.password.title })
-      await expect(dialog).toBeVisible()
-      await expect(page).toHaveURL(/[?&]edit=user%3Apassword/)
+      // The two forms are named sections; the two "Kata sandi saat ini" fields
+      // are told apart by the section they sit in.
+      const form = page.getByRole('region', { name: text.password.title })
+      await expect(form).toBeVisible()
 
       // A wrong current password is refused in place, with its own sentence, and
       // nothing changes.
-      await dialog.getByLabel(text.password.currentLabel, { exact: true }).fill('bukan-kata-sandinya')
-      await dialog.getByLabel(text.password.newLabel, { exact: true }).fill(newPassword)
-      await dialog.getByLabel(text.password.repeatLabel, { exact: true }).fill(newPassword)
-      await dialog.getByRole('button', { name: text.password.save }).click()
-      await expect(dialog.getByText(copy.common.errors.wrong_current_password)).toBeVisible()
+      await form.getByLabel(text.password.currentLabel, { exact: true }).fill('bukan-kata-sandinya')
+      await form.getByLabel(text.password.newLabel, { exact: true }).fill(newPassword)
+      await form.getByLabel(text.password.repeatLabel, { exact: true }).fill(newPassword)
+      await form.getByRole('button', { name: text.password.save }).click()
+      await expect(form.getByText(copy.common.errors.wrong_current_password)).toBeVisible()
 
-      // The right one saves: the dialog closes and the page says so.
-      await dialog.getByLabel(text.password.currentLabel, { exact: true }).fill(seedPassword)
-      await dialog.getByRole('button', { name: text.password.save }).click()
-      await expect(dialog).toBeHidden()
+      // The wrong one emptied only that field, and the new password stayed.
+      await expect(form.getByLabel(text.password.currentLabel, { exact: true })).toHaveValue('')
+      await expect(form.getByLabel(text.password.newLabel, { exact: true })).toHaveValue(newPassword)
+
+      // The right one saves: the page says so and every password field empties.
+      await form.getByLabel(text.password.currentLabel, { exact: true }).fill(seedPassword)
+      await form.getByRole('button', { name: text.password.save }).click()
       await expect(page.getByText(text.password.success)).toBeVisible()
+      await expect(form.getByLabel(text.password.newLabel, { exact: true })).toHaveValue('')
       // This session stays signed in.
       await expect(page.getByRole('heading', { name: text.heading })).toBeVisible()
 
@@ -122,16 +127,17 @@ test.describe('user', () => {
       await expect(page.getByText(copy.home.balanceHeading)).toBeVisible()
       await openSettings(page)
 
-      await page.getByRole('button', { name: text.changeEmail }).click()
-      const dialog = page.getByRole('dialog', { name: text.email.title })
-      await expect(dialog).toBeVisible()
-      await dialog.getByLabel(text.email.newLabel, { exact: true }).fill(newEmail)
-      await dialog.getByLabel(text.email.currentLabel, { exact: true }).fill(newPassword)
-      await dialog.getByRole('button', { name: text.email.save }).click()
+      const form = page.getByRole('region', { name: text.email.title })
+      await expect(form).toBeVisible()
+      // Starts empty, and saving is off until the address differs.
+      await expect(form.getByLabel(text.email.newLabel, { exact: true })).toHaveValue('')
+      await expect(form.getByRole('button', { name: text.email.save })).toBeDisabled()
+      await form.getByLabel(text.email.newLabel, { exact: true }).fill(newEmail)
+      await form.getByLabel(text.email.currentLabel, { exact: true }).fill(newPassword)
+      await form.getByRole('button', { name: text.email.save }).click()
 
-      await expect(dialog).toBeHidden()
       await expect(page.getByText(text.email.success)).toBeVisible()
-      // The card now names the new address, and she is still signed in.
+      // The page now names the new address, and she is still signed in.
       await expect(page.getByText(text.body(newEmail))).toBeVisible()
 
       await other.reload()

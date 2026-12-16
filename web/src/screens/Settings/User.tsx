@@ -1,12 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import SectionLabel from '@/components/SectionLabel'
+import SectionDivider from '@/components/SectionDivider'
 import { WarningCircle } from '@phosphor-icons/react'
 
 import ErrorState from '@/components/states/ErrorState'
 import Loading from '@/components/states/Loading'
 import PasswordInput from '@/components/PasswordInput'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useToast } from '@/components/toast/useToast'
@@ -14,6 +14,7 @@ import { copy } from '@/copy/id'
 import { changeEmail, changePassword, getUser } from '@/lib/auth'
 import { useDemoMode } from '@/lib/demoMode'
 import { parseDialogTarget } from '@/lib/dialogTarget'
+import { hasCode } from '@/lib/errorCopy'
 import { useApi, useWrite } from '@/lib/useApi'
 import { useDialogParam } from '@/lib/useDialogParam'
 import type { AuthUser } from '@/lib/auth'
@@ -24,25 +25,36 @@ const text = copy.settings.user
 // names it: the server is the real guard, this only saves a round trip.
 const MIN_PASSWORD_LENGTH = 8
 
+/** Puts the cursor back in a field by id: the one place a refusal sends her. */
+function focusField(id: string) {
+  document.getElementById(id)?.focus()
+}
+
 /**
- * The Akun bendahara card (#386): who is signed in, and the two edits to that
- * one login. The instance still has a single account (ADR-030); this changes
- * it and adds no second one.
+ * The Akun bendahara page (#386): who is signed in, and the two edits to that
+ * one login, each its own form in a named section with a hairline between
+ * (ADR-055): Ubah email, then Ubah kata sandi. The instance still has a single
+ * account (ADR-030); this changes it and adds no second one.
  *
- * Each edit is a dialog addressed by `?edit=user:email` and
- * `?edit=user:password` like every other Pengaturan dialog (ADR-032), and
- * asks for the current password: a borrowed, unlocked phone should not be able
- * to take the account over. Either one signs every other device out and keeps
- * this one.
+ * Each form asks for the current password on its own: a borrowed, unlocked
+ * phone should not be able to take the account over. Either one signs every
+ * other device out and keeps this one. The email field starts empty, since a
+ * change signs the other devices out and offering the current address back
+ * would make an unchanged save look harmless.
  *
- * Pengaturan's other saves close their dialog and let the card show the new
- * value. The email does that here too; a password has nothing to show, so a
- * saved edit is confirmed by the toast like every other save.
+ * The password fields live here, above both forms, because a saved change of
+ * either empties all of them (the other form's current password is now stale),
+ * while `wrong_current_password` empties only that form's current password and
+ * focuses it. Any other refusal keeps everything as typed.
+ *
+ * Old links at `?edit=user:email` / `?edit=user:password` still land here (the
+ * index redirects them); there is no dialog to open, so the parameter is
+ * dropped, replacing the history entry.
  */
 export default function User() {
   const [loadState, loadRun] = useApi<AuthUser>()
   const toast = useToast()
-  const { value, open, close, clear } = useDialogParam()
+  const { value, clear } = useDialogParam()
 
   useEffect(() => {
     void loadRun(getUser)
@@ -50,22 +62,28 @@ export default function User() {
 
   const user = loadState.data ?? null
 
-  // 'user' is this section's prefix (dialogTarget.ts); `email` and
-  // `password` are its two values, which the parser reads as `invalid`, so
-  // they are told apart by the raw string, as FundName does. Any other
-  // `user:` value is cleared once; a sibling's is never touched.
-  const target = parseDialogTarget('user', value)
-  const isOwn = target.kind !== 'foreign'
-  const editingEmail = value === 'user:email'
-  const editingPassword = value === 'user:password'
-
+  // 'user' is this section's prefix (dialogTarget.ts). Any `user:` value is a
+  // dead link now: strip it once; a sibling's is never touched.
+  const isOwn = parseDialogTarget('user', value).kind !== 'foreign'
   useEffect(() => {
-    if (!isOwn || editingEmail || editingPassword) return
-    clear()
-  }, [value, isOwn, editingEmail, editingPassword, clear])
+    if (isOwn) clear()
+  }, [value, isOwn, clear])
+
+  const [emailCurrent, setEmailCurrent] = useState('')
+  const [passwordCurrent, setPasswordCurrent] = useState('')
+  const [passwordNew, setPasswordNew] = useState('')
+  const [passwordRepeat, setPasswordRepeat] = useState('')
+
+  function emptyPasswords() {
+    setEmailCurrent('')
+    setPasswordCurrent('')
+    setPasswordNew('')
+    setPasswordRepeat('')
+  }
 
   return (
-    <section className="flex flex-col gap-3">
+    // Independent sections a hairline apart, spaced as the golongan screen's (#319).
+    <section className="flex flex-col gap-6">
       <div className="flex flex-col gap-1">
         <SectionLabel level={1}>{text.heading}</SectionLabel>
         {user && <p className="text-sm break-all text-muted-foreground">{text.body(user.email)}</p>}
@@ -76,80 +94,85 @@ export default function User() {
       ) : loadState.status === 'error' || user === null ? (
         loadState.error && <ErrorState error={loadState.error} onRetry={() => void loadRun(getUser)} />
       ) : (
-        <div className="flex gap-3">
-          <Button type="button" variant="outline" size="lg" className="flex-1 justify-center" onClick={() => open('user:email')}>
-            {text.changeEmail}
-          </Button>
-          <Button type="button" variant="outline" size="lg" className="flex-1 justify-center" onClick={() => open('user:password')}>
-            {text.changePassword}
-          </Button>
-        </div>
+        <>
+          <section aria-label={text.email.title} className="flex flex-col gap-3">
+            <SectionLabel>{text.email.title}</SectionLabel>
+            <EmailForm
+              currentEmail={user.email}
+              current={emailCurrent}
+              setCurrent={setEmailCurrent}
+              onChanged={(updated) => {
+                void loadRun(() => Promise.resolve(updated), { silent: true })
+                emptyPasswords()
+                toast.success(text.email.success)
+              }}
+            />
+          </section>
+
+          <SectionDivider />
+
+          <section aria-label={text.password.title} className="flex flex-col gap-3">
+            <SectionLabel>{text.password.title}</SectionLabel>
+            <PasswordForm
+              current={passwordCurrent}
+              setCurrent={setPasswordCurrent}
+              next={passwordNew}
+              setNext={setPasswordNew}
+              repeat={passwordRepeat}
+              setRepeat={setPasswordRepeat}
+              onChanged={() => {
+                emptyPasswords()
+                toast.success(text.password.success)
+              }}
+            />
+          </section>
+        </>
       )}
-
-      <Dialog
-        open={editingEmail && user !== null}
-        onOpenChange={(next) => {
-          if (!next) close()
-        }}
-      >
-        <DialogContent closeLabel={copy.common.close}>
-          <DialogHeader>
-            <DialogTitle>{text.email.title}</DialogTitle>
-          </DialogHeader>
-          <EmailForm
-            onChanged={(updated) => {
-              void loadRun(() => Promise.resolve(updated), { silent: true })
-              toast.success(text.email.success)
-              close()
-            }}
-          />
-        </DialogContent>
-      </Dialog>
-
-      <Dialog
-        open={editingPassword && user !== null}
-        onOpenChange={(next) => {
-          if (!next) close()
-        }}
-      >
-        <DialogContent closeLabel={copy.common.close}>
-          <DialogHeader>
-            <DialogTitle>{text.password.title}</DialogTitle>
-          </DialogHeader>
-          <PasswordForm
-            onChanged={() => {
-              toast.success(text.password.success)
-              close()
-            }}
-          />
-        </DialogContent>
-      </Dialog>
     </section>
   )
 }
 
-// The forms live inside DialogContent, which Radix mounts only while the
-// dialog is open: every opening starts from empty fields and no stale error,
-// with nothing to reset by hand.
-
-function EmailForm({ onChanged }: { onChanged: (user: AuthUser) => void }) {
+function EmailForm({
+  currentEmail,
+  current,
+  setCurrent,
+  onChanged,
+}: {
+  currentEmail: string
+  current: string
+  setCurrent: (value: string) => void
+  onChanged: (user: AuthUser) => void
+}) {
   // changeEmail answers a lost response with a plain connection error
   // (lib/auth.ts, plainConnectionError), never write_outcome_unknown, so
   // there is no unknown outcome to re-read for.
   const [state, run] = useWrite<AuthUser>(null)
   const [email, setEmail] = useState('')
-  const [current, setCurrent] = useState('')
   const demo = useDemoMode()
 
   const busy = state.status === 'loading'
+  const trimmed = email.trim()
+  // The server stores the address lowercased; an address that differs only in
+  // case is the same one, and saving it would sign the other devices out for nothing.
+  const same = trimmed.toLowerCase() === currentEmail.toLowerCase()
+  const ready = !demo && !busy && trimmed !== '' && !same && current !== ''
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault()
-    if (demo || email.trim() === '' || current === '') return
+    if (!ready) return
     void run(async () => {
-      const updated = await changeEmail(email, current)
-      onChanged(updated)
-      return updated
+      try {
+        const updated = await changeEmail(email, current)
+        setEmail('')
+        onChanged(updated)
+        return updated
+      } catch (err) {
+        if (hasCode(err, 'wrong_current_password')) {
+          setCurrent('')
+          focusField('user-email-current')
+        }
+        throw err
+      }
     })
   }
 
@@ -179,21 +202,32 @@ function EmailForm({ onChanged }: { onChanged: (user: AuthUser) => void }) {
       <p className="text-sm text-muted-foreground">{text.email.note}</p>
       {demo && <p className="text-sm text-attention-text">{text.email.demoLocked}</p>}
       {state.status === 'error' && state.error && <ErrorState error={state.error} />}
-      <DialogFooter className="mt-1">
-        <Button type="submit" size="lg" disabled={demo || busy || email.trim() === '' || current === ''}>
-          {busy ? text.email.saving : text.email.save}
-        </Button>
-      </DialogFooter>
+      <Button type="submit" size="lg" className="self-end" disabled={!ready}>
+        {busy ? text.email.saving : text.email.save}
+      </Button>
     </form>
   )
 }
 
-function PasswordForm({ onChanged }: { onChanged: () => void }) {
-  // Nothing on the card shows the password, so there is nothing to re-read.
+function PasswordForm({
+  current,
+  setCurrent,
+  next,
+  setNext,
+  repeat,
+  setRepeat,
+  onChanged,
+}: {
+  current: string
+  setCurrent: (value: string) => void
+  next: string
+  setNext: (value: string) => void
+  repeat: string
+  setRepeat: (value: string) => void
+  onChanged: () => void
+}) {
+  // Nothing on the page shows the password, so there is nothing to re-read.
   const [state, run] = useWrite<void>(null)
-  const [current, setCurrent] = useState('')
-  const [next, setNext] = useState('')
-  const [repeat, setRepeat] = useState('')
   const [localError, setLocalError] = useState<'short' | 'mismatch' | null>(null)
   const demo = useDemoMode()
 
@@ -218,7 +252,15 @@ function PasswordForm({ onChanged }: { onChanged: () => void }) {
     setLocalError(null)
 
     void run(async () => {
-      await changePassword(next, current)
+      try {
+        await changePassword(next, current)
+      } catch (err) {
+        if (hasCode(err, 'wrong_current_password')) {
+          setCurrent('')
+          focusField('user-password-current')
+        }
+        throw err
+      }
       onChanged()
     })
   }
@@ -270,11 +312,9 @@ function PasswordForm({ onChanged }: { onChanged: () => void }) {
         </p>
       )}
       {state.status === 'error' && state.error && <ErrorState error={state.error} />}
-      <DialogFooter className="mt-1">
-        <Button type="submit" size="lg" disabled={demo || busy || current === '' || next === '' || repeat === ''}>
-          {busy ? text.password.saving : text.password.save}
-        </Button>
-      </DialogFooter>
+      <Button type="submit" size="lg" className="self-end" disabled={demo || busy || current === '' || next === '' || repeat === ''}>
+        {busy ? text.password.saving : text.password.save}
+      </Button>
     </form>
   )
 }

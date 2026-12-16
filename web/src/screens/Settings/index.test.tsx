@@ -247,18 +247,29 @@ describe('a Pengaturan sub-page', () => {
 
 describe('old ?edit= links', () => {
   it.each([
-    ['fund:name', '/settings/fund'],
-    ['fund:time_zone', '/settings/fund'],
     ['location:new', '/settings/locations'],
     ['location:1', '/settings/locations'],
     ['pass-through:new', '/settings/pass-through'],
     ['tier:new', '/settings/dues-tiers'],
     ['report:pdf', '/settings/report'],
-    ['user:email', '/settings/account'],
   ])('sends ?edit=%s to %s, parameter kept', async (value, path) => {
     vi.stubGlobal('fetch', stubSettings())
     renderAt(`/settings?edit=${value}`)
     await waitFor(() => expect(where()).toBe(`${path}?edit=${value}`))
+  })
+
+  // Fund and account are forms now (ADR-055): the redirect lands on the page,
+  // which drops the parameter, so no dialog opens and the address is clean.
+  it.each([
+    ['fund:name', '/settings/fund'],
+    ['fund:time_zone', '/settings/fund'],
+    ['user:email', '/settings/account'],
+    ['user:password', '/settings/account'],
+  ])('sends ?edit=%s to %s and the page drops the parameter', async (value, path) => {
+    vi.stubGlobal('fetch', stubSettings())
+    renderAt(`/settings?edit=${value}`)
+    await waitFor(() => expect(where()).toBe(path))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('leaves a value no section owns on the index', async () => {
