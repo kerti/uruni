@@ -99,7 +99,7 @@ func (a *api) listOffsiteBackups(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), offsiteCallTimeout)
 	defer cancel()
-	objects, err := store.List(ctx, offsite.ListOptions{})
+	objects, err := store.List(ctx, offsite.ListOptions{Prefix: backup.RemoteNamePrefix})
 	if err != nil {
 		a.answerBucketUnreachable(w, r, err)
 		return

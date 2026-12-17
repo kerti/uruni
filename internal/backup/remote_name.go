@@ -6,6 +6,13 @@ import (
 	"strings"
 )
 
+// RemoteNamePrefix narrows every listing of the off-site bucket to what this app
+// writes: every dump name starts with it. A bucket shared with another app's files
+// then costs no extra pages and nothing toward the client's key cap (#976). Foreign
+// files and the connection-test object are ignored by ParseRemoteName whether or
+// not they match; the prefix saves work, it is not the filter.
+const RemoteNamePrefix = "uruni-"
+
 // remoteGenerationPattern matches an off-site object's name (ADR-053, "The remote
 // object's name carries a key generation"): `<dump name without .zip>.k<N>.zip.age`.
 var remoteGenerationPattern = regexp.MustCompile(`^(.+)\.k([1-9][0-9]{0,8})\.zip\.age$`)

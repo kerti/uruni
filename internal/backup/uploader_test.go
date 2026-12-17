@@ -265,8 +265,8 @@ func TestCatchUpUploadsWhatTheBucketLacksNewestFirst(t *testing.T) {
 	if got := f.remote.putKeys(); !slices.Equal(got, want) {
 		t.Fatalf("Put order = %v, want newest first and not the one the bucket holds: %v", got, want)
 	}
-	if f.remote.lastPrefx != remoteListPrefix {
-		t.Errorf("listing prefix = %q, want %q", f.remote.lastPrefx, remoteListPrefix)
+	if f.remote.lastPrefx != RemoteNamePrefix {
+		t.Errorf("listing prefix = %q, want %q", f.remote.lastPrefx, RemoteNamePrefix)
 	}
 	f.noTemps()
 

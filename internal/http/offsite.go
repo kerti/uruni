@@ -290,7 +290,7 @@ func (a *api) highestGeneration(ctx context.Context, s offsite.Settings) (int, e
 	}
 	ctx, cancel := context.WithTimeout(ctx, offsiteCallTimeout)
 	defer cancel()
-	objects, err := store.List(ctx, offsite.ListOptions{})
+	objects, err := store.List(ctx, offsite.ListOptions{Prefix: backup.RemoteNamePrefix})
 	if err != nil {
 		return 0, err
 	}

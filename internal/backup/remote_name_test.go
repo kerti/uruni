@@ -1,6 +1,10 @@
 package backup
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 func TestParseRemoteName(t *testing.T) {
 	t.Parallel()
@@ -91,5 +95,16 @@ func TestBuildRemoteNameRefusesWhatParseRemoteNameWouldIgnore(t *testing.T) {
 		if key, ok := BuildRemoteName(name, 1); ok {
 			t.Errorf("BuildRemoteName(%q, 1) = %q, want a refusal", name, key)
 		}
+	}
+}
+
+// Every name this app writes falls under the listing prefix, or a prefixed
+// listing would miss it and the catch-up would upload it again forever (#976).
+func TestBuildRemoteNameStartsWithTheListingPrefix(t *testing.T) {
+	t.Parallel()
+	name := BuildDumpName(time.Date(2026, 10, 2, 0, 30, 0, 0, time.UTC), "Asia/Makassar", KindDaily, 2, "0123456789abcdef")
+	key, ok := BuildRemoteName(name, 1)
+	if !ok || !strings.HasPrefix(key, RemoteNamePrefix) {
+		t.Fatalf("BuildRemoteName(%q, 1) = %q, %v; want a key starting with %q", name, key, ok, RemoteNamePrefix)
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/kerti/uruni/internal/auth"
+	"github.com/kerti/uruni/internal/backup"
 	"github.com/kerti/uruni/internal/ledger"
 	"github.com/kerti/uruni/internal/offsite"
 	"github.com/kerti/uruni/internal/store"
@@ -49,6 +50,8 @@ type fakeBucket struct {
 	putErr  error
 	objects map[string][]byte
 	calls   []string
+	// prefixes is every prefix List was asked for. keys are listed whatever it is.
+	prefixes []string
 	// listGate, when set, holds every List until it is closed or the request ends.
 	listGate chan struct{}
 }
@@ -75,6 +78,13 @@ func (b *fakeBucket) record(call string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.calls = append(b.calls, call)
+}
+
+// listedPrefixes joins every prefix List was asked for, for a one-line comparison.
+func (b *fakeBucket) listedPrefixes() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return strings.Join(b.prefixes, ",")
 }
 
 func (b *fakeBucket) called(call string) int {
@@ -120,6 +130,9 @@ func (b *fakeBucket) Get(_ context.Context, key string) (*offsite.Object, error)
 
 func (b *fakeBucket) List(ctx context.Context, opts offsite.ListOptions) ([]offsite.ObjectInfo, error) {
 	b.record("list")
+	b.mu.Lock()
+	b.prefixes = append(b.prefixes, opts.Prefix)
+	b.mu.Unlock()
 	if b.listGate != nil {
 		select {
 		case <-b.listGate:
@@ -527,6 +540,10 @@ func TestOffsiteKeyGenerationFirstSave(t *testing.T) {
 			}
 			if n := f.bucket.called("list"); n != 1 {
 				t.Errorf("the bucket was listed %d times, want once", n)
+			}
+			// Only this app's names: another app's files cost no pages (#976).
+			if f.bucket.listedPrefixes() != backup.RemoteNamePrefix {
+				t.Errorf("listed with prefixes %q, want only %q", f.bucket.listedPrefixes(), backup.RemoteNamePrefix)
 			}
 			// It lists the bucket the new settings name, with the new keys.
 			if len(f.built) != 1 || f.built[0].Bucket != "uruni-backups" || f.built[0].AccessKey != ofAccessKey || f.built[0].SecretKey != ofSecretKey {

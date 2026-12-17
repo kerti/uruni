@@ -27,11 +27,6 @@ import (
 // files and never touches the database: a slow upload cannot hold the one
 // connection ADR-004 gives the app.
 
-// remoteListPrefix narrows the bucket listing to what this app writes: every dump
-// name starts with it. Foreign files and the connection-test object are ignored by
-// ParseRemoteName whether or not they match.
-const remoteListPrefix = "uruni-"
-
 // The kinds of result a "Cadangkan sekarang" run ends with.
 const (
 	ResultNothingNew       = "nothing_new"       // (a) unchanged, and the newest dump is already off-site
@@ -450,7 +445,7 @@ func (u *Uploader) catchUp(ctx context.Context) runResult {
 	}
 
 	started := time.Now()
-	objects, err := store.List(ctx, offsite.ListOptions{Prefix: remoteListPrefix})
+	objects, err := store.List(ctx, offsite.ListOptions{Prefix: RemoteNamePrefix})
 	if err != nil {
 		return u.failCall(ctx, res, "", "ListObjectsV2", started, err)
 	}
