@@ -424,6 +424,10 @@ func TestOffsiteBackupsListKeepsTheHighestGenerationAndIgnoresForeignNames(t *te
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET = %d %s", rec.Code, rec.Body.String())
 	}
+	// Only this app's names are listed: another app's files cost no pages (#976).
+	if len(f.sized.prefixes) != 1 || f.sized.prefixes[0] != backup.RemoteNamePrefix {
+		t.Errorf("listed with prefixes %q, want one listing of %q", f.sized.prefixes, backup.RemoteNamePrefix)
+	}
 	got := decodeInto[offsiteBackupsResponse](t, rec)
 	if got.Status != "ready" {
 		t.Errorf("status = %q, want ready", got.Status)
