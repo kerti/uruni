@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
 import { ClockCounterClockwise, GearSix, House, Plus, SignOut, Users } from '@phosphor-icons/react'
-import { Link, NavLink } from 'react-router'
+import { Link, useLocation } from 'react-router'
 
 import AppVersion from '@/components/AppVersion'
 import { LogoMark } from '@/components/Logo'
@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import ErrorState from '@/components/states/ErrorState'
 import { useBannerSlot } from '@/components/states/bannerSlot'
 import { copy } from '@/copy/id'
+import { activeTab } from '@/lib/activeTab'
 import { logout } from '@/lib/auth'
 import { useWrite } from '@/lib/useApi'
 
@@ -17,12 +18,12 @@ import { useWrite } from '@/lib/useApi'
  * raised slot. Riwayat's icon is a clock, not a money glyph: Design-System.md
  * rules those out as imagery. */
 const navItems = [
-  { to: '/', icon: House, label: copy.shell.nav.home, end: true, primary: false },
-  { to: '/history', icon: ClockCounterClockwise, label: copy.shell.nav.history, end: false, primary: false },
+  { to: '/', icon: House, label: copy.shell.nav.home, primary: false },
+  { to: '/history', icon: ClockCounterClockwise, label: copy.shell.nav.history, primary: false },
   // Plus, not CirclePlus: the circle is already drawn around it.
-  { to: '/record', icon: Plus, label: copy.shell.nav.record, end: false, primary: true },
-  { to: '/members', icon: Users, label: copy.shell.nav.members, end: false, primary: false },
-  { to: '/settings', icon: GearSix, label: copy.shell.nav.settings, end: false, primary: false },
+  { to: '/record', icon: Plus, label: copy.shell.nav.record, primary: true },
+  { to: '/members', icon: Users, label: copy.shell.nav.members, primary: false },
+  { to: '/settings', icon: GearSix, label: copy.shell.nav.settings, primary: false },
 ] as const
 
 /**
@@ -77,6 +78,10 @@ export default function Shell({
   children: ReactNode
 }) {
   const [state, run] = useWrite<void>(null)
+  const current = activeTab(
+    useLocation().pathname,
+    navItems.map(({ to }) => to),
+  )
 
   useEffect(() => {
     if (state.status === 'success') onLoggedOut()
@@ -188,51 +193,49 @@ export default function Shell({
         className="fixed inset-x-0 bottom-0 z-20 border-t border-border pb-[env(safe-area-inset-bottom)] bar-glass"
       >
         <ul className="mx-auto flex w-full max-w-xl items-stretch">
-          {navItems.map(({ to, icon: Icon, label, end, primary }) => (
-            <li key={to} className="flex-1">
-              {/* NavLink, not a Button: these are destinations, and the
-                  active state has to come from the URL rather than from
-                  anything Shell remembers - a deep link and a back button
-                  must both land on the right tab. `end` on "/" only, so
-                  home does not read as active on every other route. Riwayat
-                  has no `end` so it stays current across every /history/*
-                  tab, same reasoning. */}
-              <NavLink
-                to={to}
-                end={end}
-                className={({ isActive }) =>
-                  // min-h-15 with pb-2 leaves 8px over the icon row, matching
-                  // the 8px under the caption.
-                  `relative flex min-h-15 flex-col items-center justify-end gap-1 px-1 pb-2 text-[11px] leading-4 font-medium ${
-                    isActive ? 'text-primary' : 'text-muted-foreground'
-                  }`
-                }
-              >
-                {({ isActive }) => (
-                  <>
-                    {/* -top-px lays the line over the bar's own border. */}
-                    {isActive && <span aria-hidden="true" data-nav-marker className="absolute inset-x-0 -top-px h-0.5 bg-primary" />}
-                    <span className="flex h-6 items-center justify-center">
-                      {primary ? (
-                        // Inside the link, so the part above the bar is
-                        // still Catat's touch target. fab-glass (index.css)
-                        // lifts it clearly above the bar's own shadow-bar.
-                        <span
-                          data-nav-raised
-                          className="absolute -top-7 left-1/2 flex size-14 -translate-x-1/2 items-center justify-center rounded-full bg-primary text-primary-foreground fab-glass glass-rim"
-                        >
-                          <Icon aria-hidden="true" className="size-7" />
-                        </span>
-                      ) : (
-                        <Icon aria-hidden="true" className="size-6" />
-                      )}
-                    </span>
-                    <span>{label}</span>
-                  </>
-                )}
-              </NavLink>
-            </li>
-          ))}
+          {navItems.map(({ to, icon: Icon, label, primary }) => {
+            const isActive = current === to
+            return (
+              <li key={to} className="flex-1">
+                {/* A link, not a Button: these are destinations. The active
+                  tab comes from the URL (lib/activeTab), not from anything Shell
+                  remembers, so a deep link and a back button both land on
+                  the right tab; Riwayat stays current across every
+                  /history/* tab, and a screen outside the five trees lights
+                  the tab it belongs to. */}
+                <Link
+                  to={to}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={
+                    // min-h-15 with pb-2 leaves 8px over the icon row, matching
+                    // the 8px under the caption.
+                    `relative flex min-h-15 flex-col items-center justify-end gap-1 px-1 pb-2 text-[11px] leading-4 font-medium ${
+                      isActive ? 'text-primary' : 'text-muted-foreground'
+                    }`
+                  }
+                >
+                  {/* -top-px lays the line over the bar's own border. */}
+                  {isActive && <span aria-hidden="true" data-nav-marker className="absolute inset-x-0 -top-px h-0.5 bg-primary" />}
+                  <span className="flex h-6 items-center justify-center">
+                    {primary ? (
+                      // Inside the link, so the part above the bar is
+                      // still Catat's touch target. fab-glass (index.css)
+                      // lifts it clearly above the bar's own shadow-bar.
+                      <span
+                        data-nav-raised
+                        className="absolute -top-7 left-1/2 flex size-14 -translate-x-1/2 items-center justify-center rounded-full bg-primary text-primary-foreground fab-glass glass-rim"
+                      >
+                        <Icon aria-hidden="true" className="size-7" />
+                      </span>
+                    ) : (
+                      <Icon aria-hidden="true" className="size-6" />
+                    )}
+                  </span>
+                  <span>{label}</span>
+                </Link>
+              </li>
+            )
+          })}
         </ul>
       </nav>
     </div>

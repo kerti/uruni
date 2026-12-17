@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router'
 
 import Shell from '@/components/Shell'
+import { activeTab } from '@/lib/activeTab'
 import { copy } from '@/copy/id'
 
 /** Shell's footer nav uses NavLink, so every render needs a router. The
@@ -136,6 +137,38 @@ describe('Shell', () => {
     expect(nav.getByRole('link', { name: copy.shell.nav.history })).toHaveAttribute('aria-current', 'page')
     // `end` on "/" alone: home must not read as current on every route.
     expect(nav.getByRole('link', { name: copy.shell.nav.home })).not.toHaveAttribute('aria-current')
+  })
+
+  // #972: a screen outside the five tabs' trees lights the tab its back link
+  // returns to; a tab's own tree wins, and a prefix only claims whole segments.
+  it.each([
+    ['/', '/'],
+    ['/history/transactions', '/history'],
+    ['/record', '/record'],
+    ['/members', '/members'],
+    ['/settings/fund', '/settings'],
+    ['/dues-tiers', '/settings'],
+    ['/dues', '/history'],
+    ['/reimbursements/correct', '/history'],
+    ['/incidentals', '/'],
+    ['/incidentals/closed', '/'],
+    ['/reconcile', '/'],
+    ['/nowhere', null],
+  ])('lights %s as the %s tab', (pathname, tab) => {
+    expect(activeTab(pathname, ['/', '/history', '/record', '/members', '/settings'])).toBe(tab)
+  })
+
+  it('lights Pengaturan on the golongan screen, and only it', () => {
+    renderShell(
+      <Shell title="Kas RT 04" onLoggedOut={() => {}}>
+        <p>isi</p>
+      </Shell>,
+      '/dues-tiers',
+    )
+
+    const nav = within(screen.getByRole('navigation', { name: copy.shell.nav.label }))
+    expect(nav.getByRole('link', { name: copy.shell.nav.settings })).toHaveAttribute('aria-current', 'page')
+    expect(nav.getAllByRole('link').filter((link) => link.getAttribute('aria-current') === 'page')).toHaveLength(1)
   })
 
   it('posts to /api/logout and calls onLoggedOut once it succeeds', async () => {
