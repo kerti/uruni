@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"strconv"
 	"unicode"
 	"unicode/utf8"
@@ -93,6 +94,14 @@ func CiphertextLimit(maxPlain int64) int64 { return maxPlain + FramingAllowance 
 // one), shared by Encrypt and Decrypt, and so by an upload run, a restore and a
 // connection test. It is held only while scrypt runs, never while waiting on a
 // network read or a disk write. Logins keep their own gate.
+//
+// Serialising in time is not enough to bound memory (#989). scrypt.Key allocates
+// a fresh 128 MiB buffer per call and drops it on return, but the GC cycle that
+// buffer's own allocation triggers sees it live and sets the next goal at about
+// 256 MiB. Nothing else allocates enough to start a collection, so the dead
+// buffer stays until the next derivation allocates its own: two derivations, one
+// after the other, peak at twice one. Release therefore collects before it frees
+// the slot, so the next holder starts from a heap without the old buffer.
 var scryptSlot = make(chan struct{}, 1)
 
 func acquireSlot(ctx context.Context) (release func(), err error) {
@@ -103,7 +112,10 @@ func acquireSlot(ctx context.Context) (release func(), err error) {
 	}
 	select {
 	case scryptSlot <- struct{}{}:
-		return func() { <-scryptSlot }, nil
+		return func() {
+			runtime.GC()
+			<-scryptSlot
+		}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
