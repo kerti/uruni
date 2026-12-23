@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { WarningCircle } from '@phosphor-icons/react'
 
 import ErrorState from '@/components/states/ErrorState'
@@ -14,26 +14,11 @@ import { copy } from '@/copy/id'
 import type { ApiError } from '@/lib/api'
 import { useDemoMode } from '@/lib/demoMode'
 import { errorText, hasCode, type ErrorMessages } from '@/lib/errorCopy'
-import {
-  OFFSITE_POLL_MS,
-  backupNowOffsite,
-  categoryText,
-  runCategoryText,
-  getOffsite,
-  getOffsiteStatus,
-  removeOffsite,
-  saveOffsite,
-  testOffsite,
-} from '@/lib/offsite'
-import type { OffsiteButtonResult, OffsiteSettings, OffsiteTestResult } from '@/lib/offsite'
+import { categoryText, getOffsite, removeOffsite, saveOffsite, testOffsite } from '@/lib/offsite'
+import type { OffsiteSettings, OffsiteTestResult } from '@/lib/offsite'
 import { useApi, useWrite } from '@/lib/useApi'
 
 const text = copy.settings.offsite
-
-/** What the line under the buttons says about Cadangkan sekarang. */
-type NowLine = { kind: 'running' } | { kind: 'already_pending' } | { kind: 'not_set_up' } | { kind: 'result'; result: OffsiteButtonResult }
-
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 /** Words for a failed save: a 400 names its field; an unreachable bucket says so, then why. */
 function saveMessages(error: ApiError): ErrorMessages {
@@ -60,57 +45,12 @@ export default function Offsite() {
   const [testResult, setTestResult] = useState<OffsiteTestResult | null>(null)
   const [testState, testRun] = useWrite<OffsiteTestResult>(null)
   const [removing, setRemoving] = useState(false)
-  const [nowLine, setNowLine] = useState<NowLine | null>(null)
-  const [nowState, nowRun] = useWrite<null>(null)
-  const mounted = useRef(true)
   const demo = useDemoMode()
   const toast = useToast()
 
   useEffect(() => {
     void loadRun(getOffsite)
   }, [loadRun])
-
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
-
-  /**
-   * Cadangkan sekarang: ask, then read the status until the run has ended. A
-   * button result is this press's only if it differs from the one on file before
-   * the press (its `at` is the server's clock, so no comparison with ours); with
-   * nothing pending or running and nothing new three reads in a row, stop quietly.
-   */
-  async function backupNow() {
-    setNowLine(null)
-    const baseline = (await getOffsiteStatus()).button?.at ?? null
-    const { state } = await backupNowOffsite()
-    if (state === 'not_set_up') {
-      setNowLine({ kind: 'not_set_up' })
-      return
-    }
-    setNowLine({ kind: state === 'already_pending' ? 'already_pending' : 'running' })
-    let idle = 0
-    while (mounted.current) {
-      await sleep(OFFSITE_POLL_MS)
-      if (!mounted.current) return
-      const st = await getOffsiteStatus()
-      if (st.pending || st.running) {
-        idle = 0
-        continue
-      }
-      if (st.button && st.button.at !== baseline) {
-        setNowLine({ kind: 'result', result: st.button })
-        return
-      }
-      if (++idle >= 3) {
-        setNowLine(null)
-        return
-      }
-    }
-  }
 
   const settings = loadState.data ?? null
 
@@ -121,7 +61,6 @@ export default function Offsite() {
   }
 
   const testing = testState.status === 'loading'
-  const sending = nowState.status === 'loading'
 
   return (
     <section className="flex flex-col gap-3">
@@ -149,40 +88,23 @@ export default function Offsite() {
 
           {demo && <p className="text-sm text-attention-text">{copy.common.errors.demo_offsite_locked}</p>}
 
-          <div className="flex gap-3">
-            <Button
-              type="button"
-              variant="outline"
-              size="lg"
-              className="flex-1 justify-center"
-              disabled={demo || testing || settings.status === 'off'}
-              onClick={() => {
-                setTestResult(null)
-                void testRun(async () => {
-                  const result = await testOffsite()
-                  setTestResult(result)
-                  return result
-                })
-              }}
-            >
-              {testing ? text.testing : text.test}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="lg"
-              className="flex-1 justify-center"
-              disabled={demo || sending || settings.status === 'off'}
-              onClick={() =>
-                void nowRun(async () => {
-                  await backupNow()
-                  return null
-                })
-              }
-            >
-              {text.backupNow}
-            </Button>
-          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="lg"
+            className="w-full justify-center"
+            disabled={demo || testing || settings.status === 'off'}
+            onClick={() => {
+              setTestResult(null)
+              void testRun(async () => {
+                const result = await testOffsite()
+                setTestResult(result)
+                return result
+              })
+            }}
+          >
+            {testing ? text.testing : text.test}
+          </Button>
           {settings.status !== 'off' && (
             <Button
               type="button"
@@ -208,8 +130,6 @@ export default function Offsite() {
             </p>
           )}
           {testState.status === 'error' && testState.error && <ErrorState error={testState.error} />}
-          {nowLine && <NowLineView line={nowLine} />}
-          {nowState.status === 'error' && nowState.error && <ErrorState error={nowState.error} />}
         </>
       )}
 
@@ -228,44 +148,6 @@ export default function Offsite() {
         </DialogContent>
       </Dialog>
     </section>
-  )
-}
-
-function NowLineView({ line }: { line: NowLine }) {
-  if (line.kind === 'running' || line.kind === 'already_pending') {
-    return (
-      <p role="status" className="text-sm text-muted-foreground">
-        {line.kind === 'running' ? text.backupNowRunning : text.backupNowAlreadyPending}
-      </p>
-    )
-  }
-  if (line.kind === 'not_set_up') {
-    return (
-      <p role="status" className="text-sm text-muted-foreground">
-        {categoryText('not_configured')}
-      </p>
-    )
-  }
-  const { result, category } = line.result
-  if (result === 'failed') {
-    return (
-      <p role="alert" className="flex items-start gap-2 text-sm text-attention-text">
-        <WarningCircle aria-hidden="true" className="mt-0.5 shrink-0" />
-        <span>
-          {text.backupNowFailed} {runCategoryText(category)} {text.backupNowRetry}
-        </span>
-      </p>
-    )
-  }
-  const words = {
-    nothing_new: text.backupNowNothingNew,
-    uploaded_existing: text.backupNowUploadedExisting,
-    uploaded_fresh: text.backupNowUploadedFresh,
-  }[result]
-  return (
-    <p role="status" className="text-sm text-success-text">
-      {words}
-    </p>
   )
 }
 

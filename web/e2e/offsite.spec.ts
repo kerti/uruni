@@ -6,7 +6,8 @@ import { startFakeS3, type FakeS3 } from './fake-s3'
 import { openSettingsPage } from './settingsNav'
 
 // Off-site backups (ADR-053): Pengaturan's "Cadangan di luar server" pointed at a
-// fake S3 on loopback (e2e/fake-s3.ts), then Tes koneksi and Cadangkan sekarang.
+// fake S3 on loopback (e2e/fake-s3.ts), then Tes koneksi there and Cadangkan sekarang
+// on the Cadangan card (ADR-056 moved the button off the off-site card).
 // What only the real server proves: the settings file is written, the connection
 // test round-trips an encrypted probe through the S3 client, and the uploader puts
 // an age-locked dump in the bucket. Serial, one story on the seeded fixture.
@@ -19,7 +20,8 @@ const text = copy.settings.offsite
 const bucket = 'kas-uji'
 const firstPassphrase = 'frasa-sandi-uji-coba'
 const secondPassphrase = 'frasa-sandi-pengganti'
-const successLines = [text.backupNowUploadedFresh, text.backupNowUploadedExisting, text.backupNowNothingNew]
+const backups = copy.settings.backup
+const successLines = [backups.backupNowUploadedFresh, backups.backupNowUploadedExisting, backups.backupNowNothingNew]
 
 test.describe('off-site backups', () => {
   test.describe.configure({ mode: 'serial' })
@@ -34,8 +36,7 @@ test.describe('off-site backups', () => {
   })
 
   const offsiteCard = (page: Page): Locator => page.locator('section').filter({ has: page.getByLabel(text.endpointLabel) })
-  const backupCard = (page: Page): Locator =>
-    page.locator('section').filter({ has: page.getByRole('button', { name: copy.settings.backup.download }) })
+  const backupCard = (page: Page): Locator => page.locator('section').filter({ has: page.getByRole('button', { name: backups.download }) })
   const dumps = () => s3.keys().filter((key) => key.endsWith('.zip.age'))
 
   test('saves the settings and tests the connection', async ({ page }) => {
@@ -45,6 +46,13 @@ test.describe('off-site backups', () => {
 
     // Nothing set up: no off-site line on the Cadangan card.
     await expect(backupCard(page).getByText(copy.settings.backup.offsiteLabel)).toHaveCount(0)
+    // ...and the button is there anyway: without off-site storage its answer is the POST's own.
+    await backupCard(page).getByRole('button', { name: backups.backupNow, exact: true }).click()
+    await expect(
+      backupCard(page)
+        .getByText(backups.backupNowCreated, { exact: true })
+        .or(backupCard(page).getByText(backups.backupNowUnchanged, { exact: true })),
+    ).toBeVisible()
     await openSettingsPage(page, 'offsite')
 
     const card = offsiteCard(page)
@@ -65,13 +73,13 @@ test.describe('off-site backups', () => {
     expect(s3.keys()).toContain('uruni-connection-test.age')
   })
 
-  test('Cadangkan sekarang puts a locked dump in the bucket and the Cadangan card says so', async ({ page }) => {
+  test('Cadangkan sekarang on the Cadangan card puts a locked dump in the bucket and says so', async ({ page }) => {
     await logIn(page)
     await page.goto('/')
-    await openSettingsPage(page, 'offsite')
+    await openSettingsPage(page, 'backup')
 
-    const card = offsiteCard(page)
-    await card.getByRole('button', { name: text.backupNow, exact: true }).click()
+    const card = backupCard(page)
+    await card.getByRole('button', { name: backups.backupNow, exact: true }).click()
 
     const line = card
       .getByRole('status')
@@ -79,9 +87,8 @@ test.describe('off-site backups', () => {
     await expect(line).toBeVisible({ timeout: 30_000 })
     await expect.poll(() => dumps().length).toBeGreaterThan(0)
 
-    await openSettingsPage(page, 'backup')
-    await expect(backupCard(page).getByText(copy.settings.backup.offsiteLabel)).toBeVisible()
-    await expect(backupCard(page).getByText(/^Terakhir terkirim /)).toBeVisible()
+    await expect(card.getByText(copy.settings.backup.offsiteLabel)).toBeVisible()
+    await expect(card.getByText(/^Terakhir terkirim /)).toBeVisible()
   })
 
   test('restores a bucket backup that the stored passphrase no longer opens, asking for the old one', async ({ page }) => {

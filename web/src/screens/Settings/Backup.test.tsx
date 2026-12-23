@@ -2,6 +2,8 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { DemoMode } from '@/lib/demoMode'
+
 import Backup from '@/screens/Settings/Backup'
 import { copy } from '@/copy/id'
 import { formatIsoDate } from '@/lib/dates'
@@ -71,6 +73,7 @@ function stubFetch(overrides: {
   offsite?: () => Response
   offsiteStatus?: () => Response
   offsiteBackups?: () => Response
+  createBackup?: () => Response
   restoreInspectOffsite?: (init: RequestInit | undefined) => Response
 }) {
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -83,6 +86,10 @@ function stubFetch(overrides: {
       return Promise.resolve((overrides.offsiteBackups ?? (() => jsonResponse({ status: 'ready', items: [] })))())
     if (url.startsWith('/api/restore/inspect-offsite/'))
       return Promise.resolve((overrides.restoreInspectOffsite ?? (() => jsonResponse(stagedPreview)))(init))
+    if (url === '/api/backups' && init?.method === 'POST') {
+      if (!overrides.createBackup) throw new Error('stubFetch: unexpected POST /api/backups - pass it its own response')
+      return Promise.resolve(overrides.createBackup())
+    }
     if (url === '/api/backups') return Promise.resolve((overrides.list ?? emptyListResponse)())
     if (url.startsWith('/api/restore/inspect-stored/')) {
       return Promise.resolve((overrides.restoreInspectStored ?? (() => jsonResponse(stagedPreview)))())
@@ -573,5 +580,252 @@ describe('Settings backup card - the bucket list', () => {
     expect(await within(dialog).findByText(formatIsoDate('2026-09-30'))).toBeInTheDocument()
     expect(within(dialog).getByLabelText(copy.restoreConfirm.passwordLabel)).toBeInTheDocument()
     expect(within(dialog).queryByLabelText(text.passphraseLabel)).toBeNull()
+  })
+})
+
+describe('Settings backup card - Cadangkan sekarang', () => {
+  const ready = () => jsonResponse({ status: 'ready' })
+  const manualName = 'uruni-20261001-120000-manual-fv1-dddddddddddd.zip'
+  const manualEntry = {
+    name: manualName,
+    date: '2026-10-01',
+    kind: 'manual',
+    format_version: 1,
+    is_current_format: true,
+    can_restore: true,
+    size_bytes: 4096,
+  } satisfies StoredBackup
+  const dailyEntry = { ...manualEntry, name: 'uruni-20261001-030000-daily-fv1-eeeeeeeeeeee.zip', kind: 'daily' } satisfies StoredBackup
+  const press = async () => userEvent.click(await screen.findByRole('button', { name: text.backupNow }))
+  const calls = (fetchMock: ReturnType<typeof stubFetch>, path: string, method = 'GET') =>
+    fetchMock.mock.calls.filter(([input, init]) => requestURL(input) === path && (init?.method ?? 'GET') === method)
+
+  it('sits on the Cadangan card, beside the download, whether or not off-site is set up', async () => {
+    stubFetch({})
+    render(<Backup />)
+    expect(await screen.findByRole('button', { name: text.backupNow })).toBeEnabled()
+    expect(screen.getByRole('button', { name: text.download })).toBeInTheDocument()
+  })
+
+  it('without off-site, a 201 says a new backup was made, and lists it with the manual label', async () => {
+    let made = false
+    const fetchMock = stubFetch({
+      createBackup: () => {
+        made = true
+        return jsonResponse(manualEntry, 201)
+      },
+      list: () => jsonResponse(made ? [manualEntry, dailyEntry] : [dailyEntry]),
+    })
+    render(<Backup />)
+    await screen.findByText(text.kindDaily)
+
+    await press()
+
+    expect(await screen.findByText(text.backupNowCreated)).toBeInTheDocument()
+    expect(calls(fetchMock, '/api/backups', 'POST')).toHaveLength(1)
+    const rows = await screen.findAllByRole('listitem')
+    expect(rows).toHaveLength(2)
+    expect(within(rows[0]).getByText(text.kindManual)).toBeInTheDocument()
+    expect(
+      within(rows[0]).getByRole('button', { name: text.restoreRowAria(text.kindManual, formatIsoDate('2026-10-01')) }),
+    ).toBeInTheDocument()
+    expect(
+      within(rows[0]).getByRole('button', { name: text.downloadRowAria(text.kindManual, formatIsoDate('2026-10-01')) }),
+    ).toBeInTheDocument()
+    // With no off-site, no result is waited for and the line is the POST's own answer.
+    expect(screen.queryByText(text.backupNowRunning)).toBeNull()
+  })
+
+  it('without off-site, a 200 says nothing changed', async () => {
+    stubFetch({ createBackup: () => jsonResponse(dailyEntry, 200), list: () => jsonResponse([dailyEntry]) })
+    render(<Backup />)
+    await press()
+    expect(await screen.findByText(text.backupNowUnchanged)).toBeInTheDocument()
+    expect(screen.queryByText(text.backupNowCreated)).toBeNull()
+    expect(screen.getByRole('button', { name: text.backupNow })).toBeEnabled()
+  })
+
+  it('disables the button while the press waits for the scheduler', async () => {
+    let answer: (r: Response) => void = () => {}
+    const pending = new Promise<Response>((resolve) => (answer = resolve))
+    const fetchMock = stubFetch({})
+    const base = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation((input, init) =>
+      requestURL(input) === '/api/backups' && init?.method === 'POST' ? pending : base(input, init),
+    )
+    render(<Backup />)
+    await press()
+    expect(screen.getByRole('button', { name: text.backupNow })).toBeDisabled()
+    answer(jsonResponse(dailyEntry, 200))
+    expect(await screen.findByText(text.backupNowUnchanged)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: text.backupNow })).toBeEnabled()
+  })
+
+  it('is open in the demo: the press is allowed there', async () => {
+    stubFetch({ createBackup: () => jsonResponse(manualEntry, 201), list: () => jsonResponse([manualEntry]) })
+    render(
+      <DemoMode.Provider value={true}>
+        <Backup />
+      </DemoMode.Provider>,
+    )
+    expect(await screen.findByRole('button', { name: text.backupNow })).toBeEnabled()
+    await press()
+    expect(await screen.findByText(text.backupNowCreated)).toBeInTheDocument()
+  })
+
+  it('a dump that could not be written shows the shared error state with the code copy, and a retry', async () => {
+    let attempts = 0
+    stubFetch({
+      createBackup: () => {
+        attempts++
+        return attempts === 1 ? jsonResponse({ error: { code: 'backup_write_failed', message: 'x' } }, 500) : jsonResponse(manualEntry, 201)
+      },
+    })
+    render(<Backup />)
+    await press()
+    expect(await screen.findByText(common.errors.backup_write_failed)).toBeInTheDocument()
+    expect(screen.queryByText(text.backupNowCreated)).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: common.retry }))
+    expect(await screen.findByText(text.backupNowCreated)).toBeInTheDocument()
+  })
+
+  describe('with off-site storage set up', () => {
+    /** The status as the press leaves it: pending for `pendingReads` reads, then `after`. */
+    function scripted(pendingReads: number, after: Partial<OffsiteStatus>) {
+      const state = { pressed: false, reads: 0 }
+      return {
+        state,
+        status: () => {
+          if (!state.pressed) return jsonResponse(blankStatus)
+          state.reads++
+          return jsonResponse(state.reads <= pendingReads ? { ...blankStatus, pending: true } : { ...blankStatus, ...after })
+        },
+      }
+    }
+
+    it.each([
+      ['uploaded_fresh', text.backupNowUploadedFresh],
+      ['uploaded_existing', text.backupNowUploadedExisting],
+      ['nothing_new', text.backupNowNothingNew],
+    ] as const)(
+      'waits for pending to clear, then shows %s from the status',
+      async (result, words) => {
+        const s = scripted(2, { button: { result, at: '2026-12-01T02:00:00Z' } })
+        const fetchMock = stubFetch({
+          offsite: ready,
+          offsiteStatus: s.status,
+          createBackup: () => {
+            s.state.pressed = true
+            return jsonResponse(manualEntry, 201)
+          },
+        })
+        render(<Backup />)
+        await press()
+
+        expect(await screen.findByText(text.backupNowRunning)).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: text.backupNow })).toBeDisabled()
+        expect(await screen.findByText(words, undefined, { timeout: 6000 })).toBeInTheDocument()
+        expect(screen.queryByText(text.backupNowRunning)).toBeNull()
+        // The POST's own answer is not shown in its place, and no status was read before it
+        // as a baseline: the first status read of the press is after the POST.
+        expect(screen.queryByText(text.backupNowCreated)).toBeNull()
+        const order = fetchMock.mock.calls.map(([input, init]) => `${init?.method ?? 'GET'} ${requestURL(input)}`)
+        expect(order.indexOf('POST /api/backups')).toBeGreaterThan(-1)
+        expect(screen.getByRole('button', { name: text.backupNow })).toBeEnabled()
+      },
+      15000,
+    )
+
+    it('a result that is already there when the press is answered is shown at once', async () => {
+      const s = scripted(0, { button: { result: 'uploaded_fresh', at: '2026-12-01T02:00:00Z' } })
+      stubFetch({
+        offsite: ready,
+        offsiteStatus: s.status,
+        createBackup: () => {
+          s.state.pressed = true
+          return jsonResponse(manualEntry, 201)
+        },
+      })
+      render(<Backup />)
+      await press()
+      expect(await screen.findByText(text.backupNowUploadedFresh)).toBeInTheDocument()
+      expect(screen.queryByText(text.backupNowRunning)).toBeNull()
+    })
+
+    it('a failed run says so, names the category and promises a retry', async () => {
+      const s = scripted(1, { button: { result: 'failed', category: 'access_denied', at: '2026-12-01T02:00:00Z' } })
+      stubFetch({
+        offsite: ready,
+        offsiteStatus: s.status,
+        createBackup: () => {
+          s.state.pressed = true
+          return jsonResponse(manualEntry, 201)
+        },
+      })
+      render(<Backup />)
+      await press()
+      const alert = await screen.findByRole('alert', undefined, { timeout: 5000 })
+      expect(alert).toHaveTextContent(`${text.backupNowFailed} ${copy.settings.offsite.categories.access_denied} ${text.backupNowRetry}`)
+    }, 15000)
+
+    it('a failed run uses its own wording where the test sentence would mislead', async () => {
+      const s = scripted(0, { button: { result: 'failed', category: 'not_found', at: '2026-12-01T02:00:00Z' } })
+      stubFetch({
+        offsite: ready,
+        offsiteStatus: s.status,
+        createBackup: () => {
+          s.state.pressed = true
+          return jsonResponse(manualEntry, 201)
+        },
+      })
+      render(<Backup />)
+      await press()
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent(copy.settings.offsite.runCategories.not_found)
+    })
+
+    it('falls back to the press answer when the status cannot be read, without an error on this card', async () => {
+      const fetchMock = stubFetch({
+        offsite: ready,
+        createBackup: () => jsonResponse(manualEntry, 201),
+      })
+      const base = fetchMock.getMockImplementation()!
+      let pressed = false
+      fetchMock.mockImplementation((input, init) => {
+        if (init?.method === 'POST') pressed = true
+        if (pressed && requestURL(input) === '/api/offsite/status') return Promise.reject(new TypeError('network down'))
+        return base(input, init)
+      })
+      render(<Backup />)
+      await press()
+      expect(await screen.findByText(text.backupNowCreated)).toBeInTheDocument()
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+  })
+})
+
+describe('Settings backup card - the manual kind in the bucket list', () => {
+  it('labels a manual dump in the bucket as manual', async () => {
+    stubFetch({
+      offsite: () => jsonResponse({ status: 'ready' }),
+      offsiteBackups: () =>
+        jsonResponse({
+          status: 'ready',
+          items: [
+            {
+              name: 'uruni-20261001-120000-manual-fv1-dddddddddddd.zip',
+              date: '2026-10-01',
+              kind: 'manual',
+              format_version: 1,
+              is_current_format: true,
+              can_restore: true,
+              size_bytes: 2048,
+              key_generation: 1,
+            },
+          ] satisfies OffsiteBackup[],
+        }),
+    })
+    render(<Backup />)
+    expect(await screen.findByText(text.kindManual)).toBeInTheDocument()
   })
 })

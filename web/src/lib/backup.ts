@@ -5,7 +5,7 @@
 // (lib/api.ts), which throws the same ApiError apiFetch does. The list call
 // is plain JSON, so a plain apiFetch.
 
-import { apiFetch, fetchBlob, saveBlob } from '@/lib/api'
+import { UPLOAD_TIMEOUT_MS, apiFetch, apiFetchWithStatus, fetchBlob, plainConnectionError, saveBlob } from '@/lib/api'
 import { todayISODate } from '@/lib/dates'
 
 /** One dump GET /api/backups lists (backupListItem) - date and format_version
@@ -14,7 +14,7 @@ import { todayISODate } from '@/lib/dates'
 export interface StoredBackup {
   name: string
   date: string // YYYY-MM-DD, in the zone the dump's name is stamped in
-  kind: 'daily' | 'pre-restore'
+  kind: 'daily' | 'manual' | 'pre-restore'
   format_version: number
   /** Written in the format this build writes. An older one is labelled. */
   is_current_format: boolean
@@ -27,6 +27,22 @@ export interface StoredBackup {
 /** GET /api/backups - every server-side dump, newest first. */
 export function listStoredBackups(): Promise<StoredBackup[]> {
   return apiFetch<StoredBackup[]>('/api/backups')
+}
+
+/**
+ * POST /api/backups, "Cadangkan sekarang" (ADR-056): the server's scheduler writes a
+ * manual dump when the fund changed since the newest daily or manual one. `created` is
+ * true for the 201 (a dump was written) and false for the 200 (nothing had changed, so
+ * `backup` is the newest dump). The same with or without off-site storage. It waits
+ * while a zip is written, so it gets the long write timeout a file upload does.
+ */
+export async function createBackup(): Promise<{ created: boolean; backup: StoredBackup }> {
+  // A press that loses its answer is a connection error, not an uncertain save: the next
+  // press asks the scheduler again and the change check decides whether anything is written.
+  const { status, body } = await apiFetchWithStatus<StoredBackup>('/api/backups', { method: 'POST', timeoutMs: UPLOAD_TIMEOUT_MS }).catch(
+    plainConnectionError,
+  )
+  return { created: status === 201, backup: body }
 }
 
 /**

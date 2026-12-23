@@ -563,7 +563,7 @@ func TestDumpRetentionAndListingNeverSeeSnapshots(t *testing.T) {
 	t.Parallel()
 	dir, snapshots, _ := fillDir(t)
 
-	if err := applyRetention(dir, 1, 1); err != nil {
+	if err := applyRetention(dir, 1, 1, 1); err != nil {
 		t.Fatalf("applyRetention() = %v", err)
 	}
 	for _, n := range snapshots {

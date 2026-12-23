@@ -104,10 +104,13 @@ type Deps struct {
 	// OffsiteSave writes the settings file. nil is offsite.SaveSettings; tests
 	// inject a failure at a step of the atomic write.
 	OffsiteSave func(dir string, s offsite.Settings) error
-	// Offsite is the uploader (ADR-053): "Cadangkan sekarang" asks it for a run and
-	// the status line and /healthz read what it knows. nil is no uploader: the
-	// button answers "not set up" and the status is blank.
+	// Offsite is the uploader (ADR-053): the status line and /healthz read what it
+	// knows, and a press that arms a tick marks itself pending on it. nil is no
+	// uploader: the status is blank.
 	Offsite OffsiteRunner
+	// Backups is how "Cadangkan sekarang" reaches the scheduler's goroutine (ADR-056).
+	// nil is no scheduler: the press answers an error.
+	Backups BackupPresser
 }
 
 // New builds the router over the embedded SPA assets.
@@ -176,6 +179,7 @@ func New(d Deps) http.Handler {
 		offsiteSave:     d.OffsiteSave,
 		offsiteMu:       newCtxLock(),
 		offsiteRunner:   d.Offsite,
+		presses:         d.Backups,
 	}
 	if a.offsiteStore == nil {
 		a.offsiteStore = newOffsiteClient
@@ -275,7 +279,7 @@ func lastDumpIn(backupDir string) func() (time.Time, bool) {
 // offsiteHealth fills the two off-site fields when off-site backups are set up:
 // the settings file is read on each probe (a small file, and the answer must follow
 // a save or a removal at once) and an absent, unusable or switched-off one leaves
-// both out; an unusable one sets offsite to needs_attention instead. last_daily_dump_at is a directory listing, no file opened;
+// both out; an unusable one sets offsite to needs_attention instead. last_daily_dump_at is a directory listing, no file opened, and since ADR-056 it counts manual dumps too (daily and manual are what uploads, so equality with last_offsite_at still means the newest dump is off-site);
 // last_offsite_at is what the uploader last learned from the bucket, absent until
 // its first run has listed it.
 func offsiteHealth(settingsDir, backupDir string, runner OffsiteRunner) func(*health) {
@@ -291,7 +295,7 @@ func offsiteHealth(settingsDir, backupDir string, runner OffsiteRunner) func(*he
 		if s.IsEmpty() {
 			return
 		}
-		if at, ok := backup.NewestDailyDump(backupDir); ok {
+		if at, ok := backup.NewestUploadableDump(backupDir); ok {
 			h.LastDailyDumpAt = &at
 		}
 		if runner == nil {

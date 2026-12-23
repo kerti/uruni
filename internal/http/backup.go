@@ -10,6 +10,7 @@ package http
 // directory, which is why they are separate from the singular /api/backup.
 
 import (
+	"context"
 	"errors"
 	"io"
 	"io/fs"
@@ -56,7 +57,7 @@ func (a *api) resolveStoredBackupPath(name string) (string, bool) {
 type backupListItem struct {
 	Name            string `json:"name"`
 	Date            string `json:"date"` // YYYY-MM-DD, in the zone the dump's name is stamped in
-	Kind            string `json:"kind"` // "daily" | "pre-restore"
+	Kind            string `json:"kind"` // "daily" | "manual" | "pre-restore"
 	FormatVersion   int64  `json:"format_version"`
 	IsCurrentFormat bool   `json:"is_current_format"` // written by this build's format; false for an older one
 	// CanRestore is true for any format the importer can read or upgrade
@@ -82,24 +83,97 @@ func (a *api) listBackups(w http.ResponseWriter, r *http.Request) {
 	// getBalances and backup.buildDocument's slices).
 	items := make([]backupListItem, 0, len(dumps))
 	for _, d := range dumps {
-		info, err := os.Stat(filepath.Join(a.backupDir, d.Name))
+		item, err := a.backupItem(d)
 		if err != nil {
 			a.log(r).Error("statting backup", "name", d.Name, "error", err)
 			writeAPIError(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
 			return
 		}
-		items = append(items, backupListItem{
-			Name:            d.Name,
-			Date:            d.When.Format("2006-01-02"), // the name's own date, in the zone it names
-			Kind:            string(d.Kind),
-			FormatVersion:   d.FormatVersion,
-			IsCurrentFormat: d.FormatVersion == backup.FormatVersion,
-			CanRestore:      backup.CanUpgradeFormat(d.FormatVersion),
-			SizeBytes:       info.Size(),
-		})
+		items = append(items, item)
 	}
 
 	writeJSON(w, http.StatusOK, items)
+}
+
+// backupItem is one dump's wire shape, the one GET /api/backups lists and
+// POST /api/backups answers with.
+func (a *api) backupItem(d backup.DumpInfo) (backupListItem, error) {
+	info, err := os.Stat(filepath.Join(a.backupDir, d.Name))
+	if err != nil {
+		return backupListItem{}, err
+	}
+	return backupListItem{
+		Name:            d.Name,
+		Date:            d.When.Format("2006-01-02"), // the name's own date, in the zone it names
+		Kind:            string(d.Kind),
+		FormatVersion:   d.FormatVersion,
+		IsCurrentFormat: d.FormatVersion == backup.FormatVersion,
+		CanRestore:      backup.CanUpgradeFormat(d.FormatVersion),
+		SizeBytes:       info.Size(),
+	}, nil
+}
+
+// BackupPresser is what POST /api/backups needs of the scheduler (backup.Presses).
+type BackupPresser interface {
+	// Press asks the scheduler's goroutine for a tick and waits for how it ended. onArm
+	// runs only if this press armed a new tick rather than joining one that has not yet
+	// started, and is told that tick's id.
+	Press(ctx context.Context, onArm func(id int)) (backup.PressOutcome, error)
+}
+
+// createBackup is POST /api/backups, "Cadangkan sekarang" (ADR-056). It takes no body
+// and no password. It writes no dump itself: it asks the scheduler's goroutine for a
+// tick and waits for how that tick ended (the one-writer rule, ADR-053). Presses that
+// arrive before that tick has started share it and its answer; one that arrives once
+// it has started gets a tick of its own, since the first may have checked for changes
+// before the newest entry.
+//
+//   - 201 with the new dump's entry: the fund changed since the newest daily or
+//     manual dump, and a manual dump was written.
+//   - 200 with the newest dump's entry: nothing changed, nothing was written.
+//   - 500 backup_write_failed: the dump could not be written. Logged as a tick
+//     failure is, and never the off-site failure line's business.
+//
+// The answer is the same with or without off-site storage; with it set, the press also
+// marks itself pending on the uploader, and the card reads the outcome from
+// GET /api/offsite/status. If the client goes away, the tick and the upload after it
+// still finish.
+func (a *api) createBackup(w http.ResponseWriter, r *http.Request) {
+	if a.presses == nil {
+		a.log(r).Error("a backup was asked for but no scheduler is wired")
+		writeAPIError(w, http.StatusInternalServerError, "backup_write_failed", "The backup could not be written.")
+		return
+	}
+	var onArm func(id int)
+	if a.offsiteRunner != nil && a.offsiteSetUp() {
+		onArm = a.offsiteRunner.PressRequested
+	}
+	out, err := a.presses.Press(r.Context(), onArm)
+	switch {
+	case r.Context().Err() != nil:
+		// Nobody is left to answer. The tick finishes on its own.
+		return
+	case err != nil:
+		// The tick's own error was logged where it happened (the scheduler), without
+		// the request's ID; this line ties the failure to the press.
+		a.log(r).Error("backup press failed", "error", err)
+		writeAPIError(w, http.StatusInternalServerError, "backup_write_failed", "The backup could not be written.")
+		return
+	}
+	item, err := a.backupItem(out.Dump)
+	if err == nil && out.Dump.Name == "" {
+		err = errors.New("the tick answered with no dump")
+	}
+	if err != nil {
+		a.log(r).Error("statting the backup a press answered with", "name", out.Dump.Name, "error", err)
+		writeAPIError(w, http.StatusInternalServerError, "backup_write_failed", "The backup could not be written.")
+		return
+	}
+	status := http.StatusOK
+	if out.Wrote {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, item)
 }
 
 // downloadStoredBackup is GET /api/backups/{name}: streams one written dump

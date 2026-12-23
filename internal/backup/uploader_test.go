@@ -41,8 +41,9 @@ const (
 // the size and hash the caller promised.
 type fakeRemote struct {
 	mu        sync.Mutex
-	keys      []string // what List returns
-	puts      []string // the keys Put was called with, in order
+	keys      []string             // what List returns
+	modified  map[string]time.Time // LastModified per key; absent is the zero time
+	puts      []string             // the keys Put was called with, in order
 	objects   map[string][]byte
 	listCalls int
 	lastPrefx string
@@ -102,10 +103,10 @@ func (r *fakeRemote) List(_ context.Context, opts offsite.ListOptions) ([]offsit
 	defer r.mu.Unlock()
 	out := make([]offsite.ObjectInfo, 0, len(r.keys))
 	for _, k := range r.keys {
-		out = append(out, offsite.ObjectInfo{Key: k})
+		out = append(out, offsite.ObjectInfo{Key: k, LastModified: r.modified[k]})
 	}
 	for k := range r.objects { // a bucket lists what it was sent
-		out = append(out, offsite.ObjectInfo{Key: k})
+		out = append(out, offsite.ObjectInfo{Key: k, LastModified: r.modified[k]})
 	}
 	return out, nil
 }
@@ -133,6 +134,7 @@ type upFixture struct {
 	settings offsite.Settings
 	loadErr  error
 	built    int
+	pressID  int
 }
 
 func newUpFixture(t *testing.T) *upFixture {
@@ -209,6 +211,35 @@ func (f *upFixture) inBucket(name string, n int) {
 	f.remote.mu.Lock()
 	f.remote.keys = append(f.remote.keys, key)
 	f.remote.mu.Unlock()
+}
+
+// inBucketAt is inBucket with the object's LastModified.
+func (f *upFixture) inBucketAt(name string, n int, modified time.Time) {
+	f.t.Helper()
+	f.inBucket(name, n)
+	f.remote.mu.Lock()
+	defer f.remote.mu.Unlock()
+	if f.remote.modified == nil {
+		f.remote.modified = map[string]time.Time{}
+	}
+	f.remote.modified[f.key(name, n)] = modified
+}
+
+// clockAt fixes the uploader's clock, the one the refresh threshold and the
+// future-name clamp are read against.
+func (f *upFixture) clockAt(now time.Time) { f.u.cfg.Now = func() time.Time { return now } }
+
+// press is a "Cadangkan sekarang" press that armed a tick (Presses.Press's onArm); each
+// press gets the next id, as Presses numbers them.
+func (f *upFixture) press() {
+	f.pressID++
+	f.u.PressRequested(f.pressID)
+}
+
+// pressTickEnded is the end of the latest armed press's own tick, as the scheduler reports it.
+func (f *upFixture) pressTickEnded(r TickResult) {
+	r.Press, r.PressID = true, f.pressID
+	f.u.AfterTick(r)
 }
 
 func (f *upFixture) key(name string, n int) string {
@@ -488,7 +519,7 @@ func TestLastOffsiteIsFoundInTheListingToo(t *testing.T) {
 }
 
 // No settings, or settings that cannot be used, is the feature off: no client
-// built, no call made, nothing recorded, and a pending press is released.
+// built, no call made, nothing recorded.
 func TestUploaderDoesNothingWithoutUsableSettings(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -507,9 +538,6 @@ func TestUploaderDoesNothingWithoutUsableSettings(t *testing.T) {
 			f := newUpFixture(t)
 			f.daily(1, "aaaaaaaaaaaa")
 			tc.set(f)
-			f.u.RequestBackupNow()
-			<-f.u.runNow
-			f.u.AfterTick(TickResult{})
 
 			f.run()
 
@@ -675,24 +703,16 @@ func TestShutdownBeforeTheFirstRunReturnsAtOnce(t *testing.T) {
 	}
 }
 
-// press stands for the scheduler's side of "Cadangkan sekarang": the request leaves
-// the channel as the loop receives it, the tick runs (writing a dump or not), and
-// AfterTick follows.
-func (f *upFixture) loopReceivesPress() { <-f.u.runNow }
-
 func TestButtonResultNothingNew(t *testing.T) {
 	t.Parallel()
 	f := newUpFixture(t)
 	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
 
-	if got := f.u.RequestBackupNow(); got != RunRequested {
-		t.Fatalf("RequestBackupNow = %q", got)
-	}
+	f.press()
 	if !f.u.Status().Pending {
 		t.Error("Pending = false right after the press")
 	}
-	f.loopReceivesPress()
-	f.u.AfterTick(TickResult{})
+	f.pressTickEnded(TickResult{})
 	f.run()
 
 	st := f.u.Status()
@@ -709,9 +729,8 @@ func TestButtonResultUploadedExisting(t *testing.T) {
 	f := newUpFixture(t)
 	f.daily(1, "aaaaaaaaaaaa")
 
-	f.u.RequestBackupNow()
-	f.loopReceivesPress()
-	f.u.AfterTick(TickResult{}) // the tick wrote nothing: the fund has not changed
+	f.press()
+	f.pressTickEnded(TickResult{}) // the tick wrote nothing: the fund has not changed
 	f.run()
 
 	st := f.u.Status()
@@ -728,10 +747,9 @@ func TestButtonResultUploadedFresh(t *testing.T) {
 	f := newUpFixture(t)
 	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
 
-	f.u.RequestBackupNow()
-	f.loopReceivesPress()
+	f.press()
 	fresh := f.dump(jakartaTime(2026, 10, 1, 15, 0, 0), KindDaily, "bbbbbbbbbbbb") // the lifted tick wrote it
-	f.u.AfterTick(TickResult{WroteDump: true})
+	f.pressTickEnded(TickResult{WroteDump: true})
 	f.run()
 
 	st := f.u.Status()
@@ -749,9 +767,8 @@ func TestButtonResultFailed(t *testing.T) {
 	f.daily(1, "aaaaaaaaaaaa")
 	f.remote.putFn = func(context.Context, string, io.ReaderAt, int64) error { return accessDenied() }
 
-	f.u.RequestBackupNow()
-	f.loopReceivesPress()
-	f.u.AfterTick(TickResult{})
+	f.press()
+	f.pressTickEnded(TickResult{})
 	f.run()
 
 	st := f.u.Status()
@@ -763,48 +780,75 @@ func TestButtonResultFailed(t *testing.T) {
 	}
 }
 
-// A second press while one is pending asks for nothing and says so; once the first
-// is answered, a press is a new request.
-func TestSecondPressWhilePendingIsAnsweredAndNotQueued(t *testing.T) {
+// A press that re-arms (its predecessor's tick has ended, ADR-056) clears the last
+// button result before anything answers, and starts its own count: the run in flight
+// that was to answer the first press cannot answer the second.
+func TestAReArmedPressClearsTheButtonAndIsNotAnsweredByARunThatStartedBeforeIt(t *testing.T) {
 	t.Parallel()
 	f := newUpFixture(t)
-	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
+	f.daily(1, "aaaaaaaaaaaa")
 
-	if got := f.u.RequestBackupNow(); got != RunRequested {
-		t.Fatalf("first press = %q", got)
-	}
-	if got := f.u.RequestBackupNow(); got != RunAlreadyPending {
-		t.Fatalf("second press = %q, want already_pending", got)
-	}
-	if len(f.u.runNow) != 1 {
-		t.Errorf("RunNow holds %d requests, want 1", len(f.u.runNow))
-	}
-	f.loopReceivesPress()
-	f.u.AfterTick(TickResult{})
+	// Press 1 is answered: (b), the dump went up.
+	f.press()
+	f.pressTickEnded(TickResult{})
 	f.run()
-	if got := f.u.RequestBackupNow(); got != RunRequested {
-		t.Errorf("a press after the answer = %q, want requested", got)
+	if st := f.u.Status(); st.Button == nil || st.Button.Kind != ResultUploadedExisting {
+		t.Fatalf("setup: button = %+v", st.Button)
+	}
+
+	// Press 2 arms: the old answer goes at once, before any new one exists.
+	f.press()
+	if st := f.u.Status(); !st.Pending || st.Button != nil {
+		t.Fatalf("after a press: pending=%v button=%+v, want pending and no button", st.Pending, st.Button)
+	}
+
+	// Press 3 arrives while a run that began after press 2's tick ended is in flight:
+	// that run listed the bucket before press 3's dump existed, so it cannot answer it.
+	listing := make(chan struct{})
+	release := make(chan struct{})
+	f.remote.onList = func() {
+		close(listing)
+		<-release
+	}
+	f.pressTickEnded(TickResult{})
+	done := make(chan struct{})
+	go func() { f.run(); close(done) }()
+	<-listing
+	f.press() // re-arm mid-run
+	f.remote.mu.Lock()
+	f.remote.onList = nil
+	f.remote.mu.Unlock()
+	close(release)
+	<-done
+	if st := f.u.Status(); !st.Pending || st.Button != nil {
+		t.Fatalf("the run in flight answered a press that armed after it started: pending=%v button=%+v", st.Pending, st.Button)
+	}
+
+	// The press's own tick ends, and the run that starts after it answers.
+	f.dump(jakartaTime(2026, 10, 1, 15, 0, 0), KindManual, "bbbbbbbbbbbb")
+	f.pressTickEnded(TickResult{WroteDump: true})
+	f.run()
+	if st := f.u.Status(); st.Pending || st.Button == nil || st.Button.Kind != ResultUploadedFresh {
+		t.Errorf("the run after the tick: pending=%v button=%+v, want (c)", st.Pending, st.Button)
 	}
 }
 
-// The press arrived while an ordinary tick was running. That tick's end must not
-// answer it: "nothing new" would be said before the press's own tick had written
-// the fresh dump.
+// A tick that is not a press's never answers one, however it ends.
 func TestAnOrdinaryTicksEndDoesNotAnswerAPressThatIsStillQueued(t *testing.T) {
 	t.Parallel()
 	f := newUpFixture(t)
 	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
 
-	f.u.RequestBackupNow()      // the hourly tick is mid-flight; the request waits in the channel
+	f.press()                   // the hourly tick is mid-flight; the press waits for its own
 	f.u.AfterTick(TickResult{}) // that hourly tick ends
 	f.run()
 	if st := f.u.Status(); !st.Pending || st.Button != nil {
 		t.Fatalf("an ordinary tick answered the press: %+v button=%+v", st, st.Button)
 	}
 
-	f.loopReceivesPress() // now the loop takes the request and runs the lifted tick
-	f.dump(jakartaTime(2026, 10, 1, 15, 0, 0), KindDaily, "bbbbbbbbbbbb")
-	f.u.AfterTick(TickResult{WroteDump: true})
+	// Now the press's own tick runs and writes its manual dump.
+	f.dump(jakartaTime(2026, 10, 1, 15, 0, 0), KindManual, "bbbbbbbbbbbb")
+	f.pressTickEnded(TickResult{WroteDump: true})
 	f.run()
 	if st := f.u.Status(); st.Pending || st.Button == nil || st.Button.Kind != ResultUploadedFresh {
 		t.Fatalf("the press's own tick: %+v button=%+v, want (c)", st, st.Button)
@@ -862,62 +906,70 @@ func TestLogsCarryNoSecretFromARealClient(t *testing.T) {
 	}
 }
 
-// The whole path, scheduler and uploader joined by the hooks, on a real database:
-// the boot tick writes the day's dump and it goes up; "Cadangkan sekarang" on an
-// unchanged fund says nothing is new and sends nothing; after the fund changes the
-// same press writes a second daily dump on the same day and sends it.
+// The whole path, scheduler, presses and uploader joined by the hooks, on a real
+// database: the boot tick writes the day's dump and it goes up; "Cadangkan sekarang"
+// on an unchanged fund says nothing is new and sends nothing; after the fund changes
+// the same press writes a manual dump on the same day and sends it.
 func TestSchedulerAndUploaderTogetherServeTheButton(t *testing.T) {
 	sqlDB := newTestDB(t)
 	uploadsDir := t.TempDir()
 	buildFixture(t, sqlDB, uploadsDir)
 	f := newUpFixture(t)
+	presses := NewPresses()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		RunSchedulerWithHooks(ctx, sqlDB, uploadsDir, f.dir, testDiscardLogger(), SchedulerHooks{RunNow: f.u.RunNow(), AfterTick: f.u.AfterTick})
+		RunSchedulerWithHooks(ctx, sqlDB, uploadsDir, f.dir, testDiscardLogger(), SchedulerHooks{Presses: presses, AfterTick: f.u.AfterTick})
 	}()
 	go func() { defer wg.Done(); f.u.Run(ctx) }()
 	t.Cleanup(func() { cancel(); wg.Wait() })
 
 	idle := func() bool { st := f.u.Status(); return !st.Running && !st.Pending }
 	waitFor(t, func() bool { return len(f.remote.putKeys()) == 1 && idle() }, "the boot dump to go up")
-	if !f.u.Status().LastOffsiteAt.Equal(newestDailyWhen(t, f.dir)) {
+	if !f.u.Status().LastOffsiteAt.Equal(newestUploadableWhen(t, f.dir)) {
 		t.Errorf("LastOffsiteAt = %v, want the dump just sent", f.u.Status().LastOffsiteAt)
 	}
 
-	if got := f.u.RequestBackupNow(); got != RunRequested {
-		t.Fatalf("press = %q", got)
+	out, err := presses.Press(ctx, f.u.PressRequested)
+	if err != nil || out.Wrote || out.Dump.Kind != KindDaily {
+		t.Fatalf("press on an unchanged fund = %+v, %v, want nothing written and the daily dump", out, err)
 	}
 	waitFor(t, func() bool { st := f.u.Status(); return !st.Pending && st.Button != nil }, "the first answer")
 	if st := f.u.Status(); st.Button.Kind != ResultNothingNew || len(f.remote.putKeys()) != 1 {
 		t.Fatalf("unchanged fund: button %+v, uploads %v, want nothing new and nothing sent", st.Button, f.remote.putKeys())
 	}
-	if n, _ := localDailyDumps(f.dir); len(n) != 1 {
+	if n := dumpsOfKind(t, f.dir, KindManual); len(n) != 0 {
 		t.Fatalf("the press on an unchanged fund wrote a dump: %v", n)
 	}
 
 	changeFund(t, sqlDB)
-	f.u.RequestBackupNow()
+	out, err = presses.Press(ctx, f.u.PressRequested)
+	if err != nil || !out.Wrote || out.Dump.Kind != KindManual {
+		t.Fatalf("press on a changed fund = %+v, %v, want a manual dump", out, err)
+	}
+	if st := f.u.Status(); !st.Pending || st.Button != nil {
+		t.Errorf("the press returned before pending was set and the old answer cleared: %+v", st)
+	}
 	waitFor(t, func() bool {
 		st := f.u.Status()
 		return !st.Pending && st.Button != nil && st.Button.Kind == ResultUploadedFresh
 	}, "the second answer")
-	if n, _ := localDailyDumps(f.dir); len(n) != 2 {
-		t.Errorf("daily dumps = %v, want a second one written the same day", n)
+	if n := dumpsOfKind(t, f.dir, KindManual); len(n) != 1 {
+		t.Errorf("manual dumps = %v, want the one the press wrote", n)
 	}
-	if got := f.remote.putKeys(); len(got) != 2 {
-		t.Errorf("uploads = %v, want the fresh dump sent", got)
+	if got := f.remote.putKeys(); len(got) != 2 || got[1] != f.key(out.Dump.Name, 1) {
+		t.Errorf("uploads = %v, want the manual dump sent", got)
 	}
 }
 
-func newestDailyWhen(t *testing.T, dir string) time.Time {
+func newestUploadableWhen(t *testing.T, dir string) time.Time {
 	t.Helper()
-	at, ok := NewestDailyDump(dir)
+	at, ok := NewestUploadableDump(dir)
 	if !ok {
-		t.Fatal("no daily dump")
+		t.Fatal("no uploadable dump")
 	}
 	return at
 }
@@ -950,9 +1002,8 @@ func TestAFailedDumpWriteAnswersTheButtonFailedAndLeavesTheOffsiteLineAlone(t *t
 	f := newUpFixture(t)
 	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
 
-	f.u.RequestBackupNow()
-	f.loopReceivesPress()
-	f.u.AfterTick(TickResult{Err: errors.New("integrity check failed")})
+	f.press()
+	f.pressTickEnded(TickResult{Err: errors.New("integrity check failed")})
 	f.run()
 
 	st := f.u.Status()
@@ -967,9 +1018,8 @@ func TestAFailedDumpWriteAnswersTheButtonFailedAndLeavesTheOffsiteLineAlone(t *t
 	}
 
 	// The error belongs to that press alone: the next press starts clean.
-	f.u.RequestBackupNow()
-	f.loopReceivesPress()
-	f.u.AfterTick(TickResult{})
+	f.press()
+	f.pressTickEnded(TickResult{})
 	f.run()
 	if st := f.u.Status(); st.Button == nil || st.Button.Kind != ResultNothingNew {
 		t.Errorf("the next press = %+v, want nothing_new (the old error was carried over)", st.Button)
@@ -983,9 +1033,8 @@ func TestAnOrdinaryTicksErrorIsNotTheButtons(t *testing.T) {
 	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
 	f.u.AfterTick(TickResult{Err: errors.New("boom")}) // an hourly tick, no press yet
 
-	f.u.RequestBackupNow()
-	f.loopReceivesPress()
-	f.u.AfterTick(TickResult{})
+	f.press()
+	f.pressTickEnded(TickResult{})
 	f.run()
 
 	if st := f.u.Status(); st.Button == nil || st.Button.Kind != ResultNothingNew {
@@ -1011,15 +1060,14 @@ func TestUploadsByARunInFlightAtThePressCountForTheAnswer(t *testing.T) {
 	go func() { f.run(); close(done) }() // the hourly run
 	<-inPut
 
-	f.u.RequestBackupNow() // pressed while it uploads
+	f.press() // pressed while it uploads
 	close(release)
 	<-done
 	if st := f.u.Status(); !st.Pending || st.Button != nil {
 		t.Fatalf("the hourly run answered the press: %+v", st)
 	}
 
-	f.loopReceivesPress() // the press's own tick: nothing to write
-	f.u.AfterTick(TickResult{})
+	f.pressTickEnded(TickResult{})
 	f.run()
 
 	if st := f.u.Status(); st.Button == nil || st.Button.Kind != ResultUploadedExisting {
@@ -1034,9 +1082,8 @@ func TestUploadsBeforeThePressDoNotCountForTheAnswer(t *testing.T) {
 	f.daily(1, "aaaaaaaaaaaa")
 	f.run() // uploads it
 
-	f.u.RequestBackupNow()
-	f.loopReceivesPress()
-	f.u.AfterTick(TickResult{})
+	f.press()
+	f.pressTickEnded(TickResult{})
 	f.run()
 
 	if st := f.u.Status(); st.Button == nil || st.Button.Kind != ResultNothingNew {
@@ -1052,10 +1099,9 @@ func TestAFreshDumpThatDidNotLandAnswersFailed(t *testing.T) {
 	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
 	f.remote.putFn = func(context.Context, string, io.ReaderAt, int64) error { return accessDenied() }
 
-	f.u.RequestBackupNow()
-	f.loopReceivesPress()
+	f.press()
 	f.dump(jakartaTime(2026, 10, 1, 15, 0, 0), KindDaily, "bbbbbbbbbbbb")
-	f.u.AfterTick(TickResult{WroteDump: true})
+	f.pressTickEnded(TickResult{WroteDump: true})
 	f.run()
 
 	if st := f.u.Status(); st.Button == nil || st.Button.Kind != ResultFailed || st.Button.Category != "access_denied" {
@@ -1072,9 +1118,8 @@ func TestAPanicInTheAnsweringRunAnswersTheButtonFailed(t *testing.T) {
 	good := f.u.cfg.NewStore
 	f.u.cfg.NewStore = func(offsite.Config) (offsite.Store, error) { panic("boom") }
 
-	f.u.RequestBackupNow()
-	f.loopReceivesPress()
-	f.u.AfterTick(TickResult{})
+	f.press()
+	f.pressTickEnded(TickResult{})
 	f.run()
 
 	st := f.u.Status()
@@ -1090,9 +1135,6 @@ func TestAPanicInTheAnsweringRunAnswersTheButtonFailed(t *testing.T) {
 	if got := f.remote.putKeys(); len(got) != 1 {
 		t.Errorf("the run after the panic uploaded %v", got)
 	}
-	if got := f.u.RequestBackupNow(); got != RunRequested {
-		t.Errorf("the button stayed stuck: %q", got)
-	}
 }
 
 // A panic in a run that was not answering leaves the press waiting for its own.
@@ -1103,15 +1145,14 @@ func TestAPanicInAnotherRunLeavesThePressPending(t *testing.T) {
 	good := f.u.cfg.NewStore
 	f.u.cfg.NewStore = func(offsite.Config) (offsite.Store, error) { panic("boom") }
 
-	f.u.RequestBackupNow() // its tick has not ended
+	f.press() // its tick has not ended
 	f.run()
 	if st := f.u.Status(); !st.Pending || st.Button != nil {
 		t.Fatalf("an unrelated run's panic touched the press: %+v", st)
 	}
 
 	f.u.cfg.NewStore = good
-	f.loopReceivesPress()
-	f.u.AfterTick(TickResult{})
+	f.pressTickEnded(TickResult{})
 	f.run()
 	if st := f.u.Status(); st.Pending || st.Button == nil || st.Button.Kind != ResultUploadedExisting {
 		t.Errorf("the press's own run: %+v button=%+v", st, st.Button)
@@ -1173,31 +1214,41 @@ func TestARunNoticesAChangedDestinationAtItsStart(t *testing.T) {
 	}
 }
 
-// A removal blanks the status on the spot, a pending press included, and signals a
-// run (which finds the feature off).
-func TestSettingsChangedByARemovalBlanksTheStatus(t *testing.T) {
+// A removal blanks the status on the spot and signals a run (which finds the feature
+// off). A press that was pending is not left waiting: it is told it failed, category
+// other (ADR-056's finaliser), and the press tick that ends afterwards answers nothing.
+func TestSettingsChangedByARemovalBlanksTheStatusAndFreesAPendingPress(t *testing.T) {
 	t.Parallel()
 	f := newUpFixture(t)
 	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
 	f.run()
-	f.u.RequestBackupNow()
+	f.press()
+	f.mu.Lock()
+	saved := f.settings
+	f.mu.Unlock()
 	f.set(func(s *offsite.Settings) { *s = offsite.Settings{KeyGeneration: 1} })
 
 	f.u.SettingsChanged(offsite.Settings{KeyGeneration: 1})
 
-	st := f.u.Status()
-	if !st.LastOffsiteAt.IsZero() || st.Pending || st.Button != nil || st.Failure != nil {
+	// With nothing set any more the press is dropped, not answered (ADR-056, settled
+	// with Afloat): the status is blank, the button included.
+	if st := f.u.Status(); !st.LastOffsiteAt.IsZero() || st.Pending || st.Failure != nil || st.Button != nil {
 		t.Errorf("status after a removal = %+v, want blank", st)
 	}
 	if len(f.u.wake) != 1 {
 		t.Error("a run was not signalled")
 	}
-	// The press's request still sits in RunNow; its tick will find nothing pending.
-	<-f.u.runNow
-	f.u.AfterTick(TickResult{})
+	f.pressTickEnded(TickResult{})
 	f.run()
 	if st := f.u.Status(); st.Pending || st.Button != nil {
 		t.Errorf("a stale press answered after the removal: %+v", st)
+	}
+
+	// Setting off-site up again starts clean: no answer left over from before.
+	f.set(func(s *offsite.Settings) { *s = saved })
+	f.u.SettingsChanged(saved)
+	if st := f.u.Status(); st.Pending || st.Button != nil {
+		t.Errorf("status right after setting up again = %+v, want no button", st)
 	}
 }
 
@@ -1251,5 +1302,342 @@ func TestARunStraddlingASettingsChangeDiscardsItsFindings(t *testing.T) {
 
 	if st := f.u.Status(); !st.LastOffsiteAt.IsZero() || st.Failure != nil {
 		t.Errorf("the old destination's run wrote into the new status: %+v", st)
+	}
+}
+
+// The refresh (ADR-056, "Keep the bucket's newest copy fresh"): when the newest local
+// dump's object is more than 7 days old by LastModified, against the server's clock,
+// the run uploads it again under the same name. Nothing is refreshed before that.
+func TestCatchUpRefreshesTheNewestCopyOnlyPastSevenDays(t *testing.T) {
+	t.Parallel()
+	now := jakartaTime(2026, 10, 20, 12, 0, 0)
+	for _, tc := range []struct {
+		name    string
+		age     time.Duration
+		refresh bool
+	}{
+		{"six days", 6 * 24 * time.Hour, false},
+		{"exactly seven days", 7 * 24 * time.Hour, false},
+		{"eight days", 8 * 24 * time.Hour, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newUpFixture(t)
+			f.clockAt(now)
+			newest := f.daily(3, "cccccccccccc")
+			f.inBucketAt(newest, 1, now.Add(-tc.age))
+
+			f.run()
+
+			want := []string(nil)
+			if tc.refresh {
+				want = []string{f.key(newest, 1)}
+			}
+			if got := f.remote.putKeys(); !slices.Equal(got, want) {
+				t.Errorf("Put = %v, want %v", got, want)
+			}
+			f.noTemps()
+			if st := f.u.Status(); st.Failure != nil || !st.LastOffsiteAt.Equal(jakartaTime(2026, 10, 3, 3, 0, 0)) {
+				t.Errorf("status = %+v, want no failure and last_offsite_at from the name", st)
+			}
+		})
+	}
+}
+
+// Only the newest local dump is refreshed, whatever its kind; an older stale object is
+// left to the lifecycle rule, and a manual dump is the newest when it is.
+func TestTheRefreshIsOfTheNewestLocalDumpOnly(t *testing.T) {
+	t.Parallel()
+	now := jakartaTime(2026, 10, 20, 12, 0, 0)
+	f := newUpFixture(t)
+	f.clockAt(now)
+	old := f.daily(1, "aaaaaaaaaaaa")
+	manual := f.dump(jakartaTime(2026, 10, 2, 15, 0, 0), KindManual, "bbbbbbbbbbbb")
+	stale := now.Add(-30 * 24 * time.Hour)
+	f.inBucketAt(old, 1, stale)
+	f.inBucketAt(manual, 1, stale)
+
+	f.run()
+
+	if got, want := f.remote.putKeys(), []string{f.key(manual, 1)}; !slices.Equal(got, want) {
+		t.Errorf("Put = %v, want only the newest (the manual dump) refreshed: %v", got, want)
+	}
+}
+
+// A refresh is not an upload for the button: a press answered by a run that only
+// refreshed is still (a), nothing new.
+func TestARefreshOnlyRunAnswersNothingNew(t *testing.T) {
+	t.Parallel()
+	now := jakartaTime(2026, 10, 20, 12, 0, 0)
+	f := newUpFixture(t)
+	f.clockAt(now)
+	newest := f.daily(3, "cccccccccccc")
+	f.inBucketAt(newest, 1, now.Add(-9*24*time.Hour))
+
+	f.press()
+	f.pressTickEnded(TickResult{})
+	f.run()
+
+	if got := f.remote.putKeys(); len(got) != 1 {
+		t.Fatalf("Put = %v, want the refresh", got)
+	}
+	if st := f.u.Status(); st.Pending || st.Button == nil || st.Button.Kind != ResultNothingNew {
+		t.Errorf("button = %+v, want (a) nothing_new", st.Button)
+	}
+}
+
+// A failed refresh is a failed run, with the normal categories and failure line.
+func TestAFailedRefreshIsAFailedRun(t *testing.T) {
+	t.Parallel()
+	now := jakartaTime(2026, 10, 20, 12, 0, 0)
+	f := newUpFixture(t)
+	f.clockAt(now)
+	newest := f.daily(3, "cccccccccccc")
+	f.inBucketAt(newest, 1, now.Add(-9*24*time.Hour))
+	f.remote.putFn = func(context.Context, string, io.ReaderAt, int64) error { return accessDenied() }
+
+	f.press()
+	f.pressTickEnded(TickResult{})
+	f.run()
+
+	st := f.u.Status()
+	if st.Failure == nil || st.Failure.Category != string(offsite.CategoryAccessDenied) {
+		t.Errorf("failure = %+v, want access_denied", st.Failure)
+	}
+	if st.Button == nil || st.Button.Kind != ResultFailed || st.Button.Category != string(offsite.CategoryAccessDenied) {
+		t.Errorf("button = %+v, want failed access_denied", st.Button)
+	}
+	f.noTemps()
+}
+
+// An object with no LastModified (a provider that omits it) is left alone, not
+// refreshed on every run; and a dump that was just uploaded is not refreshed on top.
+func TestNoRefreshWithoutALastModifiedOrRightAfterAnUpload(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.clockAt(jakartaTime(2026, 10, 20, 12, 0, 0))
+	f.inBucket(f.daily(3, "cccccccccccc"), 1) // listed, LastModified zero
+	f.run()
+	if got := f.remote.putKeys(); len(got) != 0 {
+		t.Errorf("Put = %v for an object with no LastModified", got)
+	}
+
+	g := newUpFixture(t)
+	g.clockAt(jakartaTime(2026, 10, 20, 12, 0, 0))
+	g.daily(3, "cccccccccccc")
+	g.run()
+	if got := g.remote.putKeys(); len(got) != 1 {
+		t.Errorf("Put = %v, want the one upload and no refresh on top of it", got)
+	}
+}
+
+// Manual dumps upload like daily ones; pre-restore dumps never do.
+func TestManualDumpsUploadAndPreRestoreDumpsDoNot(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	manual := f.dump(jakartaTime(2026, 10, 2, 15, 0, 0), KindManual, "bbbbbbbbbbbb")
+	f.dump(jakartaTime(2026, 10, 3, 15, 0, 0), KindPreRestore, "cccccccccccc")
+
+	f.run()
+
+	if got, want := f.remote.putKeys(), []string{f.key(manual, 1)}; !slices.Equal(got, want) {
+		t.Errorf("Put = %v, want only the manual dump: %v", got, want)
+	}
+	if got := f.u.Status().LastOffsiteAt; !got.Equal(jakartaTime(2026, 10, 2, 15, 0, 0)) {
+		t.Errorf("LastOffsiteAt = %v, want the manual dump's instant", got)
+	}
+}
+
+// A name dated later than the app's clock cannot make the status claim a backup newer
+// than now, whether the object is in the bucket already or is uploaded by the run. The
+// dump itself still goes up.
+func TestAFutureDatedNameNeverMovesLastOffsiteAtPastNow(t *testing.T) {
+	t.Parallel()
+	now := jakartaTime(2026, 10, 2, 12, 0, 0)
+	f := newUpFixture(t)
+	f.clockAt(now)
+	sane := f.daily(1, "aaaaaaaaaaaa")
+	f.inBucket(sane, 1)
+	futureLocal := f.dump(jakartaTime(2026, 10, 20, 3, 0, 0), KindDaily, "bbbbbbbbbbbb")
+	futureRemote := f.dump(jakartaTime(2026, 11, 1, 3, 0, 0), KindManual, "cccccccccccc")
+	f.inBucket(futureRemote, 1)
+
+	f.run()
+
+	if got, want := f.remote.putKeys(), []string{f.key(futureLocal, 1)}; !slices.Equal(got, want) {
+		t.Errorf("Put = %v, want the future-dated local dump still uploaded: %v", got, want)
+	}
+	if got := f.u.Status().LastOffsiteAt; !got.Equal(jakartaTime(2026, 10, 1, 3, 0, 0)) {
+		t.Errorf("LastOffsiteAt = %v, want the newest name that is not later than now", got)
+	}
+	// ...and the listing still shows it for restore.
+	if rows := LatestRemoteDumps([]offsite.ObjectInfo{{Key: f.key(futureRemote, 1)}}); len(rows) != 1 {
+		t.Errorf("the future-dated dump is not listed for restore: %v", rows)
+	}
+}
+
+// The finaliser (ADR-056): a run that was to answer a press and could not read the
+// settings, found them unusable, or lost its destination mid-run answers it failed,
+// category other. pending never sticks.
+func TestARunThatCannotAnswerAPressAnswersItFailedOther(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		set  func(f *upFixture)
+	}{
+		{"unreadable settings", func(f *upFixture) { f.loadErr = errors.New("disk on fire") }},
+		{"an unusable settings file", func(f *upFixture) {
+			f.settings, f.loadErr = offsite.Settings{}, fmt.Errorf("x: %w", offsite.ErrInvalidSettings)
+		}},
+		{"settings removed", func(f *upFixture) { f.settings = offsite.Settings{KeyGeneration: 1} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newUpFixture(t)
+			f.daily(1, "aaaaaaaaaaaa")
+			f.press()
+			f.pressTickEnded(TickResult{})
+			tc.set(f)
+
+			f.run()
+
+			st := f.u.Status()
+			if st.Pending || st.Running || st.Button == nil || st.Button.Kind != ResultFailed || st.Button.Category != string(offsite.CategoryOther) {
+				t.Errorf("status = %+v button = %+v, want not pending and failed other", st, st.Button)
+			}
+		})
+	}
+}
+
+// A Save that moves the destination while the answering run is in flight answers the
+// press failed/other on the spot; the run, finding itself stale, writes nothing over it.
+func TestASaveMidRunAnswersThePressAndTheStaleRunWritesNothing(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.daily(1, "aaaaaaaaaaaa")
+	inPut := make(chan struct{})
+	release := make(chan struct{})
+	f.remote.putFn = func(context.Context, string, io.ReaderAt, int64) error {
+		close(inPut)
+		<-release
+		return nil
+	}
+	f.press()
+	f.pressTickEnded(TickResult{})
+	done := make(chan struct{})
+	go func() { f.run(); close(done) }()
+	<-inPut
+
+	f.set(func(s *offsite.Settings) { s.Bucket = "another-bucket" })
+	f.mu.Lock()
+	changed := f.settings
+	f.mu.Unlock()
+	f.u.SettingsChanged(changed)
+	close(release)
+	<-done
+
+	st := f.u.Status()
+	if st.Pending || st.Running || st.Button == nil || st.Button.Kind != ResultFailed || st.Button.Category != string(offsite.CategoryOther) {
+		t.Errorf("status = %+v button = %+v, want the press answered failed other", st, st.Button)
+	}
+	if !st.LastOffsiteAt.IsZero() || st.Failure != nil {
+		t.Errorf("the stale run wrote into the new destination's status: %+v", st)
+	}
+}
+
+// Press 2 armed while press 1's tick was still running (ADR-056): that tick's end is
+// not press 2's. The uploader ignores it, so press 2 is answered from its own tick, by a
+// run that starts after it.
+func TestTheUploaderIgnoresAStaleTicksAfterTickAndAnswersTheSecondPressFromItsOwn(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
+
+	f.press() // press 1 arms, and its tick begins
+	f.press() // press 2 arms while that tick runs
+	if f.pressID != 2 {
+		t.Fatalf("setup: pressID = %d", f.pressID)
+	}
+
+	// Press 1's tick ends, having seen the fund as it was: nothing written.
+	f.u.AfterTick(TickResult{Press: true, PressID: 1})
+	f.run()
+	if st := f.u.Status(); !st.Pending || st.Button != nil {
+		t.Fatalf("press 1's tick answered press 2: pending=%v button=%+v, want still pending", st.Pending, st.Button)
+	}
+	if len(f.remote.putKeys()) != 0 {
+		t.Fatalf("uploads = %v", f.remote.putKeys())
+	}
+
+	// Press 2's own tick writes the entry made meanwhile, and the next run answers (c).
+	f.dump(jakartaTime(2026, 10, 1, 15, 0, 0), KindManual, "bbbbbbbbbbbb")
+	f.pressTickEnded(TickResult{WroteDump: true})
+	f.run()
+	if st := f.u.Status(); st.Pending || st.Button == nil || st.Button.Kind != ResultUploadedFresh {
+		t.Errorf("press 2 from its own tick: pending=%v button=%+v, want (c) uploaded_fresh", st.Pending, st.Button)
+	}
+}
+
+// The same when the stale tick's end arrives after the second press's own tick has been
+// answered for: it changes nothing.
+func TestAStaleTicksAfterTickArrivingLateChangesNothing(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
+	f.press()
+	f.press()
+	f.pressTickEnded(TickResult{})
+	f.run()
+	answered := *f.u.Status().Button
+
+	f.u.AfterTick(TickResult{Press: true, PressID: 1, WroteDump: true})
+	f.run()
+	if st := f.u.Status(); st.Pending || st.Button == nil || *st.Button != answered {
+		t.Errorf("a stale tick end moved the answer: %+v", st.Button)
+	}
+}
+
+// A re-arm keeps what the earlier presses did (ADR-056, settled with Afloat): press 1's
+// tick wrote a dump, press 2 re-armed before any run answered, and press 2's own tick
+// found nothing new. The answer is still (c), whichever order press 1's tick ended in.
+func TestARearmKeepsTheDumpAnEarlierPressWrote(t *testing.T) {
+	t.Parallel()
+	for _, endsAfterRearm := range []bool{false, true} {
+		f := newUpFixture(t)
+		f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
+		f.press()
+		f.dump(jakartaTime(2026, 10, 1, 15, 0, 0), KindManual, "bbbbbbbbbbbb")
+		if !endsAfterRearm {
+			f.pressTickEnded(TickResult{WroteDump: true})
+		}
+		f.press()
+		if endsAfterRearm {
+			f.u.AfterTick(TickResult{Press: true, PressID: 1, WroteDump: true})
+		}
+		f.pressTickEnded(TickResult{})
+		f.run()
+		if st := f.u.Status(); st.Pending || st.Button == nil || st.Button.Kind != ResultUploadedFresh {
+			t.Errorf("endsAfterRearm=%v: pending=%v button=%+v, want (c) uploaded_fresh", endsAfterRearm, st.Pending, st.Button)
+		}
+	}
+}
+
+// The refresh skips a dump dated later than now (ADR-056, the same clamp as
+// last_offsite_at): the newest dump not in the future is the one kept fresh.
+func TestTheRefreshSkipsAFutureDatedDump(t *testing.T) {
+	t.Parallel()
+	now := jakartaTime(2026, 10, 20, 12, 0, 0)
+	f := newUpFixture(t)
+	f.clockAt(now)
+	current := f.daily(2, "aaaaaaaaaaaa")
+	future := f.dump(jakartaTime(2026, 11, 30, 12, 0, 0), KindManual, "cccccccccccc")
+	stale := now.Add(-30 * 24 * time.Hour)
+	f.inBucketAt(current, 1, stale)
+	f.inBucketAt(future, 1, stale)
+
+	f.run()
+
+	if got, want := f.remote.putKeys(), []string{f.key(current, 1)}; !slices.Equal(got, want) {
+		t.Errorf("Put = %v, want the newest dump not in the future refreshed: %v", got, want)
 	}
 }

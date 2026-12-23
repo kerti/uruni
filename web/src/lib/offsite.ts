@@ -30,11 +30,8 @@ export interface OffsiteInput {
 
 export type OffsiteTestResult = { ok: true } | { ok: false; category: string }
 
-/** How POST /api/offsite/backup-now answered (200 in every case): the run was asked
- * for, an earlier press is still going, or there is nothing set up to send to. */
-export type BackupNowState = 'requested' | 'already_pending' | 'not_set_up'
-
-/** How a "Cadangkan sekarang" run ended. `category` comes only with `failed`. */
+/** How the upload run a "Cadangkan sekarang" press started ended (POST /api/backups, ADR-056).
+ * `category` comes only with `failed`. */
 export interface OffsiteButtonResult {
   result: 'nothing_new' | 'uploaded_existing' | 'uploaded_fresh' | 'failed'
   category?: string
@@ -52,7 +49,7 @@ export interface OffsiteStatus {
   failure: { category: string; since: string; at: string } | null
 }
 
-/** How often the status is read while a run is pending or running. */
+/** How often the status is read while a press waits for its result, or a run is going. */
 export const OFFSITE_POLL_MS = 1000
 
 const json = { 'Content-Type': 'application/json' }
@@ -72,11 +69,6 @@ export function testOffsite(): Promise<OffsiteTestResult> {
 
 export function getOffsiteStatus(): Promise<OffsiteStatus> {
   return apiFetch<OffsiteStatus>('/api/offsite/status')
-}
-
-/** Asks for a run and returns at once; the outcome is read from the status. */
-export function backupNowOffsite(): Promise<{ state: BackupNowState }> {
-  return apiFetch<{ state: BackupNowState }>('/api/offsite/backup-now', { method: 'POST' }).catch(plainConnectionError)
 }
 
 /** An RFC 3339 instant as the fund's day and time of day ("1 Oktober 2026 pukul 13.42 WIB"). */
@@ -110,7 +102,7 @@ export function runCategoryText(category: string | undefined): string {
 export interface OffsiteBackup {
   name: string
   date: string
-  kind: 'daily' | 'pre-restore'
+  kind: 'daily' | 'manual' | 'pre-restore'
   format_version: number
   is_current_format: boolean
   can_restore: boolean

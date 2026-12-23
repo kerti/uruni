@@ -44,8 +44,10 @@ func (a *api) refuseInDemo(next http.Handler) http.Handler {
 	})
 }
 
-// refuseOffsiteInDemo refuses the off-site backup settings' three writes, and the
-// "Cadangkan sekarang" press that sits beside them, in the demo (ADR-053): its
+// refuseOffsiteInDemo refuses the off-site backup settings' three writes in the
+// demo (ADR-053). "Cadangkan sekarang" is not among them since ADR-056: with no
+// off-site storage possible, a press only ever writes a local manual dump, bounded
+// by its three slots. The demo's
 // login is published, so any visitor could otherwise make the server send
 // requests to an address of their choosing, and the test's two encryptions would
 // run scrypt at 128 MiB on a small machine. A sibling of

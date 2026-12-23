@@ -4,6 +4,7 @@
   "account_inactive",
   "already_registered",
   "amount_too_large",
+  "backup_write_failed",
   "check_violation",
   "cross_origin_request",
   "date_out_of_range",

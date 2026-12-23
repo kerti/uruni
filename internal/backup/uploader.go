@@ -27,6 +27,12 @@ import (
 // files and never touches the database: a slow upload cannot hold the one
 // connection ADR-004 gives the app.
 
+// refreshAfter is how old the bucket's copy of the newest dump may get, by its
+// LastModified against this server's clock, before a run uploads it again under the
+// same name (ADR-056, "Keep the bucket's newest copy fresh"). With the lifecycle rule
+// at 30 days or more (SELF-HOSTING.md) that leaves the operator at least 23 days.
+const refreshAfter = 7 * 24 * time.Hour
+
 // The kinds of result a "Cadangkan sekarang" run ends with.
 const (
 	ResultNothingNew       = "nothing_new"       // (a) unchanged, and the newest dump is already off-site
@@ -61,24 +67,14 @@ type OffsiteStatus struct {
 	Pending bool
 	// Button is how the last button run ended, nil when none has since the start.
 	Button *ButtonResult
-	// LastOffsiteAt is the instant of the newest daily dump the bucket is known to
-	// hold under the current key generation, uploaded by a run or found in its
-	// listing. The zero time when none is known.
+	// LastOffsiteAt is the instant of the newest daily or manual dump the bucket is
+	// known to hold under the current key generation, uploaded by a run or found in
+	// its listing, read from the dump's name and never from LastModified. A name dated
+	// later than the app's clock is ignored. The zero time when none is known.
 	LastOffsiteAt time.Time
 	// Failure is the current failure streak, nil when the last run ended well.
 	Failure *OffsiteFailure
 }
-
-// RequestOutcome is what asking for a button run answered.
-type RequestOutcome string
-
-// The two answers to RequestBackupNow.
-const (
-	// RunRequested: the scheduler has been asked for a tick and the run follows.
-	RunRequested RequestOutcome = "requested"
-	// RunAlreadyPending: an earlier press has not finished; nothing new was asked.
-	RunAlreadyPending RequestOutcome = "already_pending"
-)
 
 // UploaderConfig is everything an Uploader needs from outside.
 type UploaderConfig struct {
@@ -101,17 +97,15 @@ type UploaderConfig struct {
 	Now func() time.Time
 }
 
-// Uploader copies every daily dump the bucket lacks to the bucket, encrypted.
-// Run is its goroutine; AfterTick and RunNow() are what it hangs on the scheduler;
-// RequestBackupNow and Status are the HTTP layer's.
+// Uploader copies every daily and manual dump the bucket lacks to the bucket,
+// encrypted. Run is its goroutine; AfterTick is what it hangs on the scheduler;
+// PressRequested and Status are the HTTP layer's.
 type Uploader struct {
 	cfg UploaderConfig
 
 	// wake holds one remembered signal: one that arrives while a run is in
 	// progress is not lost and not queued twice, the run goes again when it ends.
 	wake chan struct{}
-	// runNow is the scheduler's RunNow, one slot.
-	runNow chan struct{}
 
 	// encrypt is offsite.Encrypt; a test swaps in one that does not spend a
 	// 128 MiB scrypt derivation per call.
@@ -120,20 +114,28 @@ type Uploader struct {
 	mu      sync.Mutex
 	running bool
 	pending bool // a press waits for its result
-	// tickDone is set when the press's own tick has finished: the next run answers
-	// the press. tickWrote and tickErr are how that tick ended.
+	// pressGen is the id of the latest press that armed a tick (Presses numbers them in
+	// arming order). AfterTick takes only that tick's end as the press's, and a run
+	// answers only the press that was pending when it started: if another armed meanwhile, the run's view of the
+	// bucket predates that press's own dump, and it cannot say (a) or (c) truthfully.
+	pressGen int
+	// tickDone is set when the press's own tick has finished: the next run to start
+	// answers the press. tickWrote and tickErr are how that tick ended.
 	tickDone  bool
 	tickWrote bool
 	tickErr   error
+	// streakWrote is set when a press re-arms while an earlier one is still
+	// pending and an earlier press's tick wrote a dump: the answer keeps it, so a
+	// second press after a first that wrote is still (c) (ADR-056, settled with
+	// Afloat). pressUploads likewise counts from the first press of the streak.
+	streakWrote bool
 	// pressUploads counts the uploads made since the press, by whichever run made
 	// them: an hourly run that was in flight when the button was pressed and sent the
 	// backlog still makes the answer "sent", not "nothing new".
 	pressUploads int
-	// answering is true while the run in flight is the one that answers the press.
-	answering bool
-	button    *ButtonResult
-	lastAt    time.Time
-	failure   *OffsiteFailure
+	button       *ButtonResult
+	lastAt       time.Time
+	failure      *OffsiteFailure
 	// fingerprint names the destination everything above was learned about (see
 	// destinationFingerprint); epoch counts the resets, so a run that straddles one
 	// does not write what it learned about the old destination into the new state.
@@ -168,26 +170,26 @@ func NewUploader(cfg UploaderConfig) *Uploader {
 		dir := cfg.SettingsDir
 		cfg.LoadSettings = func() (offsite.Settings, error) { return offsite.LoadSettings(dir) }
 	}
-	return &Uploader{cfg: cfg, wake: make(chan struct{}, 1), runNow: make(chan struct{}, 1), encrypt: offsite.Encrypt}
+	return &Uploader{cfg: cfg, wake: make(chan struct{}, 1), encrypt: offsite.Encrypt}
 }
-
-// RunNow is the channel for SchedulerHooks.RunNow.
-func (u *Uploader) RunNow() <-chan struct{} { return u.runNow }
 
 // AfterTick is SchedulerHooks.AfterTick: it wakes the uploader and returns at once.
 //
-// It also decides whether the tick that just ended was the one a "Cadangkan
-// sekarang" press asked for. The loop is sequential, so that tick is the first one
-// to end after the press's request left the channel; while it is still in the
-// channel (the press arrived during an ordinary tick, whose end this is) the
-// result must wait for the next. Without that, an hourly tick that was already
-// running would answer the press with "nothing new" before the press's own tick had
-// written its fresh dump. How that tick ended is kept for the answer: whether it
-// wrote a dump, and whether it failed to.
+// It also records how the press's own tick ended. Only the tick of the latest armed
+// press counts: an hourly tick that was running when the button was pressed ends first
+// and must not answer, or "nothing new" would be said before the press's own tick had
+// written its dump; and a press that arrived while an earlier press tick was running
+// armed a later tick, so the earlier tick's end (which may have checked for changes
+// before the newest entry) is not its answer. The id the scheduler carries from
+// PressRequested into the TickResult is how the two are told apart.
 func (u *Uploader) AfterTick(r TickResult) {
 	u.mu.Lock()
-	if u.pending && !u.tickDone && len(u.runNow) == 0 {
+	if r.Press && r.PressID == u.pressGen && u.pending && !u.tickDone {
 		u.tickDone, u.tickWrote, u.tickErr = true, r.WroteDump, r.Err
+	} else if r.Press && r.PressID < u.pressGen && u.pending && r.WroteDump {
+		// An earlier press's tick, ending after a re-arm: it never answers, but the
+		// dump it wrote belongs to the streak (streakWrote).
+		u.streakWrote = true
 	}
 	u.mu.Unlock()
 	u.signal()
@@ -200,23 +202,24 @@ func (u *Uploader) signal() {
 	}
 }
 
-// RequestBackupNow is "Cadangkan sekarang": it asks the scheduler's goroutine for a
-// tick (never writes a dump itself) and returns at once, doing no I/O. The caller
-// has checked the feature is set up. A press while one is still pending asks
-// nothing and says so.
-func (u *Uploader) RequestBackupNow() RequestOutcome {
+// PressRequested is what a "Cadangkan sekarang" press that arms a new tick tells the
+// uploader (Presses.Press's onArm, with the arming's id), with off-site set up: the press is pending, and
+// the last button result is cleared before anything answers, so the Cadangan card
+// waits for pending to clear and reads whatever button then holds. Nothing here does
+// I/O. Everything the previous press had gathered goes with it: this press is
+// answered by a run that starts after its own tick has ended.
+func (u *Uploader) PressRequested(id int) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	streakWrote, uploads := false, 0
 	if u.pending {
-		return RunAlreadyPending
+		streakWrote, uploads = u.tickWrote || u.streakWrote, u.pressUploads
 	}
 	u.pending = true
-	u.tickDone, u.tickWrote, u.tickErr, u.pressUploads = false, false, nil, 0
-	select {
-	case u.runNow <- struct{}{}:
-	default: // cannot happen with pending false; harmless if it did
-	}
-	return RunRequested
+	u.button = nil
+	u.pressGen = id
+	u.tickDone, u.tickWrote, u.tickErr = false, false, nil
+	u.streakWrote, u.pressUploads = streakWrote, uploads
 }
 
 // SettingsChanged is what a save or a removal of the settings tells the uploader
@@ -248,17 +251,29 @@ func destinationFingerprint(s offsite.Settings) string {
 }
 
 // adopt makes fp the destination the status is about. If another destination was
-// remembered the whole status goes, the press waiting for an answer included, and
-// the epoch moves on. Nothing remembered yet (a boot, or a first setup) has
+// remembered the whole status goes and the epoch moves on; a press waiting for an
+// answer is told it failed (category other), since the bucket it was to be sent to is
+// not the one saved now, and it must not wait for ever. Nothing remembered yet (a boot, or a first setup) has
 // nothing to drop, and a press that is waiting must keep waiting. It returns the
 // epoch the caller's work belongs to.
 func (u *Uploader) adopt(fp string) int {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.fingerprint != fp {
+		// Any change of destination drops what was learned about the old one, a
+		// button left over from it included (so a later setup never opens on a stale
+		// answer). A press still pending is answered failed when another destination
+		// replaced its own, and dropped when nothing is set any more: the status is
+		// blank then, as ADR-056 settled with Afloat.
+		pendingWas := u.pending
+		u.button = nil
 		if u.fingerprint != "" {
-			u.lastAt, u.failure, u.button = time.Time{}, nil, nil
+			u.lastAt, u.failure = time.Time{}, nil
+			if pendingWas && fp != "" {
+				u.button = &ButtonResult{Kind: ResultFailed, Category: string(offsite.CategoryOther), At: u.cfg.Now()}
+			}
 			u.pending, u.tickDone, u.tickWrote, u.tickErr, u.pressUploads = false, false, false, nil, 0
+			u.streakWrote = false
 			u.epoch++
 		}
 		u.fingerprint = fp
@@ -308,24 +323,13 @@ func (u *Uploader) Run(ctx context.Context) {
 }
 
 // safeRun is one run behind a recover: this goroutine sits outside chi's Recoverer,
-// so an unrecovered panic would take the process down.
+// so an unrecovered panic would take the process down. The run's own finaliser
+// (runOnce) has already freed a press by the time this sees the panic.
 func (u *Uploader) safeRun(ctx context.Context) {
 	defer func() {
-		v := recover()
-		if v == nil {
-			return
+		if v := recover(); v != nil {
+			u.cfg.Logger.Error("off-site upload run panicked", "panic", stack.Describe(v), "stack", stack.WithoutArgs(debug.Stack()))
 		}
-		u.cfg.Logger.Error("off-site upload run panicked", "panic", stack.Describe(v), "stack", stack.WithoutArgs(debug.Stack()))
-		u.mu.Lock()
-		defer u.mu.Unlock()
-		u.running = false
-		// A press this run was answering must not wait for ever: it is told the
-		// run failed, which is true, and not why (the panic is the operator's).
-		if u.answering && u.pending {
-			u.pending = false
-			u.button = &ButtonResult{Kind: ResultFailed, Category: string(offsite.CategoryOther), At: u.cfg.Now()}
-		}
-		u.answering = false
 	}()
 	u.runOnce(ctx)
 }
@@ -335,9 +339,10 @@ type runResult struct {
 	off         bool // no usable settings: nothing was done
 	interrupted bool // ctx ended the run
 	generation  int
-	// known is the newest daily dump the bucket is known to hold under the current
-	// generation (the zero time when it holds none); listed is false when the
-	// listing never succeeded, which leaves what was known before as it was.
+	// known is the newest daily or manual dump the bucket is known to hold under the
+	// current generation, by name and no later than now (the zero time when it holds
+	// none); listed is false when the listing never succeeded, which leaves what was
+	// known before as it was.
 	known    time.Time
 	listed   bool
 	uploaded int
@@ -348,21 +353,43 @@ type runResult struct {
 	category offsite.Category
 }
 
+// runOnce is one run. Whatever happens in it, a press it was to answer is answered
+// before it ends (the deferred finaliser): an unreadable settings file, a Save or
+// Remove that replaced the destination mid-run, a shutdown or a recovered panic all
+// answer it failed, category other. pending never sticks.
 func (u *Uploader) runOnce(ctx context.Context) {
 	u.mu.Lock()
 	u.running = true
+	// Only a run that starts after the press's own tick has ended answers it.
 	answer := u.pending && u.tickDone
-	tickWrote, tickErr := u.tickWrote, u.tickErr
+	gen := u.pressGen
+	tickWrote, tickErr := u.tickWrote || u.streakWrote, u.tickErr
 	if answer {
-		u.tickDone, u.answering = false, true
+		u.tickDone = false
 	}
 	u.mu.Unlock()
 
-	res := u.catchUp(ctx)
+	var res runResult
+	finished := false
+	defer func() {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		u.running = false
+		if finished {
+			u.record(res, answer && u.pressGen == gen, tickWrote, tickErr)
+		}
+		if answer && u.pending && u.pressGen == gen {
+			u.pending = false
+			u.button = &ButtonResult{Kind: ResultFailed, Category: string(offsite.CategoryOther), At: u.cfg.Now()}
+		}
+	}()
+	res = u.catchUp(ctx)
+	finished = true
+}
 
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	u.running, u.answering = false, false
+// record applies a finished run to the status, with u.mu held. answer is true when
+// this run is the one that answers the pending press.
+func (u *Uploader) record(res runResult, answer bool, tickWrote bool, tickErr error) {
 	if res.interrupted || res.epoch != u.epoch {
 		// Shutdown, or the settings were replaced while this ran: what it learned is
 		// about a destination that is no longer the saved one, and the replacement
@@ -370,12 +397,7 @@ func (u *Uploader) runOnce(ctx context.Context) {
 		return
 	}
 	if res.off {
-		// adopt("") dropped whatever was remembered; a press this run answers has
-		// nothing to be told (the handler refuses a press when nothing is set up),
-		// and must not stay pending for ever.
-		if answer {
-			u.pending = false
-		}
+		// adopt("") dropped whatever was remembered; the finaliser answers a press.
 		return
 	}
 	now := u.cfg.Now()
@@ -393,11 +415,12 @@ func (u *Uploader) runOnce(ctx context.Context) {
 	if !answer || !u.pending {
 		return
 	}
-	u.pending = false
-	// (c) the press's own tick wrote a dump and the run held it in the bucket; (b)
+	u.pending, u.streakWrote = false, false
+	// (c) the press's own tick (or an earlier press's, before a re-arm) wrote a dump and the run held it in the bucket; (b)
 	// that tick wrote nothing and something was sent since the press; (a) neither.
-	// A local failure of the tick is the button's failure alone: it never reaches
-	// the off-site failure line above.
+	// A refresh of the newest copy is not a send (ADR-056): a run that only
+	// refreshed is still (a). A local failure of the tick is the button's failure
+	// alone: it never reaches the off-site failure line above.
 	switch {
 	case tickErr != nil:
 		u.button = &ButtonResult{Kind: ResultFailed, Category: string(offsite.CategoryOther), At: now}
@@ -412,8 +435,9 @@ func (u *Uploader) runOnce(ctx context.Context) {
 	}
 }
 
-// catchUp is the run: settings, the listing, and an upload for every local daily
-// dump the bucket lacks under the current generation, newest first. The first
+// catchUp is the run: settings, the listing, an upload for every local daily or
+// manual dump the bucket lacks under the current generation, newest first, and then
+// the refresh of the newest copy if the bucket's has gone stale. The first
 // failure of the network or the provider ends it (one failed object is almost never
 // specific to that object); the next tick is the retry. No backoff inside a run.
 func (u *Uploader) catchUp(ctx context.Context) runResult {
@@ -438,7 +462,7 @@ func (u *Uploader) catchUp(ctx context.Context) runResult {
 		return u.fail(res, err)
 	}
 
-	local, err := localDailyDumps(u.cfg.BackupDir)
+	local, err := localUploadableDumps(u.cfg.BackupDir)
 	if err != nil {
 		log.Warn("off-site upload could not read the backup directory", "error", err)
 		return u.fail(res, err)
@@ -450,20 +474,19 @@ func (u *Uploader) catchUp(ctx context.Context) runResult {
 		return u.failCall(ctx, res, "", "ListObjectsV2", started, err)
 	}
 	res.listed = true
-	have := map[string]bool{}
+	now := u.cfg.Now()
+	have := map[string]time.Time{} // dump name -> the object's LastModified, under the current generation
 	for _, o := range objects {
 		d, n, ok := ParseRemoteName(o.Key)
-		if !ok || n != s.KeyGeneration || d.Kind != KindDaily {
+		if !ok || n != s.KeyGeneration || !uploadsOffsite(d.Kind) {
 			continue
 		}
-		have[d.Name] = true
-		if d.When.After(res.known) {
-			res.known = d.When
-		}
+		have[d.Name] = o.LastModified
+		res.noteKnown(d.When, now)
 	}
 
 	for _, d := range local { // newest first
-		if have[d.Name] {
+		if _, held := have[d.Name]; held {
 			continue
 		}
 		key, ok := BuildRemoteName(d.Name, s.KeyGeneration)
@@ -481,13 +504,63 @@ func (u *Uploader) catchUp(ctx context.Context) runResult {
 		}
 		res.uploaded++
 		u.noteUpload()
-		if d.When.After(res.known) {
-			res.known = d.When
-		}
+		res.noteKnown(d.When, now)
 		log.Info("uploaded a backup off-site", "name", d.Name, "call", "PutObject", "bytes", size, "duration", time.Since(started).String())
+	}
+
+	// Keep the newest copy fresh (ADR-056): the bucket's lifecycle rule counts from
+	// the object's last write, so a fund that never changes would let its only
+	// off-site copy age out. The same name, the same plaintext, fresh age ciphertext;
+	// no local dump, no extra slot, no delete. By the server's clock, so a skewed
+	// provider clock is irrelevant at a threshold of days. An object with no
+	// LastModified is left alone rather than refreshed on every run.
+	// The newest by the same clamped rule as last_offsite_at: a name dated later
+	// than now (a clock that jumped ahead) is neither counted nor refreshed.
+	var newest DumpInfo
+	for _, d := range local {
+		if !d.When.After(now) {
+			newest = d
+			break
+		}
+	}
+	if newest.Name != "" {
+		if modified, held := have[newest.Name]; held && !modified.IsZero() && now.Sub(modified) > refreshAfter {
+			if key, ok := BuildRemoteName(newest.Name, s.KeyGeneration); ok {
+				started := time.Now()
+				size, err := u.upload(ctx, store, s.Passphrase, newest.Name, key)
+				switch {
+				case errors.Is(err, errDumpGone):
+					log.Debug("a dump was pruned before it could be refreshed, skipping it", "name", newest.Name)
+				case err != nil:
+					return u.failCall(ctx, res, newest.Name, "PutObject", started, err)
+				default:
+					// Not noteUpload, and not res.uploaded: a refresh sends nothing new.
+					log.Info("refreshed the newest backup off-site", "name", newest.Name, "call", "PutObject", "bytes", size, "duration", time.Since(started).String())
+				}
+			}
+		}
 	}
 	return res
 }
+
+// noteKnown records that the bucket holds the dump dated when, unless that name is
+// dated later than now (clock trouble, or an object someone put in the bucket): the
+// dump is still listed and restorable, but the status must never claim a backup
+// newer than the app's own clock.
+func (r *runResult) noteKnown(when, now time.Time) {
+	if when.After(now) {
+		return
+	}
+	if when.After(r.known) {
+		r.known = when
+	}
+}
+
+// uploadsOffsite reports whether dumps of this kind go to the bucket (ADR-053, ADR-056):
+// the daily dump (the boot dump included) and the manual one. A pre-restore dump is a
+// short-lived undo point and a pre-upgrade snapshot is not a dump at all; neither
+// belongs in a bucket kept for history.
+func uploadsOffsite(k Kind) bool { return k == KindDaily || k == KindManual }
 
 // fail ends a run with err, outside the cases that a context decides.
 func (u *Uploader) fail(res runResult, err error) runResult {
@@ -569,26 +642,27 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// localDailyDumps is every dump of kind daily in dir, newest first. Pre-restore
-// dumps never upload, and the pre-upgrade .sqlite snapshots do not match the dump
-// pattern at all.
-func localDailyDumps(dir string) ([]DumpInfo, error) {
+// localUploadableDumps is every dump of a kind that uploads (daily and manual) in
+// dir, newest first.
+func localUploadableDumps(dir string) ([]DumpInfo, error) {
 	all, err := ListDumps(dir)
 	if err != nil {
 		return nil, err
 	}
 	out := all[:0]
 	for _, d := range all {
-		if d.Kind == KindDaily {
+		if uploadsOffsite(d.Kind) {
 			out = append(out, d)
 		}
 	}
 	return out, nil
 }
 
-// NewestDailyDump is the instant of the newest local daily dump, for /healthz.
-func NewestDailyDump(dir string) (time.Time, bool) {
-	local, err := localDailyDumps(dir)
+// NewestUploadableDump is the instant of the newest local daily or manual dump, for
+// /healthz: the same set of dumps LastOffsiteAt is about, so that when the two are
+// equal the newest dump is off-site.
+func NewestUploadableDump(dir string) (time.Time, bool) {
+	local, err := localUploadableDumps(dir)
 	if err != nil || len(local) == 0 {
 		return time.Time{}, false
 	}
