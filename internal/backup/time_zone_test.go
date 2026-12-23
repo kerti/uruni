@@ -144,7 +144,7 @@ func TestTheNewestOrderFollowsInstantsAcrossAZoneChange(t *testing.T) {
 
 	// Retention keeps the newest by the same order: with a quota of one, the
 	// older instant goes whatever its wall clock says.
-	if err := applyRetention(dir, 1, 1); err != nil {
+	if err := applyRetention(dir, 1, 1, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, later)); err != nil {

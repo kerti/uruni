@@ -16,15 +16,14 @@ import (
 	"github.com/kerti/uruni/internal/offsite"
 )
 
-// ADR-053, "Cadangkan sekarang" and "Status is a line and two /healthz fields":
-// the two routes behind the Cadangan card's off-site line and button, and the two
-// /healthz fields, against a fake behind OffsiteRunner.
+// ADR-053, "Status is a line and two /healthz fields": the route behind the Cadangan
+// card's off-site line, and the two /healthz fields, against a fake behind
+// OffsiteRunner. The button's own route is POST /api/backups (backup_press_test.go).
 
 // fakeRunner is the uploader as the routes see it.
 type fakeRunner struct {
 	mu      sync.Mutex
 	status  backup.OffsiteStatus
-	outcome backup.RequestOutcome
 	presses int
 	changed []offsite.Settings // what SettingsChanged was told, in order
 }
@@ -41,14 +40,10 @@ func (r *fakeRunner) settingsChanges() []offsite.Settings {
 	return append([]offsite.Settings(nil), r.changed...)
 }
 
-func (r *fakeRunner) RequestBackupNow() backup.RequestOutcome {
+func (r *fakeRunner) PressRequested(int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.presses++
-	if r.outcome == "" {
-		return backup.RunRequested
-	}
-	return r.outcome
 }
 
 func (r *fakeRunner) Status() backup.OffsiteStatus {
@@ -63,84 +58,23 @@ func (r *fakeRunner) pressCount() int {
 	return r.presses
 }
 
-func TestBackupNowAnswersNotSetUpWithoutAskingTheScheduler(t *testing.T) {
+// GET /api/offsite/status reads memory only and is never refused, the demo included:
+// with off-site not set up (always, in the demo) it is the blank 200. It still needs a session.
+func TestOffsiteStatusIsNeverRefusedAndNeedsASession(t *testing.T) {
 	t.Parallel()
-	f := newOffsiteFixture(t, false)
-
-	rec := f.do(http.MethodPost, "/api/offsite/backup-now", nil)
-
-	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"state":"not_set_up"}` {
-		t.Fatalf("POST before any setup = %d %s, want 200 not_set_up", rec.Code, rec.Body.String())
-	}
-	if f.runner.pressCount() != 0 {
-		t.Error("the scheduler was asked to run with nothing set up")
-	}
-
-	// Switched off again (the file keeps only its generation): the same answer.
-	f.save(nil)
-	if rec := f.do(http.MethodPost, "/api/offsite/remove", map[string]any{"current_password": ofPassword}); rec.Code != http.StatusOK {
-		t.Fatalf("remove = %d", rec.Code)
-	}
-	rec = f.do(http.MethodPost, "/api/offsite/backup-now", nil)
-	if strings.TrimSpace(rec.Body.String()) != `{"state":"not_set_up"}` || f.runner.pressCount() != 0 {
-		t.Errorf("POST after remove = %s, presses %d", rec.Body.String(), f.runner.pressCount())
-	}
-}
-
-func TestBackupNowRequestsARunAndAnswersAtOnce(t *testing.T) {
-	t.Parallel()
-	f := newOffsiteFixture(t, false)
-	f.save(nil)
-	before := len(f.bucket.calls)
-
-	rec := f.do(http.MethodPost, "/api/offsite/backup-now", nil)
-	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"state":"requested"}` {
-		t.Fatalf("POST = %d %s, want 200 requested", rec.Code, rec.Body.String())
-	}
-	if f.runner.pressCount() != 1 {
-		t.Errorf("presses = %d, want 1", f.runner.pressCount())
-	}
-	assertNoSecret(t, "backup-now", rec)
-	if len(f.bucket.calls) != before {
-		t.Errorf("the handler itself reached the bucket: %v", f.bucket.calls[before:])
-	}
-}
-
-// A second press while one is pending is an answer, not an error.
-func TestBackupNowWhilePendingSaysSo(t *testing.T) {
-	t.Parallel()
-	f := newOffsiteFixture(t, false)
-	f.save(nil)
-	f.runner.outcome = backup.RunAlreadyPending
-
-	rec := f.do(http.MethodPost, "/api/offsite/backup-now", nil)
-
-	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"state":"already_pending"}` {
-		t.Fatalf("POST while pending = %d %s, want 200 already_pending", rec.Code, rec.Body.String())
-	}
-}
-
-func TestBackupNowIsRefusedInTheDemoAndNeedsASession(t *testing.T) {
-	t.Parallel()
+	blank := `{"running":false,"pending":false,"button":null,"last_offsite_at":null,"failure":null}`
 	f := newOffsiteFixture(t, true)
-	rec := f.do(http.MethodPost, "/api/offsite/backup-now", nil)
-	if rec.Code != http.StatusForbidden || decodeError(t, rec).Code != "demo_offsite_locked" {
-		t.Errorf("POST in the demo = %d %s, want 403 demo_offsite_locked", rec.Code, rec.Body.String())
-	}
-	if f.runner.pressCount() != 0 {
-		t.Error("the demo asked the scheduler for a run")
+	rec := f.do(http.MethodGet, "/api/offsite/status", nil)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != blank {
+		t.Errorf("GET in the demo = %d %s, want the blank 200", rec.Code, rec.Body.String())
 	}
 
-	for _, c := range []struct{ method, path string }{
-		{http.MethodPost, "/api/offsite/backup-now"}, {http.MethodGet, "/api/offsite/status"},
-	} {
-		for _, demo := range []bool{false, true} {
-			g := newOffsiteFixture(t, demo)
-			rec := httptest.NewRecorder()
-			g.router.ServeHTTP(rec, httptest.NewRequest(c.method, c.path, strings.NewReader(`{}`)))
-			if rec.Code != http.StatusUnauthorized {
-				t.Errorf("%s %s with no session (demo=%v) = %d, want 401", c.method, c.path, demo, rec.Code)
-			}
+	for _, demo := range []bool{false, true} {
+		g := newOffsiteFixture(t, demo)
+		rec := httptest.NewRecorder()
+		g.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/offsite/status", nil))
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("GET /api/offsite/status with no session (demo=%v) = %d, want 401", demo, rec.Code)
 		}
 	}
 }

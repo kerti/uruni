@@ -184,6 +184,9 @@ func serveContext(parent context.Context) error {
 	// Both are joined by the one schedulerDone, concurrently, under the one
 	// schedulerShutdownTimeout: the shutdown budget gains no line, and a PUT in
 	// flight is cancelled by the same ctx.
+	// "Cadangkan sekarang" (ADR-056) reaches the scheduler's goroutine through presses: the
+	// handler waits for how the press's tick ended and never writes a dump itself.
+	presses := backup.NewPresses()
 	uploader := backup.NewUploader(backup.UploaderConfig{
 		BackupDir: cfg.BackupDir, SettingsDir: offsite.DirFor(cfg.DBPath), Logger: logger,
 	})
@@ -193,7 +196,7 @@ func serveContext(parent context.Context) error {
 	go func() {
 		defer background.Done()
 		backup.RunSchedulerWithHooks(ctx, sqlDB, cfg.UploadsDir, cfg.BackupDir, logger,
-			backup.SchedulerHooks{RunNow: uploader.RunNow(), AfterTick: uploader.AfterTick})
+			backup.SchedulerHooks{Presses: presses, AfterTick: uploader.AfterTick})
 	}()
 	go func() {
 		defer background.Done()
@@ -219,7 +222,7 @@ func serveContext(parent context.Context) error {
 			Assets: assets, Build: uruniHTTP.Build{Version: version, Commit: buildCommit()},
 			Ledger: l, Queries: q, DB: sqlDB, DBFileCheck: dbFile.Check, Logger: logger,
 			Auth: au, BaseURL: cfg.BaseURL, UploadsDir: cfg.UploadsDir, BackupDir: cfg.BackupDir, TrustedProxies: cfg.TrustedProxies, Demo: demoLogin,
-			OffsiteDir: offsite.DirFor(cfg.DBPath), Offsite: uploader,
+			OffsiteDir: offsite.DirFor(cfg.DBPath), Offsite: uploader, Backups: presses,
 		}))
 
 	errc := make(chan error, 1)

@@ -8,34 +8,22 @@ import (
 	"github.com/kerti/uruni/internal/offsite"
 )
 
-// The off-site uploader's two routes (ADR-053, "Cadangkan sekarang" and "Status is
-// a line and two /healthz fields"): GET /api/offsite/status, which the Cadangan
-// card polls, and POST /api/offsite/backup-now, which asks for a run and returns at
-// once. Neither carries a secret, a destination or a provider's words.
+// The off-site uploader's status route (ADR-053, "Status is a line and two /healthz
+// fields"): GET /api/offsite/status, which the Cadangan card polls. It carries no
+// secret, no destination and no provider's words, and it is never refused, the demo
+// included (ADR-056). The button itself is POST /api/backups (backup.go).
 
 // OffsiteRunner is what the routes need of the uploader (backup.Uploader).
 type OffsiteRunner interface {
-	// RequestBackupNow asks the scheduler's goroutine for a tick and the uploader
-	// for the run after it.
-	RequestBackupNow() backup.RequestOutcome
+	// PressRequested marks a "Cadangkan sekarang" press that armed a new tick (id) as
+	// pending and clears the last button result (ADR-056).
+	PressRequested(id int)
 	// Status is the uploader's state, in memory.
 	Status() backup.OffsiteStatus
 	// SettingsChanged is told what is now stored after a save or a removal (the
 	// zero Settings after a removal): the status of another destination is dropped
 	// at once and a run is signalled.
 	SettingsChanged(offsite.Settings)
-}
-
-// The answers POST /api/offsite/backup-now gives, all 200: the card reads the state.
-const (
-	backupNowRequested      = "requested"       // the run was asked for; poll the status
-	backupNowAlreadyPending = "already_pending" // an earlier press has not finished
-	backupNowNotSetUp       = "not_set_up"      // nothing to send to
-)
-
-// offsiteBackupNowResponse is POST /api/offsite/backup-now's body.
-type offsiteBackupNowResponse struct {
-	State string `json:"state"`
 }
 
 // offsiteButtonResult is how the last "Cadangkan sekarang" run ended: result is
@@ -99,19 +87,4 @@ func (a *api) getOffsiteStatus(w http.ResponseWriter, _ *http.Request) {
 		out.Failure = &offsiteFailure{Category: st.Failure.Category, Since: st.Failure.Since, At: st.Failure.At}
 	}
 	writeJSON(w, http.StatusOK, out)
-}
-
-// offsiteBackupNow is POST /api/offsite/backup-now. It writes no dump and makes no
-// request to the bucket: it sends on the scheduler's RunNow channel and answers.
-// The demo refuses it (refuseOffsiteInDemo).
-func (a *api) offsiteBackupNow(w http.ResponseWriter, _ *http.Request) {
-	if a.offsiteRunner == nil || !a.offsiteSetUp() {
-		writeJSON(w, http.StatusOK, offsiteBackupNowResponse{State: backupNowNotSetUp})
-		return
-	}
-	state := backupNowRequested
-	if a.offsiteRunner.RequestBackupNow() == backup.RunAlreadyPending {
-		state = backupNowAlreadyPending
-	}
-	writeJSON(w, http.StatusOK, offsiteBackupNowResponse{State: state})
 }

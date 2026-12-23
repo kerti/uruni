@@ -14,6 +14,7 @@ Anything not listed falls through to the SPA (outside `/api` and `/report`) or a
 | PATCH | `/api/accounts/{id}` | required |
 | GET | `/api/backup` | required |
 | GET | `/api/backups` | required |
+| POST | `/api/backups` | required |
 | GET | `/api/backups/{name}` | required |
 | GET | `/api/balances` | required |
 | GET | `/api/dues-payments` | required |
@@ -48,7 +49,6 @@ Anything not listed falls through to the SPA (outside `/api` and `/report`) or a
 | GET | `/api/members/{id}/outstanding-dues` | required |
 | GET | `/api/offsite` | required |
 | PUT | `/api/offsite` | required |
-| POST | `/api/offsite/backup-now` | required |
 | GET | `/api/offsite/backups` | required |
 | POST | `/api/offsite/remove` | required |
 | GET | `/api/offsite/status` | required |

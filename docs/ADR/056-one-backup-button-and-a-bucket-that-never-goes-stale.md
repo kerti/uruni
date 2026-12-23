@@ -1,6 +1,6 @@
 # ADR-056 - One backup button, and a bucket that never goes stale
 
-**Status:** Accepted · `draft` - decided with the maintainer 2026-12-23, alongside Afloat's convergence on Uruni's off-site design (kerti/afloat#363); not built yet · supersedes in part [ADR-053](./053-off-site-backups-to-s3.md) (*Cadangkan sekarang*, *What uploads*, *Catch-up*, *Remote retention* and the rejected `manual` kind) and [ADR-045](./045-a-public-demo-on-fly.md) (its 2026-12-16 amendment, the demo's refusal of the button); each clause is named at the foot · [ADR index](./README.md)
+**Status:** Accepted · implemented at M14 ([#992](https://github.com/kerti/uruni/issues/992)) - decided with the maintainer 2026-12-23, alongside Afloat's convergence on Uruni's off-site design (kerti/afloat#363) · change only by adding a superseding ADR · supersedes in part [ADR-053](./053-off-site-backups-to-s3.md) (*Cadangkan sekarang*, *What uploads*, *Catch-up*, *Remote retention* and the rejected `manual` kind) and [ADR-045](./045-a-public-demo-on-fly.md) (its 2026-12-16 amendment, the demo's refusal of the button); each clause is named at the foot · [ADR index](./README.md)
 
 **Context.** [ADR-053](./053-off-site-backups-to-s3.md) put *Cadangkan sekarang* on the off-site card. A press asks the scheduler for a tick and answers `requested`, `already_pending` or `not_set_up`. So a treasurer without a bucket has no button at all, and the button sits on a different card from the list of backups it adds to. Afloat, which shares Uruni's backup design wherever it can, has one button on the page that lists local and off-site backups together. Its button works with or without off-site storage and keeps its own retention quota. The maintainer wants the generic machinery (backups, off-site, auth, logging) to be the same across the sibling projects, with Uruni as the reference.
 
@@ -19,7 +19,7 @@ Two gaps came up while looking at this:
 
 The answer is the same with or without off-site. `POST /api/offsite/backup-now` and its three states are removed. The SPA is its only caller, and this is still `0.x`.
 
-**2. The handler still never writes a dump.** ADR-053's one-writer rule stands: only the scheduler's goroutine writes dumps. The handler sends on `RunNow` with a reply slot and **waits for how that tick ended**. Two presses that overlap share one tick and get the same answer. If the client goes away, the tick still finishes, and so does the upload after it. The hourly tick is unchanged.
+**2. The handler still never writes a dump.** ADR-053's one-writer rule stands: only the scheduler's goroutine writes dumps. The handler sends on `RunNow` with a reply slot and **waits for how that tick ended**. Two presses that arrive before that tick starts share it and get the same answer; a press that arrives once it has started gets a tick of its own (4). If the client goes away, the tick still finishes, and so does the upload after it. The hourly tick is unchanged.
 
 **3. Button dumps are their own kind, `manual`.** This reverses ADR-053's rejection of a separate kind, because the reason it was rejected (off-site only) no longer holds.
 
@@ -33,9 +33,13 @@ The answer is the same with or without off-site. `POST /api/offsite/backup-now` 
 
 - **A press clears the previous `button`** before it answers, so the card waits for `pending` to clear and reads `button`. It no longer compares `button.at` against a baseline.
 - **Only an upload run that starts after the press's own tick has ended answers it.** A run already in flight may have listed the bucket before the new dump existed, so it cannot say (a) or (c) truthfully.
-- **A second press joins or re-arms.** While the first press's tick has not ended, a second press joins it (2). Once that tick has ended, a second press re-arms: a new tick, `button` cleared again, answered by a run that starts after it.
+- **A second press joins or re-arms.** While the first press's tick is still waiting to start, a second press joins it (2). Once that tick has started, it may already have checked for changes before the newest entry, so a second press re-arms: a new tick after it, `button` cleared again, answered by a run that starts after that tick.
 - **One finaliser keeps `pending` from sticking.** Unreadable settings, a Save or Remove mid-run, or a recovered panic answers `failed`, category `other`.
 - **A name dated later than the app's clock is ignored for `last_offsite_at`.** That covers clock trouble or an object someone put in the bucket. The dump is still listed and restorable; it just cannot make the status claim a backup newer than now.
+
+- **A re-arm keeps what the earlier presses did.** A dump an earlier press's tick wrote still makes the answer (c), and uploads count from the first press still pending. An upload made by a run already in flight at the press counts as sent since the press, as ADR-053 has it, so the answer can be (b) even though that run did not answer.
+- **A destination that changes under a pending press.** A Save that replaces it answers the press `failed`, category `other`. A Remove drops the press: there is nothing set up any more, so the status is blank, with no `pending` and no `button`. Any change of destination also drops a button left over from the old one, so setting off-site up again never opens on a stale answer.
+- **The refresh targets the newest held dump by the same clamped rule as `last_offsite_at`:** a name dated in the future is neither counted nor refreshed, and a zero `LastModified` is unknown and never refreshed. The threshold is strictly more than 7 days (7 days exactly does not refresh).
 
 `GET /api/offsite/status` reads memory only and is never refused, the demo included: with off-site not set up (always, in the demo) it is the blank 200.
 
@@ -65,7 +69,7 @@ The answer is the same with or without off-site. `POST /api/offsite/backup-now` 
 
 **Consequences.**
 
-- One slice: the scheduler's reply slot and the `manual` kind (`internal/backup`), the uploader's refresh, the route (`internal/http`), the button's move (`web/src`), and the docs. ADR-012's list of kinds and quotas and `SELF-HOSTING.md` change in the same PR, since both already have code behind them. The `draft` tag comes off when that slice lands.
+- One slice: the scheduler's reply slot and the `manual` kind (`internal/backup`), the uploader's refresh, the route (`internal/http`), the button's move (`web/src`), and the docs. ADR-012's list of kinds and quotas and `SELF-HOSTING.md` change in the same PR, since both already have code behind them.
 - Afloat lands on the same shape: one `POST /api/backups` (201/200), a separate `manual` kind (3 slots, uploaded), the press result in the off-site status only when off-site is set, and the 7-day refresh. The one difference that remains is internal: Afloat writes in the handler, Uruni waits on the tick.
 - A busy afternoon of presses churns three slots, never the week.
 

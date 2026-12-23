@@ -401,7 +401,7 @@ Grill A, pulled into M6. The rulings live in [ADR-012](./ADR/012-backup-and-expo
 
 - **The backup is one `.zip`** (`uruni.json` + `receipts/`), because a JSON-only file restores receipt rows pointing at nothing.
 - **Restore is in the app**, atomic in one transaction, a safety-net backup first, and proved by recomputed totals. Not CLI-only: recovery should not need SSH. No maintenance mode: the single connection already gives it.
-- **Daily server-side dumps are on by default**, change-only, last 7 plus 3 safety nets, listed and restorable in the app. PRD section 7.10 said "host can enable"; the calm default is on. ~~Off-site copies are an operator recommendation, never an app feature.~~ Reversed 2026-12-13 by [ADR-053](./ADR/053-off-site-backups-to-s3.md) (#940).
+- **Daily server-side dumps are on by default**, change-only, last 7 plus 3 safety nets (plus the last 3 made with *Cadangkan sekarang*, [ADR-056](./ADR/056-one-backup-button-and-a-bucket-that-never-goes-stale.md)), listed and restorable in the app. PRD section 7.10 said "host can enable"; the calm default is on. ~~Off-site copies are an operator recommendation, never an app feature.~~ Reversed 2026-12-13 by [ADR-053](./ADR/053-off-site-backups-to-s3.md) (#940).
 - **Email is cut**, backups and reports both. Photos outgrow attachments, members hold no address, and scheduled mail is reminder machinery (PRD section 4). The public report link is the monthly-report channel.
 - **Excel stays, as `.xlsx`, in M8** - CSV breaks on Indonesian-locale Excel.
 - **The importer's format upgrade chain gates `v1.0.0`.**

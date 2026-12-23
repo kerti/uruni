@@ -92,8 +92,10 @@ type api struct {
 	offsiteStore func(offsite.Config) (offsite.Store, error)
 	offsiteSave  func(dir string, s offsite.Settings) error
 	offsiteMu    ctxLock
-	// offsiteRunner is the uploader "Cadangkan sekarang" asks and the status reads; nil in a test with none.
+	// offsiteRunner is the uploader the status reads and a press tells; nil in a test with none.
 	offsiteRunner OffsiteRunner
+	// presses carries "Cadangkan sekarang" to the scheduler's goroutine; nil in a test with none.
+	presses BackupPresser
 
 	// restoreStage is the one-slot stash between the upload/inspect step and the
 	// confirm step; see restore.go.
@@ -324,17 +326,19 @@ func (a *api) routes(r chi.Router) {
 		r.With(a.refuseOffsiteInDemo).Post("/offsite/remove", a.removeOffsite)
 		r.With(a.refuseOffsiteInDemo, offsiteCall).Post("/offsite/test", a.testOffsite)
 		// The run behind the Cadangan card's off-site line and its button: the status
-		// is polled, the button asks the scheduler's goroutine for a tick and answers
-		// at once (offsite_run.go).
+		// is polled (offsite_run.go), never refused, the demo included.
 		r.Get("/offsite/status", a.getOffsiteStatus)
 		// The bucket's dumps for Cadangan's restore list (ADR-053): one row per dump.
 		r.With(offsiteCall).Get("/offsite/backups", a.listOffsiteBackups)
-		r.With(a.refuseOffsiteInDemo).Post("/offsite/backup-now", a.offsiteBackupNow)
 
 		// The Cadangan card's two routes (ADR-012/013): what server-side dumps
 		// exist, and downloading one by name. Distinct from the singular /backup,
 		// which builds a fresh zip on demand; these only read URUNI_BACKUP_DIR.
 		r.Get("/backups", a.listBackups)
+		// "Cadangkan sekarang" (ADR-056): one press, with or without off-site storage, and
+		// the demo may press it. It waits while the scheduler's tick writes a zip, so it
+		// has the backup transfer deadlines.
+		backupTransfer.Post("/backups", a.createBackup)
 		backupTransfer.Get("/backups/{name}", a.downloadStoredBackup)
 
 		// Restore from an uploaded backup (ADR-012) or one of the server's stored

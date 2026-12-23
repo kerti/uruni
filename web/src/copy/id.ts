@@ -272,6 +272,9 @@ export const copy = {
       // and could not reach it (502). The envelope's `category` says why; the
       // settings screen words the category.
       offsite_unreachable: 'Bucket belum bisa dihubungi, jadi pengaturannya belum disimpan.',
+      // Cadangkan sekarang could not write the dump (500, ADR-056): the file may be damaged
+      // or the disk full. Nothing was changed; the next scheduled backup tries again.
+      backup_write_failed: 'Cadangan belum bisa dibuat. Coba lagi nanti, ya.',
       // Listing or fetching from the bucket for a restore failed (502); the
       // envelope's `category` says why and the screen appends its sentence.
       offsite_bucket_unreachable: 'Bucket belum bisa dihubungi.',
@@ -1218,15 +1221,6 @@ export const copy = {
       saved: 'Pengaturan cadangan di luar server sudah disimpan.',
       test: 'Tes koneksi',
       testing: 'Mengetes\u2026',
-      // Cadangkan sekarang: the button, the line while it runs, and how a run ended.
-      backupNow: 'Cadangkan sekarang',
-      backupNowRunning: 'Mengirim cadangan\u2026',
-      backupNowAlreadyPending: 'Cadangan sedang dikirim. Tunggu sebentar, ya.',
-      backupNowNothingNew: 'Tidak ada perubahan sejak cadangan terakhir. Cadangan terbaru sudah aman di luar server.',
-      backupNowUploadedExisting: 'Cadangan terbaru sudah dikirim ke luar server.',
-      backupNowUploadedFresh: 'Cadangan baru sudah dibuat dan dikirim ke luar server.',
-      backupNowFailed: 'Cadangan belum terkirim.',
-      backupNowRetry: 'Uruni akan mencoba lagi sendiri.',
       testOk: 'Koneksi berhasil. Cadangan bisa dikirim ke bucket ini.',
       remove: 'Hapus pengaturan',
       removeTitle: 'Hapus pengaturan',
@@ -1469,10 +1463,23 @@ export const copy = {
       // that download-now and browse-what-exists read as separate action rows.
       autoHeading: 'Cadangan otomatis',
       autoBody: 'Uruni menyimpan cadangan baru setiap hari, kalau ada perubahan.',
+      // Cadangkan sekarang (ADR-056): on this card, with or without off-site storage. Without it
+      // the POST's own answer is the whole result: a dump was written, or nothing had changed.
+      // With it the card waits for the upload run and shows how it ended (the lines below).
+      backupNow: 'Cadangkan sekarang',
+      backupNowCreated: 'Cadangan baru sudah dibuat.',
+      backupNowUnchanged: 'Tidak ada perubahan sejak cadangan terakhir.',
+      backupNowRunning: 'Mengirim cadangan\u2026',
+      backupNowNothingNew: 'Tidak ada perubahan sejak cadangan terakhir. Cadangan terbaru sudah aman di luar server.',
+      backupNowUploadedExisting: 'Cadangan terbaru sudah dikirim ke luar server.',
+      backupNowUploadedFresh: 'Cadangan baru sudah dibuat dan dikirim ke luar server.',
+      backupNowFailed: 'Cadangan belum terkirim.',
+      backupNowRetry: 'Uruni akan mencoba lagi sendiri.',
       // Every dump's kind (internal/http/backup.go's backupListItem) - "harian"
-      // for the daily scheduled copy, "sebelum pemulihan" for the safety net
-      // taken right before a restore.
+      // for the daily scheduled copy, "manual" for one Cadangkan sekarang wrote,
+      // "sebelum pemulihan" for the safety net taken right before a restore.
       kindDaily: 'Harian',
+      kindManual: 'Manual',
       kindPreRestore: 'Sebelum pemulihan',
       // An older-format dump (ADR-012's compatibility rule): listed and
       // downloadable, never offered for restore. This label explains why one

@@ -246,11 +246,20 @@ async function send(path: string, request?: ApiInit): Promise<{ res: Response; i
  * decoded from the server's error envelope when present.
  */
 export async function apiFetch<T>(path: string, init?: ApiInit): Promise<T> {
+  return (await apiFetchWithStatus<T>(path, init)).body
+}
+
+/**
+ * apiFetch for the one caller whose answer is told by the status as well as the body:
+ * POST /api/backups answers 201 with a dump it wrote and 200 with the newest one it
+ * did not write (ADR-056). Everything else about it is apiFetch.
+ */
+export async function apiFetchWithStatus<T>(path: string, init?: ApiInit): Promise<{ status: number; body: T }> {
   const { res, isWrite, idem } = await send(path, init)
 
   if (res.status === 204) {
     idem?.settle()
-    return undefined as T
+    return { status: res.status, body: undefined as T }
   }
   // A 2xx settles the key only once its body is read: a connection that dies
   // mid-body leaves her with no answer, so it is a lost response like any other,
@@ -264,7 +273,7 @@ export async function apiFetch<T>(path: string, init?: ApiInit): Promise<T> {
     throw new ApiError(WRITE_OUTCOME_UNKNOWN, err instanceof Error ? err.message : 'response body lost', true)
   }
   idem?.settle()
-  return body
+  return { status: res.status, body }
 }
 
 /**

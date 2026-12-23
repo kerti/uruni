@@ -175,7 +175,7 @@ func TestRestoreStagingFileIsInvisibleToListDumpsAndRetention(t *testing.T) {
 
 	// A retention pass small enough to prune everything else still leaves the
 	// staging file: it was never in ListDumps' result.
-	if err := applyRetention(dir, 0, 0); err != nil {
+	if err := applyRetention(dir, 0, 0, 0); err != nil {
 		t.Fatalf("applyRetention() = %v, want no error", err)
 	}
 	if _, err := os.Stat(stagingPath); err != nil {
@@ -186,13 +186,19 @@ func TestRestoreStagingFileIsInvisibleToListDumpsAndRetention(t *testing.T) {
 func TestApplyRetentionKeepsOnlyEachKindsOwnQuotaAndTouchesNothingElse(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	// 4 daily dumps, keep 2; 3 pre-restore dumps, keep 1: smaller than the real
-	// retention constants, so the parameters are proven honoured, not the defaults.
+	// 4 daily dumps, keep 2; 3 manual, keep 2; 3 pre-restore dumps, keep 1: smaller
+	// than the real retention constants, so the parameters are proven honoured, not
+	// the defaults, and a kind's dumps never count against another's quota.
 	dailyNames := []string{
 		"uruni-20260901-000000-daily-fv1-111111111111.zip",
 		"uruni-20260902-000000-daily-fv1-222222222222.zip",
 		"uruni-20260903-000000-daily-fv1-333333333333.zip",
 		"uruni-20260904-000000-daily-fv1-444444444444.zip",
+	}
+	manualNames := []string{
+		"uruni-20260901-020000-manual-fv1-aaaaaaaaaaaa.zip",
+		"uruni-20260902-020000-manual-fv1-bbbbbbbbbbbb.zip",
+		"uruni-20260903-020000-manual-fv1-cccccccccccc.zip",
 	}
 	preRestoreNames := []string{
 		"uruni-20260901-010000-pre-restore-fv1-555555555555.zip",
@@ -202,13 +208,16 @@ func TestApplyRetentionKeepsOnlyEachKindsOwnQuotaAndTouchesNothingElse(t *testin
 	for _, n := range dailyNames {
 		writeDumpFile(t, dir, n)
 	}
+	for _, n := range manualNames {
+		writeDumpFile(t, dir, n)
+	}
 	for _, n := range preRestoreNames {
 		writeDumpFile(t, dir, n)
 	}
 	const foreignName = "operators-own-file.txt"
 	writeDumpFile(t, dir, foreignName)
 
-	if err := applyRetention(dir, 2, 1); err != nil {
+	if err := applyRetention(dir, 2, 2, 1); err != nil {
 		t.Fatalf("applyRetention() = %v, want no error", err)
 	}
 
@@ -233,6 +242,14 @@ func TestApplyRetentionKeepsOnlyEachKindsOwnQuotaAndTouchesNothingElse(t *testin
 		if names[gone] {
 			t.Errorf("old daily dump %s was kept, want it pruned past the quota", gone)
 		}
+	}
+	for _, want := range manualNames[1:] {
+		if !names[want] {
+			t.Errorf("newest manual dump %s was removed, want it kept", want)
+		}
+	}
+	if names[manualNames[0]] {
+		t.Errorf("oldest manual dump %s was kept, want it pruned past its own quota", manualNames[0])
 	}
 	if !names[preRestoreNames[2]] {
 		t.Errorf("newest pre-restore dump %s was removed, want it kept", preRestoreNames[2])

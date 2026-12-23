@@ -21,6 +21,7 @@ import {
 } from '@/lib/offsite'
 import type { OffsiteBackup, OffsiteSettings, OffsiteStatus } from '@/lib/offsite'
 import { useApi } from '@/lib/useApi'
+import BackupNow from '@/screens/Settings/BackupNow'
 import RestoreDialog from '@/screens/Settings/RestoreDialog'
 import type { RestoreDialogHandle } from '@/screens/Settings/RestoreDialog'
 import type { StoredBackup } from '@/lib/backup'
@@ -29,10 +30,10 @@ import { card } from '@/components/cardClasses'
 const text = copy.settings.backup
 
 /**
- * The Cadangan card: download now (ADR-012) plus the auto-list of what the
- * server already keeps on its own (ADR-013). Two separate actions, so two
- * pieces - the on-demand button first, then the list, its small heading
- * telling them apart.
+ * The Cadangan card: download now (ADR-012), back up now (ADR-056) and the list of
+ * what the server keeps (ADR-013), with the bucket's below it when off-site backups
+ * are set up. Separate actions, so separate pieces - the two buttons first, then the
+ * lists, their small headings telling them apart.
  *
  * useApi<void>() gives the top button the idle/loading/error shape every
  * other write action on this screen uses, though the call is a GET - it still
@@ -46,6 +47,8 @@ export default function Backup() {
   // instance runs the preview/confirm flow whether it started from a picked
   // file or a stored dump's name (see RestoreDialog.tsx).
   const restoreDialogRef = useRef<RestoreDialogHandle>(null)
+  // Bumped when Cadangkan sekarang has been answered: the lists and the off-site line read again.
+  const [pressed, setPressed] = useState(0)
 
   return (
     <section className="flex flex-col gap-3">
@@ -68,11 +71,13 @@ export default function Backup() {
 
       {state.status === 'error' && state.error && <ErrorState error={state.error} onRetry={() => void run(downloadBackup)} />}
 
+      <BackupNow onPressed={() => setPressed((n) => n + 1)} />
+
       <RestoreDialog ref={restoreDialogRef} />
 
-      <AutoBackupList onRestore={(name) => restoreDialogRef.current?.openForStoredBackup(name)} />
+      <AutoBackupList refreshKey={pressed} onRestore={(name) => restoreDialogRef.current?.openForStoredBackup(name)} />
 
-      <OffsiteSection onRestore={(name) => restoreDialogRef.current?.openForOffsiteBackup(name)} />
+      <OffsiteSection refreshKey={pressed} onRestore={(name) => restoreDialogRef.current?.openForOffsiteBackup(name)} />
     </section>
   )
 }
@@ -88,7 +93,7 @@ export default function Backup() {
  * adding an error to a card about something else. The bucket has no download
  * control: the server has no route for one.
  */
-function OffsiteSection({ onRestore }: { onRestore: (name: string) => void }) {
+function OffsiteSection({ onRestore, refreshKey }: { onRestore: (name: string) => void; refreshKey: number }) {
   const [settingsStatus, setSettingsStatus] = useState<OffsiteSettings['status']>('off')
   const [status, setStatus] = useState<OffsiteStatus | null>(null)
   const [listState, listRun] = useApi<OffsiteBackup[]>()
@@ -99,7 +104,8 @@ function OffsiteSection({ onRestore }: { onRestore: (name: string) => void }) {
     let polled = false
     let listRead = false
     async function readList() {
-      await listRun(async () => (await listOffsiteBackups()).items)
+      // After a press the list is read again in place: the rows stay while it is.
+      await listRun(async () => (await listOffsiteBackups()).items, { silent: refreshKey > 0 })
     }
     async function read() {
       try {
@@ -134,7 +140,7 @@ function OffsiteSection({ onRestore }: { onRestore: (name: string) => void }) {
       alive = false
       clearTimeout(timer)
     }
-  }, [listRun])
+  }, [listRun, refreshKey])
 
   if (settingsStatus === 'off') return null
 
@@ -205,7 +211,14 @@ function formatBytes(bytes: number): string {
 }
 
 function kindLabel(kind: StoredBackup['kind']): string {
-  return kind === 'pre-restore' ? text.kindPreRestore : text.kindDaily
+  switch (kind) {
+    case 'pre-restore':
+      return text.kindPreRestore
+    case 'manual':
+      return text.kindManual
+    default:
+      return text.kindDaily
+  }
 }
 
 /** The left half of a backup row, the same for a local dump and a bucket one: date, kind, size,
@@ -240,14 +253,15 @@ function BackupRowText({ item }: { item: Pick<StoredBackup, 'date' | 'kind' | 's
  * previous format, ADR-040) has both; one it cannot read is listed and
  * downloadable, never offered for restore.
  */
-function AutoBackupList({ onRestore }: { onRestore: (name: string) => void }) {
+function AutoBackupList({ onRestore, refreshKey }: { onRestore: (name: string) => void; refreshKey: number }) {
   const [listState, listRun] = useApi<StoredBackup[]>()
   const [downloadError, setDownloadError] = useState<ApiError | undefined>(undefined)
   const [downloadingName, setDownloadingName] = useState<string | null>(null)
 
   useEffect(() => {
-    void listRun(listStoredBackups)
-  }, [listRun])
+    // After a press the list is read again in place, so the rows do not blink to "Memuat".
+    void listRun(listStoredBackups, { silent: refreshKey > 0 })
+  }, [listRun, refreshKey])
 
   async function handleDownload(name: string) {
     setDownloadError(undefined)

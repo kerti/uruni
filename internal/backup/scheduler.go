@@ -49,14 +49,14 @@ func RunScheduler(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir stri
 	RunSchedulerWithHooks(ctx, sqlDB, uploadsDir, backupDir, logger, SchedulerHooks{})
 }
 
-// SchedulerHooks are the two optional seams the off-site uploader hangs on the
-// scheduler (ADR-053). The zero value is RunScheduler's behaviour exactly.
+// SchedulerHooks are the two optional seams the off-site uploader and the backup
+// button hang on the scheduler (ADR-053, ADR-056). The zero value is RunScheduler's
+// behaviour exactly.
 type SchedulerHooks struct {
-	// RunNow carries a request for an immediate tick with the "once a day" clause
-	// lifted ("Cadangkan sekarang"); the "only if the fund changed" clause stands.
-	// It should have a buffer of one: the loop receives from it beside its ticker,
-	// and a sender that finds it full has a request pending already. nil never fires.
-	RunNow <-chan struct{}
+	// Presses carries "Cadangkan sekarang" (ADR-056): a request for an immediate tick
+	// that writes a manual dump when the fund changed, and an answer for whoever asked,
+	// given when that tick has ended. nil means no press can be made.
+	Presses *Presses
 	// AfterTick is called after every tick, the immediate one at start included,
 	// with how that tick ended. It runs on the scheduler's goroutine, so it must
 	// not block: it only signals the uploader. A tick that failed or panicked still
@@ -67,8 +67,17 @@ type SchedulerHooks struct {
 
 // TickResult is how one scheduler tick ended.
 type TickResult struct {
-	// WroteDump is true when the tick wrote a daily dump.
+	// Press is true for the tick a "Cadangkan sekarang" press asked for, and PressID is
+	// the id Presses gave that arming (the one onArm received); 0 for an ordinary tick.
+	// A press that arrives while a press tick runs arms a later tick with a later id, so
+	// a consumer matches the id against the latest arming rather than trusting Press alone.
+	Press   bool
+	PressID int
+	// WroteDump is true when the tick wrote a dump (a daily one, or for a press a manual one).
 	WroteDump bool
+	// Dump is the dump the tick wrote; for a press that wrote nothing, the newest daily
+	// or manual dump. The zero value when there is none, and for an ordinary tick that wrote nothing.
+	Dump DumpInfo
 	// Err is why the tick could not do its work: the dump write or its integrity
 	// check failed, or the tick panicked (errTickPanicked; the panic value is
 	// never carried, it could hold ledger data). Nil for a tick that wrote or
@@ -79,26 +88,35 @@ type TickResult struct {
 // errTickPanicked is TickResult.Err for a tick that panicked and was recovered.
 var errTickPanicked = errors.New("backup: the scheduled tick panicked")
 
-// RunSchedulerWithHooks is RunScheduler with the off-site hooks.
+// RunSchedulerWithHooks is RunScheduler with the hooks.
 func RunSchedulerWithHooks(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, logger *slog.Logger, hooks SchedulerHooks) {
-	tick := func(lift bool) TickResult {
-		name, written, err := writeDaily(ctx, sqlDB, uploadsDir, backupDir, time.Now(), lift, logger)
+	tick := func(press bool) TickResult {
+		var (
+			dump    DumpInfo
+			written bool
+			err     error
+		)
+		if press {
+			dump, written, err = writeManualIfChanged(ctx, sqlDB, uploadsDir, backupDir, time.Now(), logger)
+		} else {
+			dump, written, err = writeKind(ctx, sqlDB, uploadsDir, backupDir, time.Now(), KindDaily, logger)
+		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				// Shutdown cut the tick short; the next boot's dump picks the day up.
 				// Any other error, even one that lands as shutdown starts, is a real
 				// failure and logged as one.
 				logger.Info("scheduled backup dump interrupted by shutdown")
-				return TickResult{}
+				return TickResult{Press: press}
 			}
-			logger.Error("scheduled backup dump failed", "error", err)
-			return TickResult{Err: err}
+			logger.Error("scheduled backup dump failed", "error", err, "press", press)
+			return TickResult{Press: press, Err: err}
 		}
 		if !written {
-			return TickResult{}
+			return TickResult{Press: press, Dump: dump}
 		}
-		logger.Info("wrote daily backup dump", "name", name)
-		return TickResult{WroteDump: true}
+		logger.Info("wrote backup dump", "name", dump.Name, "kind", string(dump.Kind))
+		return TickResult{Press: press, WroteDump: true, Dump: dump}
 	}
 
 	runHookedLoop(ctx, schedulerInterval, tick, hooks, logger)
@@ -110,14 +128,18 @@ func runLoop(ctx context.Context, interval time.Duration, tick func(), logger *s
 	runHookedLoop(ctx, interval, func(bool) TickResult { tick(); return TickResult{} }, SchedulerHooks{}, logger)
 }
 
-// runHookedLoop is the loop itself: the hourly ticker, plus RunNow when hooks has
-// one. tick is told whether the "once a day" clause is lifted and says how it ended.
-func runHookedLoop(ctx context.Context, interval time.Duration, tick func(lift bool) TickResult, hooks SchedulerHooks, logger *slog.Logger) {
+// runHookedLoop is the loop itself: the hourly ticker, plus a press when hooks has
+// Presses. tick is told whether it is a press's tick and says how it ended.
+func runHookedLoop(ctx context.Context, interval time.Duration, tick func(press bool) TickResult, hooks SchedulerHooks, logger *slog.Logger) {
+	// Whatever way the loop ends, whoever waits on a press hears of it: a press that
+	// outlives the scheduler would otherwise wait for a tick that never comes.
+	defer hooks.Presses.stop()
+
 	// Fires once immediately, not only on the first hourly tick: a treasurer who
 	// restarts after days down should not wait up to an hour for the day's dump.
 	// writeDailyIfNeeded is cheap when there is nothing to do (one directory
 	// listing, no write) and idempotent either way.
-	runTick(ctx, tick, false, hooks, logger)
+	runTick(ctx, tick, nil, hooks, logger)
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -131,27 +153,41 @@ func runHookedLoop(ctx context.Context, interval time.Duration, tick func(lift b
 			if ctx.Err() != nil {
 				return
 			}
-			runTick(ctx, tick, false, hooks, logger)
-		case <-hooks.RunNow: // a nil channel is never ready
+			runTick(ctx, tick, nil, hooks, logger)
+		case <-hooks.Presses.wakeC(): // a nil channel is never ready
 			if ctx.Err() != nil {
 				return
 			}
-			runTick(ctx, tick, true, hooks, logger)
+			if t := hooks.Presses.begin(); t != nil {
+				runTick(ctx, tick, t, hooks, logger)
+			}
 		}
 	}
 }
 
 // runTick is one tick and the AfterTick that follows it, each behind its own
-// recover so neither can end the loop.
-func runTick(ctx context.Context, tick func(lift bool) TickResult, lift bool, hooks SchedulerHooks, logger *slog.Logger) {
+// recover so neither can end the loop. press is the press this tick answers, nil
+// for an ordinary tick.
+//
+// For a press the order is: the tick ends, AfterTick tells the uploader (which marks
+// the press's tick as done, if it is still the latest arming), and then the people
+// waiting on the press are released. A press that arrives while the tick runs is not
+// part of it (Presses.begin): it arms a later tick, and the id in the TickResult is how
+// the uploader tells this tick's end from that one's.
+func runTick(ctx context.Context, tick func(press bool) TickResult, press *pressTick, hooks SchedulerHooks, logger *slog.Logger) {
 	var res TickResult
-	if safeTick(func() { res = tick(lift) }, logger) {
+	if safeTick(func() { res = tick(press != nil) }, logger) {
 		res = TickResult{Err: errTickPanicked}
 	}
-	if hooks.AfterTick == nil || ctx.Err() != nil {
-		return
+	if press != nil {
+		res.Press, res.PressID = true, press.id
 	}
-	safeTick(func() { hooks.AfterTick(res) }, logger)
+	if hooks.AfterTick != nil && ctx.Err() == nil {
+		safeTick(func() { hooks.AfterTick(res) }, logger)
+	}
+	if press != nil {
+		hooks.Presses.end(press, pressOutcomeOf(ctx, res))
+	}
 }
 
 // safeTick runs one tick and turns a panic into an error log with the stack, so

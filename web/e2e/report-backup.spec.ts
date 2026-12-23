@@ -10,7 +10,8 @@ import { openSettingsPage, type SettingsSection } from './settingsNav'
 // The public report's month walk, its pos / anggota / status iuran filters, its
 // PDF, and Salin / Bagikan on the Laporan publik card; then Cadangan's
 // refusals (a wrong password, a file that is no backup), the "Harian" row the
-// server wrote on its own, and a server-side row's download.
+// server wrote on its own, a server-side row's download, and Cadangkan sekarang
+// (ADR-056, no off-site storage here: the POST's own answer is the whole result).
 //
 // report.spec.ts keeps the bare link, the Jenis filter, the 404 and the new
 // link; restore.spec.ts keeps both restores. Nothing here restores anything:
@@ -371,5 +372,28 @@ test.describe('report and backup', () => {
     expect(download.suggestedFilename()).toMatch(/^uruni-\d{8}-\d{6}-daily-fv\d+-[0-9a-f]{12}\.zip$/)
     expect((await fileHead(download, 2)).toString('latin1')).toBe('PK')
     expect(readFileSync(await download.path()).length).toBeGreaterThan(100)
+  })
+
+  test('Cadangkan sekarang writes a Manual row once, then says nothing has changed', async ({ page }) => {
+    await logIn(page)
+    await openSettings(page, 'backup')
+
+    const press = () => page.getByRole('button', { name: backupText.backupNow, exact: true }).click()
+    const created = page.getByText(backupText.backupNowCreated, { exact: true })
+    const unchanged = page.getByText(backupText.backupNowUnchanged, { exact: true })
+
+    // The fund was seeded after the boot dump, so the first press normally writes a dump; either
+    // answer is a plain one, and what follows is the same.
+    await press()
+    await expect(created.or(unchanged)).toBeVisible()
+    if (await created.isVisible()) {
+      const manualPrefix = backupText.downloadRowAria(backupText.kindManual, '').trim()
+      await expect(page.getByRole('button', { name: new RegExp(`^${manualPrefix}`) }).first()).toBeVisible()
+    }
+
+    // Nothing changed since: the second press writes nothing.
+    await press()
+    await expect(unchanged).toBeVisible()
+    await expect(created).toHaveCount(0)
   })
 })

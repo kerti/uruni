@@ -31,25 +31,31 @@ import (
 )
 
 // Kind is a dump's kind (ADR-012's "date and kind"): what wrote it, not how it
-// is scheduled. These are the two values the Cadangan card shows
-// (copy.settings.backup.kindDaily / kindPreRestore in web/src/copy/id.ts).
+// is scheduled. These are the three values the Cadangan card shows
+// (copy.settings.backup.kindDaily / kindManual / kindPreRestore in web/src/copy/id.ts).
 type Kind string
 
 const (
 	// KindDaily is the scheduled once-a-day dump, and also what the boot-time
 	// format-version dump writes: in substance, today's daily copy.
 	KindDaily Kind = "daily"
+	// KindManual is the dump "Cadangkan sekarang" asks for (ADR-056): written only when
+	// the fund changed since the newest daily or manual dump, with a quota of its own so
+	// a busy afternoon of presses never pushes the week's daily history out.
+	KindManual Kind = "manual"
 	// KindPreRestore is the safety-net dump ADR-012's restore path takes
 	// immediately before it changes anything (WritePreRestoreDump).
 	KindPreRestore Kind = "pre-restore"
 )
 
-// DailyRetention and PreRestoreRetention are ADR-012's two retention quotas,
-// counted in versions per kind, never calendar days: a day on which the fund
-// did not change writes no dump, so "last 7" can span more than 7 days
-// (ADR-012: "retention counts versions, not days").
+// DailyRetention, ManualRetention and PreRestoreRetention are ADR-012's three
+// retention quotas (ADR-056 added the manual one), counted in versions per kind,
+// never calendar days: a day on which the fund did not change writes no dump, so
+// "last 7" can span more than 7 days (ADR-012: "retention counts versions, not
+// days"). Each kind has its own quota: a dump of one kind never evicts another's.
 const (
 	DailyRetention      = 7
+	ManualRetention     = 3
 	PreRestoreRetention = 3
 )
 
@@ -69,7 +75,7 @@ const (
 //     once the zone can change. A name with no token is Asia/Jakarta, so every
 //     existing dump keeps its meaning. The parse reads the stamp in its own
 //     zone, so the instant stays exact whatever the fund's zone is now.
-//   - kind: "daily" or "pre-restore", so retention can group by kind from
+//   - kind: "daily", "manual" or "pre-restore", so retention can group by kind from
 //     the name alone.
 //   - format version: readable without opening the zip, so
 //     needsFormatVersionDump does not unzip every dump once per boot.
@@ -78,7 +84,7 @@ const (
 //
 // The character classes contain no path separator and no "..", so a full
 // match already rules out path traversal; ValidDumpName adds no allowlist.
-var dumpNamePattern = regexp.MustCompile(`^uruni-(\d{8})-(\d{6})(?:-(utc8|utc9))?-(daily|pre-restore)-fv(\d+)-([0-9a-f]{12})\.zip$`)
+var dumpNamePattern = regexp.MustCompile(`^uruni-(\d{8})-(\d{6})(?:-(utc8|utc9))?-(daily|manual|pre-restore)-fv(\d+)-([0-9a-f]{12})\.zip$`)
 
 // DumpInfo is one dump file's identity, parsed from its name, never from a
 // database row or sidecar index, so the metadata cannot drift from the file.
@@ -388,17 +394,19 @@ func writeDump(ctx context.Context, read documentReader, assemble zipAssembler, 
 	return name, nil
 }
 
-// writeDailyIfNeeded is the scheduler's tick (scheduler.go): write a fresh
+// writeDailyIfNeeded is the scheduler's hourly tick (scheduler.go): write a fresh
 // "daily" dump exactly when both are true -
 //
 //  1. no daily dump exists yet for today in the fund's zone (not the most
 //     recent dump's date: a boot-time dump earlier today already counts as
 //     today's daily copy; and the comparison is of instants, both read in the
 //     zone the fund has now, so a zone change never makes yesterday evening's
-//     dump count as today's); and
-//  2. the fund has changed since the most recent daily dump of any date
+//     dump count as today's). Only daily dumps count: a manual one does not
+//     stand in for the day's scheduled dump (ADR-056); and
+//  2. the fund has changed since the newest daily or manual dump of any date
 //     (changeHash against that DumpInfo's Hash, parsed from its filename,
-//     never recomputed from the old dump).
+//     never recomputed from the old dump). A press that already dumped the
+//     current state therefore leaves the scheduled tick nothing to write.
 //
 // Both, not either: a restart on a day nothing changed since yesterday's dump
 // writes nothing (ADR-012: retention counts versions, not days), and a fund
@@ -408,59 +416,75 @@ func writeDump(ctx context.Context, read documentReader, assemble zipAssembler, 
 // calls applyRetention itself, and a prune that fails is logged on logger, not
 // returned, because the dump it follows exists. logger must not be nil.
 func writeDailyIfNeeded(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, now time.Time, logger *slog.Logger) (name string, written bool, err error) {
-	return writeDaily(ctx, sqlDB, uploadsDir, backupDir, now, false, logger)
+	dump, written, err := writeKind(ctx, sqlDB, uploadsDir, backupDir, now, KindDaily, logger)
+	return dump.Name, written, err
 }
 
-// writeDaily is writeDailyIfNeeded with the one-per-day clause optionally lifted
-// (lift): the fund-changed clause always stands. lift is what "Cadangkan
-// sekarang" asks for (ADR-053): a second dump on one day when, and only when, the
-// fund changed since the newest daily dump.
-func writeDaily(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, now time.Time, lift bool, logger *slog.Logger) (name string, written bool, err error) {
+// writeManualIfChanged is "Cadangkan sekarang"'s tick (ADR-056): a "manual" dump
+// when the fund changed since the newest daily or manual dump, with the "once a day"
+// clause not applying at all. The DumpInfo is the dump written, or when the fund
+// is unchanged the newest daily or manual dump (what the press answers with).
+func writeManualIfChanged(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, now time.Time, logger *slog.Logger) (dump DumpInfo, written bool, err error) {
+	return writeKind(ctx, sqlDB, uploadsDir, backupDir, now, KindManual, logger)
+}
+
+// writeKind is the two producers over the real database, with the prune after a write.
+func writeKind(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, now time.Time, kind Kind, logger *slog.Logger) (dump DumpInfo, written bool, err error) {
 	zone, err := InstanceZone(ctx, store.New(sqlDB))
 	if err != nil {
-		return "", false, err
+		return DumpInfo{}, false, err
 	}
 	check := func(ctx context.Context) error { return db.QuickCheck(ctx, sqlDB) }
-	name, written, err = writeDailyWith(ctx, readDocumentFrom(sqlDB), assembleZip, check, uploadsDir, backupDir, zone, now, lift)
+	dump, written, err = writeKindWith(ctx, readDocumentFrom(sqlDB), assembleZip, check, uploadsDir, backupDir, zone, now, kind)
 	if err != nil || !written {
-		return name, written, err
+		return dump, written, err
 	}
 	pruneAfterWrite(backupDir, logger)
-	return name, true, nil
+	return dump, true, nil
 }
 
 // writeDailyIfNeededWith is writeDailyIfNeeded over an injectable document reader,
 // zip assembler and integrity check (nil skips the check), with the fund's zone
 // already resolved.
 func writeDailyIfNeededWith(ctx context.Context, read documentReader, assemble zipAssembler, check func(context.Context) error, uploadsDir, backupDir, zone string, now time.Time) (name string, written bool, err error) {
-	return writeDailyWith(ctx, read, assemble, check, uploadsDir, backupDir, zone, now, false)
+	dump, written, err := writeKindWith(ctx, read, assemble, check, uploadsDir, backupDir, zone, now, KindDaily)
+	return dump.Name, written, err
 }
 
-// writeDailyWith is writeDailyIfNeededWith with the one-per-day clause optionally
-// lifted, see writeDaily.
-func writeDailyWith(ctx context.Context, read documentReader, assemble zipAssembler, check func(context.Context) error, uploadsDir, backupDir, zone string, now time.Time, lift bool) (name string, written bool, err error) {
+// isChangeBaseline reports whether a dump's hash is what "did the fund change"
+// compares against: the newest daily or manual dump. A pre-restore dump is a safety
+// net for a state the treasurer is about to replace, never the fund's own history.
+func isChangeBaseline(k Kind) bool { return k == KindDaily || k == KindManual }
+
+// writeKindWith is the one decision both producers go through, kind being KindDaily
+// (the scheduled tick) or KindManual (a press).
+//
+// The change check is the same for both: no write unless the fund differs from the
+// newest daily or manual dump, decided from the hash alone. The "today has its
+// dump" window applies to the daily kind only, and counts daily dumps only.
+//
+// The DumpInfo is the dump written; with nothing written it is the newest daily or
+// manual dump when the fund is unchanged, and the zero value when the daily window
+// said no. (A press on a fund with no daily or manual dump always writes.)
+func writeKindWith(ctx context.Context, read documentReader, assemble zipAssembler, check func(context.Context) error, uploadsDir, backupDir, zone string, now time.Time, kind Kind) (dump DumpInfo, written bool, err error) {
 	loc, err := tz.Load(zone)
 	if err != nil {
-		return "", false, fmt.Errorf("backup: %w", err)
+		return DumpInfo{}, false, fmt.Errorf("backup: %w", err)
 	}
 	dumps, err := ListDumps(backupDir)
 	if err != nil {
-		return "", false, err
+		return DumpInfo{}, false, err
 	}
 
 	today := now.In(loc).Format("2006-01-02")
-	var mostRecentDailyHash string
-	haveMostRecentDaily := false
+	var newest DumpInfo
+	haveNewest := false
 	for _, d := range dumps { // newest first
-		if d.Kind != KindDaily {
-			continue
+		if isChangeBaseline(d.Kind) && !haveNewest {
+			newest, haveNewest = d, true
 		}
-		if !haveMostRecentDaily {
-			mostRecentDailyHash = d.Hash
-			haveMostRecentDaily = true
-		}
-		if !lift && d.When.In(loc).Format("2006-01-02") == today {
-			return "", false, nil
+		if kind == KindDaily && d.Kind == KindDaily && d.When.In(loc).Format("2006-01-02") == today {
+			return DumpInfo{}, false, nil
 		}
 	}
 
@@ -468,24 +492,28 @@ func writeDailyWith(ctx context.Context, read documentReader, assemble zipAssemb
 	// reads no receipt contents, however often this is called.
 	plan, err := planDump(ctx, read, uploadsDir)
 	if err != nil {
-		return "", false, err
+		return DumpInfo{}, false, err
 	}
-	if haveMostRecentDaily && shortHash(plan.hash) == mostRecentDailyHash {
-		return "", false, nil
+	if haveNewest && shortHash(plan.hash) == newest.Hash {
+		return newest, false, nil
 	}
 	// Only a dump that will be written pays for the integrity check (#505), so it
 	// runs about once a day. A damaged file is refused: dumping it would count
-	// against the 7-version retention and could push the last good backups out.
+	// against a retention quota and could push the last good backups out.
 	if check != nil {
 		if err := check(ctx); err != nil {
-			return "", false, fmt.Errorf("backup: not writing a daily dump: %w", err)
+			return DumpInfo{}, false, fmt.Errorf("backup: not writing a %s dump: %w", kind, err)
 		}
 	}
-	name = BuildDumpName(now, zone, KindDaily, plan.doc.FormatVersion, plan.hash)
+	name := BuildDumpName(now, zone, kind, plan.doc.FormatVersion, plan.hash)
 	if err := plan.writeTo(assemble, uploadsDir, backupDir, name); err != nil {
-		return "", false, err
+		return DumpInfo{}, false, err
 	}
-	return name, true, nil
+	info, ok := parseDumpName(name)
+	if !ok {
+		return DumpInfo{}, false, fmt.Errorf("backup: the dump just written, %s, does not read back as a dump name", name)
+	}
+	return info, true, nil
 }
 
 // WritePreRestoreDump is the safety-net dump ADR-012's restore path takes
@@ -518,7 +546,7 @@ var removeOldDump = os.Remove
 // and keep warning, and a full disk fails the next write itself. logger must
 // not be nil.
 func pruneAfterWrite(backupDir string, logger *slog.Logger) {
-	if err := applyRetention(backupDir, DailyRetention, PreRestoreRetention); err != nil {
+	if err := applyRetention(backupDir, DailyRetention, ManualRetention, PreRestoreRetention); err != nil {
 		logger.Warn("backup: pruning old dumps failed", "error", err, "backup_dir", backupDir)
 	}
 }
@@ -540,16 +568,17 @@ func needsFormatVersionDump(backupDir string) (bool, error) {
 }
 
 // applyRetention deletes every dump beyond each kind's quota, newest kept:
-// dailyKeep for KindDaily, preRestoreKeep for KindPreRestore (ADR-012). It
-// only removes names ListDumps matched against dumpNamePattern, never globs,
-// so a foreign file in backupDir is safe.
-func applyRetention(backupDir string, dailyKeep, preRestoreKeep int) error {
+// dailyKeep for KindDaily, manualKeep for KindManual, preRestoreKeep for
+// KindPreRestore (ADR-012, ADR-056). The quotas are separate: a dump of one kind
+// never evicts another's. It only removes names ListDumps matched against
+// dumpNamePattern, never globs, so a foreign file in backupDir is safe.
+func applyRetention(backupDir string, dailyKeep, manualKeep, preRestoreKeep int) error {
 	dumps, err := ListDumps(backupDir) // newest first
 	if err != nil {
 		return err
 	}
 
-	quota := map[Kind]int{KindDaily: dailyKeep, KindPreRestore: preRestoreKeep}
+	quota := map[Kind]int{KindDaily: dailyKeep, KindManual: manualKeep, KindPreRestore: preRestoreKeep}
 	seen := map[Kind]int{}
 
 	for _, d := range dumps {
