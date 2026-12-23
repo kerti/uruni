@@ -80,4 +80,4 @@ There is **no `HANDOFF.md`** and no standalone status doc. The live board is **G
 - **Standing decisions no issue or ADR owns** → [`Decisions.md`](./Decisions.md).
 - **You-are-here** → the one status line below (changes ~once per milestone; never holds shipped detail).
 
-**Status:** M13 (off-site backups) is in flight, then **Production**. M12 — cross-project conventions — is done (`v0.12.0`). What is in flight lives on the board, not in this line.
+**Status:** M13 (off-site backups) is done (`v0.13.0`); **Production** is next. What is in flight lives on the board, not in this line.
