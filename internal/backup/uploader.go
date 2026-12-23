@@ -136,6 +136,11 @@ type Uploader struct {
 	button       *ButtonResult
 	lastAt       time.Time
 	failure      *OffsiteFailure
+	// held is the set of dump names the bucket is known to hold under the current key
+	// generation: the last successful listing plus this uploader's own uploads since
+	// (the Cadangan list's "di server ini dan di luar"). It is nil until the first
+	// listing succeeds after a start, and dropped with the destination.
+	held map[string]bool
 	// fingerprint names the destination everything above was learned about (see
 	// destinationFingerprint); epoch counts the resets, so a run that straddles one
 	// does not write what it learned about the old destination into the new state.
@@ -260,6 +265,7 @@ func (u *Uploader) adopt(fp string) int {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if u.fingerprint != fp {
+		u.held = nil
 		// Any change of destination drops what was learned about the old one, a
 		// button left over from it included (so a later setup never opens on a stale
 		// answer). A press still pending is answered failed when another destination
@@ -287,6 +293,16 @@ func (u *Uploader) noteUpload() {
 	if u.pending {
 		u.pressUploads++
 	}
+}
+
+// Held reports whether the bucket is known to hold the dump called name under the
+// current key generation, from the last successful listing and the uploads since.
+// False before the first listing after a start, after the destination changed, and
+// with off-site backups not set up.
+func (u *Uploader) Held(name string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.held[name]
 }
 
 // Status is a copy of the uploader's state.
@@ -345,6 +361,7 @@ type runResult struct {
 	// known before as it was.
 	known    time.Time
 	listed   bool
+	held     map[string]bool // names held in the bucket under the current generation; set with listed
 	uploaded int
 	// epoch is the uploader's epoch once this run adopted its destination; a
 	// different one at the end means the settings were replaced meanwhile.
@@ -403,6 +420,7 @@ func (u *Uploader) record(res runResult, answer bool, tickWrote bool, tickErr er
 	now := u.cfg.Now()
 	if res.listed {
 		u.lastAt = res.known
+		u.held = res.held
 	}
 	if res.err != nil {
 		if u.failure == nil {
@@ -476,12 +494,14 @@ func (u *Uploader) catchUp(ctx context.Context) runResult {
 	res.listed = true
 	now := u.cfg.Now()
 	have := map[string]time.Time{} // dump name -> the object's LastModified, under the current generation
+	res.held = map[string]bool{}
 	for _, o := range objects {
 		d, n, ok := ParseRemoteName(o.Key)
 		if !ok || n != s.KeyGeneration || !uploadsOffsite(d.Kind) {
 			continue
 		}
 		have[d.Name] = o.LastModified
+		res.held[d.Name] = true
 		res.noteKnown(d.When, now)
 	}
 
@@ -503,6 +523,7 @@ func (u *Uploader) catchUp(ctx context.Context) runResult {
 			return u.failCall(ctx, res, d.Name, "PutObject", started, err)
 		}
 		res.uploaded++
+		res.held[d.Name] = true
 		u.noteUpload()
 		res.noteKnown(d.When, now)
 		log.Info("uploaded a backup off-site", "name", d.Name, "call", "PutObject", "bytes", size, "duration", time.Since(started).String())

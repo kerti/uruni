@@ -24,6 +24,9 @@ type OffsiteRunner interface {
 	// zero Settings after a removal): the status of another destination is dropped
 	// at once and a run is signalled.
 	SettingsChanged(offsite.Settings)
+	// Held reports whether the bucket is known to hold the dump under the current
+	// key generation (Cadangan's "location").
+	Held(name string) bool
 }
 
 // offsiteButtonResult is how the last "Cadangkan sekarang" run ended: result is

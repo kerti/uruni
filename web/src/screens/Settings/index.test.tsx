@@ -65,11 +65,13 @@ function stubSettings({
           {
             name: 'a.zip',
             date: '2026-09-30',
+            at: '2026-09-30T01:00:00+07:00',
             kind: 'daily',
             format_version: 1,
             is_current_format: true,
             can_restore: true,
             size_bytes: 10,
+            location: 'server',
           },
         ]),
       )

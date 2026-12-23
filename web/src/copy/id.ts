@@ -1187,7 +1187,7 @@ export const copy = {
     // called a kata sandi: that is the login.
     offsite: {
       heading: 'Cadangan di luar server',
-      body: 'Kirim cadangan harian yang sudah dikunci ke bucket milik sendiri, supaya tetap ada kalau server rusak.',
+      body: 'Kirim cadangan yang sudah dikunci ke bucket milik sendiri, supaya tetap ada kalau server rusak.',
       statusOff: 'Belum diatur.',
       statusReady: 'Sudah diatur.',
       statusNeedsAttention:
@@ -1459,9 +1459,10 @@ export const copy = {
       body: 'Satu file berisi seluruh catatan kas, termasuk info login. Simpan di tempat yang aman.',
       download: 'Unduh cadangan',
       downloading: 'Menyiapkan…',
-      // The auto-list's small heading, distinct enough from "Cadangan" above it
-      // that download-now and browse-what-exists read as separate action rows.
-      autoHeading: 'Cadangan otomatis',
+      // The one list's small heading (ADR-013, #995), distinct enough from "Cadangan" above it
+      // that download-now and browse-what-exists read as separate action rows. Never
+      // "Lokasi": that word is money locations here.
+      autoHeading: 'Cadangan tersimpan',
       autoBody: 'Uruni menyimpan cadangan baru setiap hari, kalau ada perubahan.',
       // Cadangkan sekarang (ADR-056): on this card, with or without off-site storage. Without it
       // the POST's own answer is the whole result: a dump was written, or nothing had changed.
@@ -1485,15 +1486,31 @@ export const copy = {
       // downloadable, never offered for restore. This label explains why one
       // row has no restore button.
       olderFormat: 'Dibuat versi lama',
-      empty: 'Belum ada cadangan otomatis.',
-      // The row's download control - plain ink, not a button per row (review
-      // standard against an outlined button on every row) - so it needs an
-      // aria-label naming which dump it downloads, as any icon-only control
-      // does for its dense list.
-      downloadRowAria: (kind: string, date: string) => `Unduh cadangan ${kind} ${date}`,
-      // The row's "pulihkan" control, plain ink beside the download one,
-      // present only on a current-format row; aria-named like downloadRowAria.
-      restoreRowAria: (kind: string, date: string) => `Pulihkan cadangan ${kind} ${date}`,
+      empty: 'Belum ada cadangan tersimpan.',
+      // The merged list's rows (#995): a whole-row button, sr-only verb first, so its name
+      // is the verb plus the visible words. Line 2 is "<kind> · <where>", lowercase
+      // after the dot, and the older-format marker joins it as a third part.
+      rowVerb: 'Lihat rincian cadangan',
+      rowMeta: (parts: string[]) => parts.join(' \u00b7 '),
+      rowWhere: {
+        server: 'di server ini',
+        server_and_offsite: 'di server ini dan di luar',
+        offsite: 'di luar server',
+      },
+      // The detail dialog a row opens: the record, then Pulihkan and, for a dump on this
+      // server only, Unduh (the bucket has no download route).
+      detailTitle: 'Rincian cadangan',
+      detailDate: 'Tanggal',
+      detailKind: 'Jenis',
+      detailSize: 'Ukuran',
+      detailStored: 'Disimpan',
+      detailWhere: {
+        server: 'Di server ini',
+        server_and_offsite: 'Di server ini dan di luar',
+        offsite: 'Di luar server',
+      },
+      detailRestore: 'Pulihkan',
+      detailDownload: 'Unduh',
       // The button that starts the upload+restore flow. A plain outline
       // button, the visual weight of "Unduh cadangan" above it - restoring is
       // not the everyday action this card exists for, nor a destructive-red
@@ -1510,7 +1527,6 @@ export const copy = {
       offsiteListLoading: 'Mengambil daftar dari bucket…',
       offsiteListEmpty: 'Belum ada cadangan di bucket.',
       offsiteListFailed: 'Daftar cadangan di bucket belum bisa diambil.',
-      offsiteRestoreRowAria: (date: string) => `Pulihkan cadangan di luar server ${date}`,
       // The passphrase step of the restore dialog: asked only when the stored passphrase did not
       // open a bucket backup (it may be locked under an older one), or a .age file was uploaded.
       passphraseLabel: 'Frasa sandi cadangan ini',

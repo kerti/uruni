@@ -433,10 +433,10 @@ func TestOffsiteBackupsListKeepsTheHighestGenerationAndIgnoresForeignNames(t *te
 		t.Errorf("status = %q, want ready", got.Status)
 	}
 	want := []offsiteBackupItem{
-		{Name: future + ".k1.zip.age", Date: "2026-10-04", Kind: "daily", FormatVersion: 99, IsCurrentFormat: false, CanRestore: false, SizeBytes: 12, KeyGeneration: 1},
-		{Name: newest + ".k1.zip.age", Date: "2026-10-03", Kind: "daily", FormatVersion: 1, IsCurrentFormat: false, CanRestore: backup.CanUpgradeFormat(1), SizeBytes: 11, KeyGeneration: 1},
-		{Name: mid + ".k2.zip.age", Date: "2026-10-02", Kind: "daily", FormatVersion: 2, IsCurrentFormat: backup.FormatVersion == 2, CanRestore: backup.CanUpgradeFormat(2), SizeBytes: 22, KeyGeneration: 2},
-		{Name: oldest + ".k3.zip.age", Date: "2026-10-01", Kind: "daily", FormatVersion: 2, IsCurrentFormat: backup.FormatVersion == 2, CanRestore: backup.CanUpgradeFormat(2), SizeBytes: 30, KeyGeneration: 3},
+		{Name: future + ".k1.zip.age", Date: "2026-10-04", At: "2026-10-04T00:30:00+07:00", Kind: "daily", FormatVersion: 99, IsCurrentFormat: false, CanRestore: false, SizeBytes: 12, KeyGeneration: 1},
+		{Name: newest + ".k1.zip.age", Date: "2026-10-03", At: "2026-10-03T00:30:00+07:00", Kind: "daily", FormatVersion: 1, IsCurrentFormat: false, CanRestore: backup.CanUpgradeFormat(1), SizeBytes: 11, KeyGeneration: 1},
+		{Name: mid + ".k2.zip.age", Date: "2026-10-02", At: "2026-10-02T00:30:00+08:00", Kind: "daily", FormatVersion: 2, IsCurrentFormat: backup.FormatVersion == 2, CanRestore: backup.CanUpgradeFormat(2), SizeBytes: 22, KeyGeneration: 2},
+		{Name: oldest + ".k3.zip.age", Date: "2026-10-01", At: "2026-10-01T00:30:00+07:00", Kind: "daily", FormatVersion: 2, IsCurrentFormat: backup.FormatVersion == 2, CanRestore: backup.CanUpgradeFormat(2), SizeBytes: 30, KeyGeneration: 3},
 	}
 	if len(got.Items) != len(want) {
 		t.Fatalf("items = %+v, want %d rows", got.Items, len(want))

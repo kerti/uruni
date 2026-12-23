@@ -12,6 +12,8 @@ export type FakeS3 = {
   keys: () => string[]
   /** From now on a PUT of any key matching `pattern` is refused (403), so a spec can hold the bucket at what it has. */
   refusePuts: (pattern: RegExp) => void
+  /** Stores a copy of the object `from` under the key `to`: a dump only the bucket holds. */
+  copy: (from: string, to: string) => void
   close: () => Promise<void>
 }
 
@@ -85,6 +87,11 @@ export async function startFakeS3(bucket: string): Promise<FakeS3> {
     keys: () => [...objects.keys()],
     refusePuts: (pattern) => {
       refused = pattern
+    },
+    copy: (from, to) => {
+      const found = objects.get(from)
+      if (!found) throw new Error(`fake S3 has no object ${from}`)
+      objects.set(to, { body: Buffer.from(found.body), modified: found.modified })
     },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   }

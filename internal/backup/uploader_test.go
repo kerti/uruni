@@ -1641,3 +1641,79 @@ func TestTheRefreshSkipsAFutureDatedDump(t *testing.T) {
 		t.Errorf("Put = %v, want the newest dump not in the future refreshed: %v", got, want)
 	}
 }
+
+// Held (the Cadangan list's "di server ini dan di luar"): the listing's names under the
+// current generation, plus the run's own uploads.
+func TestHeldFollowsTheListingAndTheOwnUploads(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	listed := f.daily(1, "aaaaaaaaaaaa")
+	old := f.daily(2, "bbbbbbbbbbbb")
+	fresh := f.daily(3, "cccccccccccc")
+	f.inBucket(listed, 1)
+	f.inBucket(old, 2) // held only under another generation: this run uploads it under k1
+
+	if f.u.Held(listed) {
+		t.Fatal("Held before the first listing = true, want false (a restart)")
+	}
+	f.run()
+	if !f.u.Held(listed) {
+		t.Errorf("Held(%s) = false after a listing that has it under the current generation", listed)
+	}
+	if !f.u.Held(fresh) || !f.u.Held(old) {
+		t.Errorf("Held for the dumps this run uploaded = %v, %v, want true (uploaded under k1)", f.u.Held(fresh), f.u.Held(old))
+	}
+	if f.u.Held("uruni-never-listed.zip") {
+		t.Error("Held of an unknown name = true")
+	}
+}
+
+func TestHeldIsFalseForADumpHeldOnlyUnderAnOlderGeneration(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	name := f.daily(1, "aaaaaaaaaaaa")
+	f.inBucket(name, 1)
+	f.set(func(s *offsite.Settings) { s.KeyGeneration = 2 })
+	f.remote.putFn = func(context.Context, string, io.ReaderAt, int64) error { return accessDenied() }
+
+	f.run() // lists under k2 (nothing there); the upload fails
+
+	if f.u.Held(name) {
+		t.Error("Held = true for a dump the bucket holds only under k1, with the settings at k2")
+	}
+}
+
+func TestHeldIsKeptWhenALaterListingFailsAndDroppedOnADestinationChange(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	name := f.daily(1, "aaaaaaaaaaaa")
+	f.inBucket(name, 1)
+	f.run()
+	f.remote.mu.Lock()
+	f.remote.listErr = accessDenied()
+	f.remote.mu.Unlock()
+	f.run()
+	if !f.u.Held(name) {
+		t.Error("a failed listing dropped what the last good one knew")
+	}
+
+	other := f.settings
+	other.Bucket = "another-bucket"
+	f.u.SettingsChanged(other)
+	if f.u.Held(name) {
+		t.Error("Held = true after the destination changed")
+	}
+}
+
+func TestHeldIsFalseWithOffsiteOff(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	name := f.daily(1, "aaaaaaaaaaaa")
+	f.inBucket(name, 1)
+	f.run()
+	f.set(func(s *offsite.Settings) { *s = offsite.Settings{} })
+	f.run()
+	if f.u.Held(name) {
+		t.Error("Held = true with off-site backups switched off")
+	}
+}

@@ -26,6 +26,13 @@ type fakeRunner struct {
 	status  backup.OffsiteStatus
 	presses int
 	changed []offsite.Settings // what SettingsChanged was told, in order
+	held    map[string]bool    // the dump names Held answers true for
+}
+
+func (r *fakeRunner) Held(name string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.held[name]
 }
 
 func (r *fakeRunner) SettingsChanged(s offsite.Settings) {

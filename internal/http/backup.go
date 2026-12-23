@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -57,6 +58,7 @@ func (a *api) resolveStoredBackupPath(name string) (string, bool) {
 type backupListItem struct {
 	Name            string `json:"name"`
 	Date            string `json:"date"` // YYYY-MM-DD, in the zone the dump's name is stamped in
+	At              string `json:"at"`   // the name's instant, RFC 3339 with its zone's offset (#995: the row shows the time)
 	Kind            string `json:"kind"` // "daily" | "manual" | "pre-restore"
 	FormatVersion   int64  `json:"format_version"`
 	IsCurrentFormat bool   `json:"is_current_format"` // written by this build's format; false for an older one
@@ -64,6 +66,10 @@ type backupListItem struct {
 	// (ADR-012, ADR-040): the restore button follows this, not is_current_format.
 	CanRestore bool  `json:"can_restore"`
 	SizeBytes  int64 `json:"size_bytes"`
+	// Location is "server", or "server_and_offsite" when the uploader knows the
+	// bucket holds this dump under the current key generation (daily and manual
+	// dumps only; a pre-restore dump is always "server").
+	Location string `json:"location"`
 }
 
 // listBackups is GET /api/backups: every dump backup.ListDumps recognises in
@@ -105,12 +111,23 @@ func (a *api) backupItem(d backup.DumpInfo) (backupListItem, error) {
 	return backupListItem{
 		Name:            d.Name,
 		Date:            d.When.Format("2006-01-02"), // the name's own date, in the zone it names
+		At:              d.When.Format(time.RFC3339),
 		Kind:            string(d.Kind),
 		FormatVersion:   d.FormatVersion,
 		IsCurrentFormat: d.FormatVersion == backup.FormatVersion,
 		CanRestore:      backup.CanUpgradeFormat(d.FormatVersion),
 		SizeBytes:       info.Size(),
+		Location:        a.backupLocation(d),
 	}, nil
+}
+
+// backupLocation is where a local dump also lives: off-site only when the uploader
+// holds it in its set for the current key generation.
+func (a *api) backupLocation(d backup.DumpInfo) string {
+	if a.offsiteRunner != nil && (d.Kind == backup.KindDaily || d.Kind == backup.KindManual) && a.offsiteSetUp() && a.offsiteRunner.Held(d.Name) {
+		return "server_and_offsite"
+	}
+	return "server"
 }
 
 // BackupPresser is what POST /api/backups needs of the scheduler (backup.Presses).
