@@ -6,7 +6,7 @@ Uruni is one small Go binary (API + public report + the embedded web app) behind
 
 ## Before you start
 
-**The host.** Any Linux machine with Docker Engine and Compose v2 (`docker compose`, not `docker-compose`), amd64 or arm64. A domain name whose DNS `A` (and `AAAA`, if the host has IPv6) record points at it, and ports 80, 443/tcp and 443/udp reachable from the internet: Caddy needs 80 and 443 to fetch the TLS certificate. The smallest VPS most providers sell (1 vCPU, 1 GB RAM) is plenty; the app's worst moment is four password hashes at once, about 80 MB. With off-site backups set up, add one passphrase derivation, about 128 MB (uploads, restores and the connection test share one, so never two at once): about 210 MB at the worst moment, well inside 1 GB.
+**The host.** Any Linux machine with Docker Engine and Compose v2 (`docker compose`, not `docker-compose`), amd64 or arm64. A domain name whose DNS `A` (and `AAAA`, if the host has IPv6) record points at it, and ports 80, 443/tcp and 443/udp reachable from the internet: Caddy needs 80 and 443 to fetch the TLS certificate. The smallest VPS most providers sell (1 vCPU, 1 GB RAM) is plenty: the app idles at about 20 MB, and its worst moment is four password hashes at once, about 80 MB more. With off-site backups set up, add one passphrase derivation, about 128 MB for well under a second (uploads, restores and the connection test take turns, and each frees its memory before the next starts, so never two at once): about 230 MB at the worst moment, well inside 1 GB.
 
 **Disk.** Budget the database plus about **12 times the receipt photos**, and 256 MB on top:
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -337,6 +338,23 @@ func TestScryptSlotIsSharedByEncryptAndDecrypt(t *testing.T) {
 
 	if _, err := decryptBytes(ct, testPassphrase, testCap); err != nil {
 		t.Errorf("Decrypt after the slot was released = %v, want no error", err)
+	}
+}
+
+// Releasing the slot runs a full collection before the next holder can take it,
+// so one derivation's dead 128 MiB buffer is gone before the next allocates its
+// own (#989). Asserted on the GC count, not on memory: deterministic, no scrypt.
+func TestScryptSlotReleaseCollects(t *testing.T) {
+	release, err := acquireSlot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	release()
+	runtime.ReadMemStats(&after)
+	if after.NumGC <= before.NumGC {
+		t.Errorf("NumGC across release = %d -> %d, want at least one collection", before.NumGC, after.NumGC)
 	}
 }
 
