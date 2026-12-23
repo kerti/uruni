@@ -5,6 +5,7 @@ import type { APIRequestContext, Locator, Page } from '@playwright/test'
 import { copy } from '../src/copy/id'
 import { formatPeriod } from '../src/lib/dates'
 import { expect, logIn, seedPassword, test } from './fixtures'
+import { cardButton } from './card'
 import { openSettingsPage, type SettingsSection } from './settingsNav'
 
 // The public report's month walk, its pos / anggota / status iuran filters, its
@@ -331,8 +332,9 @@ test.describe('report and backup', () => {
     await expect(page.getByRole('heading', { name: copy.settings.backup.heading, exact: true })).toBeVisible()
 
     // A restore writes a safety-net dump first; there is none.
-    const preRestorePrefix = backupText.downloadRowAria(backupText.kindPreRestore, '').trim()
-    await expect(page.getByRole('button', { name: new RegExp(`^${preRestorePrefix}`) })).toHaveCount(0)
+    await expect(
+      cardButton(page, backupText.rowVerb, backupText.rowMeta([backupText.kindPreRestore, backupText.rowWhere.server])),
+    ).toHaveCount(0)
   })
 
   test('a file that is not a backup is refused with the app copy, and nothing is restored', async ({ page }) => {
@@ -351,8 +353,9 @@ test.describe('report and backup', () => {
     await page.keyboard.press('Escape')
     await expect(dialog).not.toBeVisible()
 
-    const preRestorePrefix = backupText.downloadRowAria(backupText.kindPreRestore, '').trim()
-    await expect(page.getByRole('button', { name: new RegExp(`^${preRestorePrefix}`) })).toHaveCount(0)
+    await expect(
+      cardButton(page, backupText.rowVerb, backupText.rowMeta([backupText.kindPreRestore, backupText.rowWhere.server])),
+    ).toHaveCount(0)
   })
 
   test('the server wrote a Harian backup on its own, and its row downloads as a zip', async ({ page }) => {
@@ -361,12 +364,16 @@ test.describe('report and backup', () => {
 
     // The boot dump (EnsureBootDump): a fresh instance has no dump in the
     // current format, so starting the server wrote one of kind daily.
-    const dailyPrefix = backupText.downloadRowAria(backupText.kindDaily, '').trim()
-    const row: Locator = page.getByRole('button', { name: new RegExp(`^${dailyPrefix}`) })
+    const row: Locator = cardButton(page, backupText.rowVerb, backupText.rowMeta([backupText.kindDaily, backupText.rowWhere.server]))
     await expect(row.first()).toBeVisible()
 
-    const downloadEvent = page.waitForEvent('download')
+    // A tap opens the detail dialog; Unduh is in it.
     await row.first().click()
+    const downloadEvent = page.waitForEvent('download')
+    await page
+      .getByRole('dialog', { name: backupText.detailTitle })
+      .getByRole('button', { name: backupText.detailDownload, exact: true })
+      .click()
     const download = await downloadEvent
 
     expect(download.suggestedFilename()).toMatch(/^uruni-\d{8}-\d{6}-daily-fv\d+-[0-9a-f]{12}\.zip$/)
@@ -387,8 +394,9 @@ test.describe('report and backup', () => {
     await press()
     await expect(created.or(unchanged)).toBeVisible()
     if (await created.isVisible()) {
-      const manualPrefix = backupText.downloadRowAria(backupText.kindManual, '').trim()
-      await expect(page.getByRole('button', { name: new RegExp(`^${manualPrefix}`) }).first()).toBeVisible()
+      await expect(
+        cardButton(page, backupText.rowVerb, backupText.rowMeta([backupText.kindManual, backupText.rowWhere.server])).first(),
+      ).toBeVisible()
     }
 
     // Nothing changed since: the second press writes nothing.

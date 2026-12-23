@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -41,6 +42,7 @@ import (
 type offsiteBackupItem struct {
 	Name            string `json:"name"`
 	Date            string `json:"date"`
+	At              string `json:"at"` // as backupListItem.At
 	Kind            string `json:"kind"`
 	FormatVersion   int64  `json:"format_version"`
 	IsCurrentFormat bool   `json:"is_current_format"`
@@ -110,6 +112,7 @@ func (a *api) listOffsiteBackups(w http.ResponseWriter, r *http.Request) {
 		items = append(items, offsiteBackupItem{
 			Name:            d.Key,
 			Date:            d.Dump.When.Format("2006-01-02"), // the name's own date, in the zone it names
+			At:              d.Dump.When.Format(time.RFC3339),
 			Kind:            string(d.Dump.Kind),
 			FormatVersion:   d.Dump.FormatVersion,
 			IsCurrentFormat: d.Dump.FormatVersion == backup.FormatVersion,

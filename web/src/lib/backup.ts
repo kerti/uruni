@@ -7,6 +7,8 @@
 
 import { UPLOAD_TIMEOUT_MS, apiFetch, apiFetchWithStatus, fetchBlob, plainConnectionError, saveBlob } from '@/lib/api'
 import { todayISODate } from '@/lib/dates'
+import { plainDumpName } from '@/lib/offsite'
+import type { OffsiteBackup } from '@/lib/offsite'
 
 /** One dump GET /api/backups lists (backupListItem) - date and format_version
  * are the server's read of the dump's filename, stamped in the fund's zone (ADR-041); the card
@@ -14,6 +16,8 @@ import { todayISODate } from '@/lib/dates'
 export interface StoredBackup {
   name: string
   date: string // YYYY-MM-DD, in the zone the dump's name is stamped in
+  /** The name's instant, RFC 3339 (#995): the row and its detail show the time too. */
+  at: string
   kind: 'daily' | 'manual' | 'pre-restore'
   format_version: number
   /** Written in the format this build writes. An older one is labelled. */
@@ -22,6 +26,48 @@ export interface StoredBackup {
    * (ADR-040) - so the restore control follows this, not is_current_format. */
   can_restore: boolean
   size_bytes: number
+  /** Where else it lives: "server_and_offsite" when the uploader knows the bucket holds it under
+   * the current key generation, else "server" (#995). */
+  location: 'server' | 'server_and_offsite'
+}
+
+/** One row of Cadangan's merged list: a dump on this server, or one only the bucket holds. */
+export interface BackupRow {
+  /** The name the restore, and for a server row the download, route is asked for: the dump's
+   * file name, or for a bucket-only row the object's key. */
+  name: string
+  date: string
+  at: string
+  kind: StoredBackup['kind']
+  is_current_format: boolean
+  can_restore: boolean
+  size_bytes: number
+  location: 'server' | 'server_and_offsite' | 'offsite'
+}
+
+/**
+ * The one list: every server dump, plus each bucket object whose plain dump name (the key without
+ * its `.k<N>.zip.age`) matches none of them, newest first. A dump held under two key generations
+ * is one object name in the bucket's own list already (the server keeps the latest), so a name
+ * appears once. Ties on the day go by the dump's name, which carries the time.
+ */
+export function mergeBackups(local: StoredBackup[], bucket: OffsiteBackup[]): BackupRow[] {
+  const have = new Set(local.map((item) => item.name))
+  const rows: { row: BackupRow; plain: string }[] = local.map((item) => ({
+    row: { ...item, location: item.location },
+    plain: item.name,
+  }))
+  for (const item of bucket) {
+    const plain = plainDumpName(item.name)
+    if (have.has(plain)) continue
+    have.add(plain)
+    rows.push({ row: { ...item, location: 'offsite' }, plain })
+  }
+  rows.sort((a, b) => {
+    const byTime = Date.parse(b.row.at) - Date.parse(a.row.at)
+    return byTime !== 0 ? byTime : b.plain.localeCompare(a.plain)
+  })
+  return rows.map((entry) => entry.row)
 }
 
 /** GET /api/backups - every server-side dump, newest first. */

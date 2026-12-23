@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test'
 import { copy } from '../src/copy/id'
 import { expect, logIn, seedPassword, test } from './fixtures'
 import { expectAccessible } from './a11y'
+import { cardButton } from './card'
 import { openSettingsPage } from './settingsNav'
 
 // Restore (ADR-012), driven through a real browser. vitest covers
@@ -75,10 +76,12 @@ test.describe('restore', () => {
 
     // The first test's restore wrote a pre-restore dump. The list is newest
     // first, so .first() is that one.
-    const preRestorePrefix = backupText.restoreRowAria(backupText.kindPreRestore, '').trim()
-    await page
-      .getByRole('button', { name: new RegExp(`^${preRestorePrefix}`) })
+    await cardButton(page, backupText.rowVerb, backupText.rowMeta([backupText.kindPreRestore, backupText.rowWhere.server]))
       .first()
+      .click()
+    await page
+      .getByRole('dialog', { name: backupText.detailTitle })
+      .getByRole('button', { name: backupText.detailRestore, exact: true })
       .click()
     await confirmRoundTrip(page)
 

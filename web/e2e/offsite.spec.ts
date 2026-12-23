@@ -3,6 +3,7 @@ import type { Locator, Page } from '@playwright/test'
 import { copy } from '../src/copy/id'
 import { expect, logIn, seedPassword, test } from './fixtures'
 import { startFakeS3, type FakeS3 } from './fake-s3'
+import { cardButton } from './card'
 import { openSettingsPage } from './settingsNav'
 
 // Off-site backups (ADR-053): Pengaturan's "Cadangan di luar server" pointed at a
@@ -95,6 +96,9 @@ test.describe('off-site backups', () => {
     // Hold the bucket at what it has: the catch-up that follows a new passphrase would otherwise
     // re-upload every dump under the new generation, which the stored passphrase opens.
     s3.refusePuts(/\.k2\./)
+    // A dump only the bucket holds: the list shows a bucket object only when no dump on the server
+    // has its name, so a copy of a real one under another hash is the row to restore from.
+    s3.copy(dumps()[0], dumps()[0].replace(/-[0-9a-f]{12}\.k1\.zip\.age$/, '-ffffffffffff.k1.zip.age'))
 
     await logIn(page)
     await page.goto('/')
@@ -110,10 +114,8 @@ test.describe('off-site backups', () => {
 
     await openSettingsPage(page, 'backup')
     const backups = copy.settings.backup
-    await page
-      .getByRole('button', { name: new RegExp(`^${backups.offsiteRestoreRowAria('')}`) })
-      .first()
-      .click()
+    await cardButton(page, backups.rowVerb, backups.rowMeta([backups.kindDaily, backups.rowWhere.offsite])).click()
+    await page.getByRole('dialog', { name: backups.detailTitle }).getByRole('button', { name: backups.detailRestore, exact: true }).click()
 
     const dialog = page.getByRole('dialog', { name: copy.restoreConfirm.heading })
     await expect(dialog.getByText(backups.passphraseHintBucket)).toBeVisible()
@@ -137,7 +139,7 @@ test.describe('off-site backups', () => {
     await page.goto('/')
     await openSettingsPage(page, 'backup')
     await expect(
-      page.getByRole('button', { name: new RegExp(`^${backups.restoreRowAria(backups.kindPreRestore, '').trim()}`) }).first(),
+      cardButton(page, backups.rowVerb, backups.rowMeta([backups.kindPreRestore, backups.rowWhere.server])).first(),
     ).toBeVisible()
   })
 })

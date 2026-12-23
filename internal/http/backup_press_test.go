@@ -465,3 +465,49 @@ func TestAPressDuringARunningPressTickGetsATickOfItsOwn(t *testing.T) {
 		t.Errorf("manual dumps = %d, want 2", n)
 	}
 }
+
+func TestBackupListLocation(t *testing.T) {
+	t.Parallel()
+	f := newOffsiteFixture(t, false)
+	held := writeDumpFileOf(t, f.backupDir, time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC), backup.KindDaily, "aaaaaaaaaaaa")
+	notHeld := writeDumpFileOf(t, f.backupDir, time.Date(2026, 12, 16, 3, 0, 0, 0, time.UTC), backup.KindManual, "bbbbbbbbbbbb")
+	pre := writeDumpFileOf(t, f.backupDir, time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC), backup.KindPreRestore, "cccccccccccc")
+	// The uploader's set is empty for a dump held only under an older generation, and
+	// before the first listing after a restart: both read as "not held" here.
+	f.runner.held = map[string]bool{held.Name: true, pre.Name: true}
+
+	locations := func() map[string]string {
+		out := map[string]string{}
+		for _, it := range decodeInto[[]backupListItem](t, f.do(http.MethodGet, "/api/backups", nil)) {
+			out[it.Name] = it.Location
+		}
+		return out
+	}
+
+	// Off-site not set up: every row is "server", whatever the uploader remembers.
+	for name, loc := range locations() {
+		if loc != "server" {
+			t.Errorf("off-site off: %s location = %q, want server", name, loc)
+		}
+	}
+
+	f.save(nil)
+	got := locations()
+	if got[held.Name] != "server_and_offsite" {
+		t.Errorf("held dump location = %q, want server_and_offsite", got[held.Name])
+	}
+	if got[notHeld.Name] != "server" {
+		t.Errorf("dump not held location = %q, want server", got[notHeld.Name])
+	}
+	if got[pre.Name] != "server" {
+		t.Errorf("pre-restore dump location = %q, want server even when the set names it", got[pre.Name])
+	}
+
+	// After a restart, or a destination change, the uploader's set is empty.
+	f.runner.mu.Lock()
+	f.runner.held = nil
+	f.runner.mu.Unlock()
+	if got := locations(); got[held.Name] != "server" {
+		t.Errorf("after the set was dropped location = %q, want server", got[held.Name])
+	}
+}

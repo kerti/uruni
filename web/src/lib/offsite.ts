@@ -102,6 +102,7 @@ export function runCategoryText(category: string | undefined): string {
 export interface OffsiteBackup {
   name: string
   date: string
+  at: string
   kind: 'daily' | 'manual' | 'pre-restore'
   format_version: number
   is_current_format: boolean
@@ -120,4 +121,11 @@ export function listOffsiteBackups(): Promise<{ status: OffsiteSettings['status'
 export function listCategoryText(category: string | undefined): string {
   const { categories } = copy.settings.offsite
   return category !== undefined && category !== 'other' && category in categories ? categories[category] : ''
+}
+
+/** The dump's own file name for a bucket object's key: `uruni-...-fv2-abc.k1.zip.age` -> `uruni-...-fv2-abc.zip`
+ * (ADR-053: the key generation is the N between the dump's name and `.zip.age`). A key that does not
+ * end that way is returned as it is. */
+export function plainDumpName(key: string): string {
+  return key.replace(/\.k[1-9][0-9]{0,8}\.zip\.age$/, '.zip')
 }

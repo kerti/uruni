@@ -6,6 +6,7 @@ import { DemoMode } from '@/lib/demoMode'
 
 import Backup from '@/screens/Settings/Backup'
 import { copy } from '@/copy/id'
+import { cardName } from '@/test/card'
 import { formatIsoDate } from '@/lib/dates'
 import { formatOffsiteTime } from '@/lib/offsite'
 import { todayISODate } from '@/lib/dates'
@@ -16,6 +17,13 @@ import type { RestoreInspectResult } from '@/lib/restore'
 
 const text = copy.settings.backup
 const common = copy.common
+
+/** The row's whole-row button, found by its sr-only verb and its date. */
+// A fixture's instant, and how a row and its detail show it: the date and the time (#995).
+const atOf = (date: string) => `${date}T01:00:00+07:00`
+const shown = (date: string) => formatOffsiteTime(atOf(date))
+const rowButton = (date: string) => screen.findByRole('button', { name: cardName(text.rowVerb, shown(date)) })
+const detailDialog = () => screen.findByRole('dialog', { name: text.detailTitle })
 
 const stagedPreview = {
   token: 'a-fresh-token',
@@ -179,91 +187,167 @@ describe('Settings backup card', () => {
   })
 })
 
-describe('Settings backup card - automatic backup list', () => {
+describe('Settings backup card - the one list', () => {
+  const dailyName = 'uruni-20260930-010000-daily-fv1-aaaaaaaaaaaa.zip'
+  const local = (over: Partial<StoredBackup> = {}): StoredBackup => ({
+    name: dailyName,
+    date: '2026-09-30',
+    kind: 'daily',
+    format_version: 1,
+    is_current_format: true,
+    can_restore: true,
+    size_bytes: 51200,
+    location: 'server',
+    at: atOf(over.date ?? '2026-09-30'),
+    ...over,
+  })
+  const listOf = (items: StoredBackup[]) => () => jsonResponse(items)
+
   it('shows the empty state when the server has no dumps yet', async () => {
     stubFetch({ list: emptyListResponse })
     render(<Backup />)
 
     expect(await screen.findByText(text.empty)).toBeInTheDocument()
+    expect(screen.getByText(text.autoHeading)).toBeInTheDocument()
   })
 
-  it('lists dumps newest first, with date, kind and size', async () => {
+  it('lists dumps newest first: the date, then "<kind> - <where>", with no inline action buttons', async () => {
     stubFetch({
-      list: () =>
-        jsonResponse([
-          {
-            name: 'uruni-20260930-010000-daily-fv1-aaaaaaaaaaaa.zip',
-            date: '2026-09-30',
-            kind: 'daily',
-            format_version: 1,
-            is_current_format: true,
-            can_restore: true,
-            size_bytes: 51200,
-          },
-          {
-            name: 'uruni-20260929-010000-pre-restore-fv1-bbbbbbbbbbbb.zip',
-            date: '2026-09-29',
-            kind: 'pre-restore',
-            format_version: 1,
-            is_current_format: true,
-            can_restore: true,
-            size_bytes: 2048,
-          },
-        ] satisfies StoredBackup[]),
+      list: listOf([
+        local({ name: 'uruni-20260929-010000-pre-restore-fv1-bbbbbbbbbbbb.zip', date: '2026-09-29', kind: 'pre-restore' }),
+        local(),
+      ]),
     })
     render(<Backup />)
 
     const rows = await screen.findAllByRole('listitem')
     expect(rows).toHaveLength(2)
-
-    expect(within(rows[0]).getByText(formatIsoDate('2026-09-30'))).toBeInTheDocument()
-    expect(within(rows[0]).getByText(text.kindDaily)).toBeInTheDocument()
-    expect(within(rows[0]).getByText('50 KB')).toBeInTheDocument()
-
-    expect(within(rows[1]).getByText(formatIsoDate('2026-09-29'))).toBeInTheDocument()
-    expect(within(rows[1]).getByText(text.kindPreRestore)).toBeInTheDocument()
-    expect(within(rows[1]).getByText('2 KB')).toBeInTheDocument()
+    // The server's order is not trusted: the newest day leads.
+    expect(within(rows[0]).getByText(shown('2026-09-30'))).toBeInTheDocument()
+    expect(within(rows[0]).getByText(text.rowMeta([text.kindDaily, text.rowWhere.server]))).toBeInTheDocument()
+    expect(within(rows[1]).getByText(shown('2026-09-29'))).toBeInTheDocument()
+    expect(within(rows[1]).getByText(text.rowMeta([text.kindPreRestore, text.rowWhere.server]))).toBeInTheDocument()
+    // One button per row, the whole row: no restore or download icons beside it.
+    expect(within(rows[0]).getAllByRole('button')).toHaveLength(1)
+    expect(within(rows[0]).queryByRole('button', { name: /pulih|unduh/i })).toBeNull()
   })
 
-  it('labels an older-format dump and offers it no restore affordance', async () => {
-    const name = 'uruni-20260101-010000-daily-fv0-cccccccccccc.zip'
+  it('gives each row one accessible name: the verb first, then every visible word, and no aria-label', async () => {
+    stubFetch({ list: listOf([local()]) })
+    render(<Backup />)
+
+    const button = await rowButton('2026-09-30')
+    expect(button).not.toHaveAttribute('aria-label')
+    // The verb leads, then the date and the second line (jsdom has no layout, so no space is
+    // inserted between blocks: the pieces are checked, not their joint).
+    const name = button.textContent ?? ''
+    expect(name).toBe(`${text.rowVerb} ${shown('2026-09-30')}${text.rowMeta([text.kindDaily, text.rowWhere.server])}`)
+    expect(button).toHaveAccessibleName(new RegExp(`^${text.rowVerb} ${shown('2026-09-30')}`))
+    expect(button.className).toContain('min-h-11')
+  })
+
+  it('draws the location icon per row, hidden from the accessibility tree', async () => {
+    const bucketName = 'uruni-20260928-010000-daily-fv1-cccccccccccc.k1.zip.age'
     stubFetch({
-      list: () =>
-        jsonResponse([
-          { name, date: '2026-01-01', kind: 'daily', format_version: 0, is_current_format: false, can_restore: false, size_bytes: 1024 },
-        ] satisfies StoredBackup[]),
+      offsite: () => jsonResponse({ status: 'ready' }),
+      list: listOf([
+        local({ location: 'server_and_offsite' }),
+        local({ name: 'uruni-20260929-010000-manual-fv1-bbbbbbbbbbbb.zip', date: '2026-09-29', kind: 'manual' }),
+      ]),
+      offsiteBackups: () =>
+        jsonResponse({
+          status: 'ready',
+          items: [
+            {
+              name: bucketName,
+              date: '2026-09-28',
+              at: atOf('2026-09-28'),
+              kind: 'daily',
+              format_version: 1,
+              is_current_format: true,
+              can_restore: true,
+              size_bytes: 9,
+              key_generation: 1,
+            },
+          ],
+        }),
     })
     render(<Backup />)
 
-    const row = (await screen.findAllByRole('listitem'))[0]
-    expect(within(row).getByText(new RegExp(text.olderFormat))).toBeInTheDocument()
-    // An older-format row is never offered for restore (ADR-012), whatever
-    // the rest of the list does.
-    expect(within(row).queryByRole('button', { name: /pulih/i })).not.toBeInTheDocument()
-    // The download control is still there - an older-format dump stays
-    // downloadable (ADR-012), only restore is withheld.
-    expect(within(row).getByRole('button', { name: text.downloadRowAria(text.kindDaily, formatIsoDate('2026-01-01')) })).toBeInTheDocument()
+    const both = await rowButton('2026-09-30')
+    const server = await rowButton('2026-09-29')
+    const bucket = await rowButton('2026-09-28')
+    // No weight or size prop: the IconContext's own apply.
+    for (const [button, glyph] of [
+      [both, 'CloudCheck'],
+      [server, 'HardDrives'],
+      [bucket, 'Cloud'],
+    ] as const) {
+      const svg = button.querySelector('svg')!
+      expect(svg).toHaveAttribute('data-icon', glyph)
+      expect(svg).toHaveAttribute('aria-hidden', 'true')
+      expect(svg).toHaveClass('text-muted-foreground')
+      expect(svg.getAttribute('weight')).toBeNull()
+    }
+    expect(within(both).getByText(text.rowMeta([text.kindDaily, text.rowWhere.server_and_offsite]))).toBeInTheDocument()
+    expect(within(bucket).getByText(text.rowMeta([text.kindDaily, text.rowWhere.offsite]))).toBeInTheDocument()
   })
 
-  it('downloads a listed dump under its own name when its row control is tapped', async () => {
-    const name = 'uruni-20260930-010000-daily-fv1-aaaaaaaaaaaa.zip'
-    const fetchMock = stubFetch({
-      list: () =>
-        jsonResponse([
-          { name, date: '2026-09-30', kind: 'daily', format_version: 1, is_current_format: true, can_restore: true, size_bytes: 1024 },
-        ] satisfies StoredBackup[]),
-    })
-    fetchMock.mockImplementation((input: RequestInfo | URL) => {
-      const url = requestURL(input)
-      if (url === '/api/backups')
-        return Promise.resolve(
-          jsonResponse([
-            { name, date: '2026-09-30', kind: 'daily', format_version: 1, is_current_format: true, can_restore: true, size_bytes: 1024 },
-          ] satisfies StoredBackup[]),
-        )
-      if (url === `/api/backups/${name}`) return Promise.resolve(zipResponse(name))
-      throw new Error(`unexpected fetch to ${url}`)
-    })
+  it('shows the icon even when off-site is not set up', async () => {
+    stubFetch({ list: listOf([local()]) })
+    render(<Backup />)
+    const svg = (await rowButton('2026-09-30')).querySelector('svg')
+    expect(svg).not.toBeNull()
+    expect(svg).toHaveAttribute('data-icon', 'HardDrives')
+  })
+
+  it('opens the detail dialog on a tap: the record, Pulihkan and Unduh', async () => {
+    stubFetch({ list: listOf([local()]) })
+    const user = userEvent.setup()
+    render(<Backup />)
+
+    await user.click(await rowButton('2026-09-30'))
+
+    const dialog = await detailDialog()
+    expect(within(dialog).getByText(text.detailDate).nextSibling).toHaveTextContent(shown('2026-09-30'))
+    expect(within(dialog).getByText(text.detailKind).nextSibling).toHaveTextContent(text.kindDaily)
+    expect(within(dialog).getByText(text.detailSize).nextSibling).toHaveTextContent('50 KB')
+    expect(within(dialog).getByText(text.detailStored).nextSibling).toHaveTextContent(text.detailWhere.server)
+    expect(within(dialog).getByRole('button', { name: text.detailRestore })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: text.detailDownload })).toBeInTheDocument()
+  })
+
+  it('labels an older-format dump and offers it no Pulihkan, only Unduh', async () => {
+    stubFetch({ list: listOf([local({ date: '2026-01-01', format_version: 0, is_current_format: false, can_restore: false })]) })
+    const user = userEvent.setup()
+    render(<Backup />)
+
+    const row = await rowButton('2026-01-01')
+    expect(within(row).getByText(new RegExp(text.olderFormat))).toBeInTheDocument()
+    await user.click(row)
+    const dialog = await detailDialog()
+    // An older-format row is never offered for restore (ADR-012), but stays downloadable.
+    expect(within(dialog).queryByRole('button', { name: text.detailRestore })).toBeNull()
+    expect(within(dialog).getByRole('button', { name: text.detailDownload })).toBeInTheDocument()
+  })
+
+  it('offers Pulihkan on an older-format row the importer can upgrade, and still labels it', async () => {
+    stubFetch({ list: listOf([local({ is_current_format: false })]) })
+    const user = userEvent.setup()
+    render(<Backup />)
+
+    const row = await rowButton('2026-09-30')
+    expect(within(row).getByText(new RegExp(text.olderFormat))).toBeInTheDocument()
+    await user.click(row)
+    expect(within(await detailDialog()).getByRole('button', { name: text.detailRestore })).toBeInTheDocument()
+  })
+
+  it('downloads a listed dump under its own name from the dialog', async () => {
+    const fetchMock = stubFetch({ list: listOf([local()]) })
+    const base = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation((input, init) =>
+      requestURL(input) === `/api/backups/${dailyName}` ? Promise.resolve(zipResponse(dailyName)) : base(input, init),
+    )
     vi.stubGlobal('URL', { ...URL, createObjectURL: vi.fn(() => 'blob:stub'), revokeObjectURL: vi.fn() })
     const clicked: string[] = []
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
@@ -272,11 +356,10 @@ describe('Settings backup card - automatic backup list', () => {
 
     const user = userEvent.setup()
     render(<Backup />)
+    await user.click(await rowButton('2026-09-30'))
+    await user.click(within(await detailDialog()).getByRole('button', { name: text.detailDownload }))
 
-    const rowButton = await screen.findByRole('button', { name: text.downloadRowAria(text.kindDaily, formatIsoDate('2026-09-30')) })
-    await user.click(rowButton)
-
-    await waitFor(() => expect(clicked).toEqual([name]))
+    await waitFor(() => expect(clicked).toEqual([dailyName]))
     click.mockRestore()
   })
 
@@ -293,93 +376,24 @@ describe('Settings backup card - automatic backup list', () => {
     await waitFor(() => expect(callsToList()).toHaveLength(2))
   })
 
-  it('shows a pulihkan control only on a current-format row', async () => {
-    stubFetch({
-      list: () =>
-        jsonResponse([
-          {
-            name: 'uruni-20260930-010000-daily-fv1-aaaaaaaaaaaa.zip',
-            date: '2026-09-30',
-            kind: 'daily',
-            format_version: 1,
-            is_current_format: true,
-            can_restore: true,
-            size_bytes: 1024,
-          },
-          {
-            name: 'uruni-20260101-010000-daily-fv0-cccccccccccc.zip',
-            date: '2026-01-01',
-            kind: 'daily',
-            format_version: 0,
-            is_current_format: false,
-            can_restore: false,
-            size_bytes: 1024,
-          },
-        ] satisfies StoredBackup[]),
-    })
-    render(<Backup />)
-
-    const rows = await screen.findAllByRole('listitem')
-    expect(
-      within(rows[0]).getByRole('button', { name: text.restoreRowAria(text.kindDaily, formatIsoDate('2026-09-30')) }),
-    ).toBeInTheDocument()
-    expect(within(rows[1]).queryByRole('button', { name: /pulih/i })).not.toBeInTheDocument()
-  })
-
-  it('offers restore on an older-format row the importer can upgrade, and still labels it', async () => {
-    const name = 'uruni-20260930-010000-daily-fv1-aaaaaaaaaaaa.zip'
-    stubFetch({
-      list: () =>
-        jsonResponse([
-          { name, date: '2026-09-30', kind: 'daily', format_version: 1, is_current_format: false, can_restore: true, size_bytes: 1024 },
-        ] satisfies StoredBackup[]),
-    })
-    render(<Backup />)
-
-    const row = (await screen.findAllByRole('listitem'))[0]
-    expect(within(row).getByText(new RegExp(text.olderFormat))).toBeInTheDocument()
-    expect(within(row).getByRole('button', { name: text.restoreRowAria(text.kindDaily, formatIsoDate('2026-09-30')) })).toBeInTheDocument()
-  })
-
-  it('starts the restore flow from a stored backup when its row control is tapped', async () => {
-    const name = 'uruni-20260930-010000-daily-fv1-aaaaaaaaaaaa.zip'
-    const fetchMock = stubFetch({
-      list: () =>
-        jsonResponse([
-          { name, date: '2026-09-30', kind: 'daily', format_version: 1, is_current_format: true, can_restore: true, size_bytes: 1024 },
-        ] satisfies StoredBackup[]),
-    })
+  it('hands Pulihkan off to the restore flow: the detail closes first, then the restore dialog opens', async () => {
+    const fetchMock = stubFetch({ list: listOf([local()]) })
 
     const user = userEvent.setup()
     render(<Backup />)
-
-    const restoreButton = await screen.findByRole('button', { name: text.restoreRowAria(text.kindDaily, formatIsoDate('2026-09-30')) })
-    await user.click(restoreButton)
+    await user.click(await rowButton('2026-09-30'))
+    await user.click(within(await detailDialog()).getByRole('button', { name: text.detailRestore }))
 
     await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith(`/api/restore/inspect-stored/${name}`, expect.objectContaining({ method: 'POST' })),
+      expect(fetchMock).toHaveBeenCalledWith(`/api/restore/inspect-stored/${dailyName}`, expect.objectContaining({ method: 'POST' })),
     )
-    // Past this point it is the identical confirm dialog RestoreDialog.test.tsx
-    // covers in depth - only the entry point differs.
+    // Past this point it is the identical confirm dialog RestoreDialog.test.tsx covers in depth.
     expect(
       within(await screen.findByRole('dialog', { name: copy.restoreConfirm.heading })).getByText(formatIsoDate('2026-09-30')),
     ).toBeInTheDocument()
-  })
-
-  it('gives every row download control a touch target at least 44px', async () => {
-    const name = 'uruni-20260930-010000-daily-fv1-aaaaaaaaaaaa.zip'
-    stubFetch({
-      list: () =>
-        jsonResponse([
-          { name, date: '2026-09-30', kind: 'daily', format_version: 1, is_current_format: true, can_restore: true, size_bytes: 1024 },
-        ] satisfies StoredBackup[]),
-    })
-    render(<Backup />)
-
-    const rowButton = await screen.findByRole('button', { name: text.downloadRowAria(text.kindDaily, formatIsoDate('2026-09-30')) })
-    // size-11 is Tailwind's 44px, the scale h-11 uses elsewhere on this screen -
-    // a row control this small still needs the full touch target.
-    expect(rowButton.className).toContain('size-11')
+    // Never a dialog over a dialog (ADR-032): the detail is gone.
+    expect(screen.queryByRole('dialog', { name: text.detailTitle })).toBeNull()
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
   })
 })
 
@@ -456,7 +470,7 @@ describe('Settings backup card - off-site line', () => {
 
 describe('Settings backup card - the bucket list', () => {
   const ready = () => jsonResponse({ status: 'ready' })
-  const name = 'uruni-20260930-010000-daily-fv1-aaaaaaaaaaaa.zip.age'
+  const name = 'uruni-20260930-010000-daily-fv1-aaaaaaaaaaaa.k1.zip.age'
   const item = (over: Partial<OffsiteBackup> = {}): OffsiteBackup => ({
     name,
     date: '2026-09-30',
@@ -466,6 +480,7 @@ describe('Settings backup card - the bucket list', () => {
     can_restore: true,
     size_bytes: 2048,
     key_generation: 1,
+    at: atOf(over.date ?? '2026-09-30'),
     ...over,
   })
   const list = (items: OffsiteBackup[]) => () => jsonResponse({ status: 'ready', items })
@@ -477,11 +492,10 @@ describe('Settings backup card - the bucket list', () => {
     render(<Backup />)
     await screen.findByText(text.empty)
     expect(screen.queryByText(text.offsiteListLoading)).toBeNull()
-    expect(screen.queryByText(text.offsiteListEmpty)).toBeNull()
     expect(fetchMock).not.toHaveBeenCalledWith('/api/offsite/backups', undefined)
   })
 
-  it('says it is loading, then that the bucket is empty', async () => {
+  it('says it is loading, then that nothing is saved', async () => {
     const fetchMock = stubFetch({ offsite: ready })
     const real = fetchMock.getMockImplementation()!
     let release: () => void = () => {}
@@ -493,29 +507,97 @@ describe('Settings backup card - the bucket list', () => {
     render(<Backup />)
     expect(await screen.findByText(text.offsiteListLoading)).toBeInTheDocument()
     release()
-    expect(await screen.findByText(text.offsiteListEmpty)).toBeInTheDocument()
+    expect(await screen.findByText(text.empty)).toBeInTheDocument()
+    expect(screen.queryByText(text.offsiteListLoading)).toBeNull()
   })
 
-  it('puts the status line inside the subsection, under one label', async () => {
+  it('puts the status line above the one list, under one label', async () => {
     stubFetch({ offsite: ready, offsiteBackups: list([item()]) })
     render(<Backup />)
     const line = await screen.findByText(text.offsiteNone)
     expect(screen.getAllByText(text.offsiteLabel)).toHaveLength(1)
-    const subsection = line.closest('div.border-t') as HTMLElement
-    expect(within(subsection).getByText(text.offsiteLabel)).toBeInTheDocument()
-    expect(await within(subsection).findByText(formatIsoDate('2026-09-30'))).toBeInTheDocument()
+    const card = line.closest('div.border-t') as HTMLElement
+    expect(within(card).getByText(text.offsiteLabel)).toBeInTheDocument()
+    expect(await within(card).findByText(shown('2026-09-30'))).toBeInTheDocument()
   })
 
-  it('lists rows with the older-format label, a restore control only where can_restore, and no download', async () => {
+  it('merges: a bucket object whose plain name matches a server dump adds no row, the others are "di luar server", newest first', async () => {
+    const onServer = 'uruni-20260930-010000-daily-fv1-aaaaaaaaaaaa.zip'
     stubFetch({
       offsite: ready,
-      offsiteBackups: list([item(), item({ name: 'old.zip.age', date: '2026-09-29', can_restore: false, is_current_format: false })]),
+      list: () =>
+        jsonResponse([
+          {
+            name: onServer,
+            date: '2026-09-30',
+            at: atOf('2026-09-30'),
+            kind: 'daily',
+            format_version: 1,
+            is_current_format: true,
+            can_restore: true,
+            size_bytes: 1024,
+            location: 'server_and_offsite',
+          },
+          {
+            name: 'uruni-20260920-010000-daily-fv1-eeeeeeeeeeee.zip',
+            date: '2026-09-20',
+            at: atOf('2026-09-20'),
+            kind: 'daily',
+            format_version: 1,
+            is_current_format: true,
+            can_restore: true,
+            size_bytes: 1024,
+            location: 'server',
+          },
+        ] satisfies StoredBackup[]),
+      offsiteBackups: list([
+        item(), // the same dump as onServer, under k1
+        item({ name: 'uruni-20261001-010000-manual-fv1-ffffffffffff.k2.zip.age', date: '2026-10-01', kind: 'manual', key_generation: 2 }),
+        item({ name: 'uruni-20260925-010000-daily-fv1-gggggggggggg.k1.zip.age', date: '2026-09-25' }),
+      ]),
     })
     render(<Backup />)
-    expect(await screen.findByRole('button', { name: text.offsiteRestoreRowAria(formatIsoDate('2026-09-30')) })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: text.offsiteRestoreRowAria(formatIsoDate('2026-09-29')) })).toBeNull()
-    expect(screen.getByText(new RegExp(text.olderFormat))).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: new RegExp(`Unduh cadangan.*${formatIsoDate('2026-09-30')}`) })).toBeNull()
+
+    await rowButton('2026-09-25')
+    const rows = await screen.findAllByRole('listitem')
+    expect(rows.map((r) => within(r).getByText(/^\d+ \w+ \d{4} pukul /).textContent)).toEqual(
+      ['2026-10-01', '2026-09-30', '2026-09-25', '2026-09-20'].map(shown),
+    )
+    expect(within(rows[0]).getByText(text.rowMeta([text.kindManual, text.rowWhere.offsite]))).toBeInTheDocument()
+    expect(within(rows[1]).getByText(text.rowMeta([text.kindDaily, text.rowWhere.server_and_offsite]))).toBeInTheDocument()
+    expect(within(rows[2]).getByText(text.rowMeta([text.kindDaily, text.rowWhere.offsite]))).toBeInTheDocument()
+    expect(within(rows[3]).getByText(text.rowMeta([text.kindDaily, text.rowWhere.server]))).toBeInTheDocument()
+  })
+
+  it('opens a bucket-only row with Pulihkan where can_restore and no Unduh, and labels an older format', async () => {
+    stubFetch({
+      offsite: ready,
+      offsiteBackups: list([
+        item(),
+        item({
+          name: 'uruni-20260929-010000-daily-fv0-hhhhhhhhhhhh.k1.zip.age',
+          date: '2026-09-29',
+          can_restore: false,
+          is_current_format: false,
+        }),
+      ]),
+    })
+    const user = userEvent.setup()
+    render(<Backup />)
+
+    await user.click(await rowButton('2026-09-30'))
+    let dialog = await detailDialog()
+    expect(within(dialog).getByText(text.detailStored).nextSibling).toHaveTextContent(text.detailWhere.offsite)
+    expect(within(dialog).getByRole('button', { name: text.detailRestore })).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: text.detailDownload })).toBeNull()
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+    const old = await rowButton('2026-09-29')
+    expect(within(old).getByText(new RegExp(text.olderFormat))).toBeInTheDocument()
+    await user.click(old)
+    dialog = await detailDialog()
+    expect(within(dialog).queryByRole('button', { name: text.detailRestore })).toBeNull()
   })
 
   it('names why the list failed, and adds nothing for category other or an unknown one', async () => {
@@ -558,7 +640,8 @@ describe('Settings backup card - the bucket list', () => {
     const user = userEvent.setup()
     render(<Backup />)
 
-    await user.click(await screen.findByRole('button', { name: text.offsiteRestoreRowAria(formatIsoDate('2026-09-30')) }))
+    await user.click(await rowButton('2026-09-30'))
+    await user.click(within(await detailDialog()).getByRole('button', { name: text.detailRestore }))
     expect(fetchMock).toHaveBeenCalledWith(
       `/api/restore/inspect-offsite/${encodeURIComponent(name)}`,
       expect.objectContaining({ method: 'POST' }),
@@ -589,11 +672,13 @@ describe('Settings backup card - Cadangkan sekarang', () => {
   const manualEntry = {
     name: manualName,
     date: '2026-10-01',
+    at: atOf('2026-10-01'),
     kind: 'manual',
     format_version: 1,
     is_current_format: true,
     can_restore: true,
     size_bytes: 4096,
+    location: 'server',
   } satisfies StoredBackup
   const dailyEntry = { ...manualEntry, name: 'uruni-20261001-030000-daily-fv1-eeeeeeeeeeee.zip', kind: 'daily' } satisfies StoredBackup
   const press = async () => userEvent.click(await screen.findByRole('button', { name: text.backupNow }))
@@ -617,7 +702,7 @@ describe('Settings backup card - Cadangkan sekarang', () => {
       list: () => jsonResponse(made ? [manualEntry, dailyEntry] : [dailyEntry]),
     })
     render(<Backup />)
-    await screen.findByText(text.kindDaily)
+    await screen.findByText(new RegExp(text.kindDaily))
 
     await press()
 
@@ -625,13 +710,7 @@ describe('Settings backup card - Cadangkan sekarang', () => {
     expect(calls(fetchMock, '/api/backups', 'POST')).toHaveLength(1)
     const rows = await screen.findAllByRole('listitem')
     expect(rows).toHaveLength(2)
-    expect(within(rows[0]).getByText(text.kindManual)).toBeInTheDocument()
-    expect(
-      within(rows[0]).getByRole('button', { name: text.restoreRowAria(text.kindManual, formatIsoDate('2026-10-01')) }),
-    ).toBeInTheDocument()
-    expect(
-      within(rows[0]).getByRole('button', { name: text.downloadRowAria(text.kindManual, formatIsoDate('2026-10-01')) }),
-    ).toBeInTheDocument()
+    expect(within(rows[0]).getByText(new RegExp(text.kindManual))).toBeInTheDocument()
     // With no off-site, no result is waited for and the line is the POST's own answer.
     expect(screen.queryByText(text.backupNowRunning)).toBeNull()
   })
@@ -815,6 +894,7 @@ describe('Settings backup card - the manual kind in the bucket list', () => {
             {
               name: 'uruni-20261001-120000-manual-fv1-dddddddddddd.zip',
               date: '2026-10-01',
+              at: atOf('2026-10-01'),
               kind: 'manual',
               format_version: 1,
               is_current_format: true,
@@ -826,6 +906,6 @@ describe('Settings backup card - the manual kind in the bucket list', () => {
         }),
     })
     render(<Backup />)
-    expect(await screen.findByText(text.kindManual)).toBeInTheDocument()
+    expect(await screen.findByText(new RegExp(text.kindManual))).toBeInTheDocument()
   })
 })
