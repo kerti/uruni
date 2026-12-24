@@ -59,7 +59,7 @@ type OffsiteFailure struct {
 // OffsiteStatus is the uploader's whole state, in memory, no file (ADR-053,
 // "Status is a line and two /healthz fields"): everything in it is derivable
 // from the bucket's listing, which every run refills, so a restart blanks it for
-// the few seconds until the boot tick's run finishes.
+// the few seconds until the boot listing (ListAtBoot) finishes.
 type OffsiteStatus struct {
 	// Running is true while a run is in progress.
 	Running bool
@@ -106,6 +106,12 @@ type Uploader struct {
 	// wake holds one remembered signal: one that arrives while a run is in
 	// progress is not lost and not queued twice, the run goes again when it ends.
 	wake chan struct{}
+	// full and list say what the remembered signal is for, so two signals that
+	// collapse into one are never answered by the smaller run. full is a run that
+	// uploads: a pass's end, a press, a settings save. list is the boot's listing
+	// alone (ListAtBoot). A run clears both as it starts and is full when full was
+	// set, a listing only when only list was. Guarded by mu.
+	full, list bool
 
 	// encrypt is offsite.Encrypt; a test swaps in one that does not spend a
 	// 128 MiB scrypt derivation per call.
@@ -130,7 +136,7 @@ type Uploader struct {
 	// Afloat). pressUploads likewise counts from the first press of the streak.
 	streakWrote bool
 	// pressUploads counts the uploads made since the press, by whichever run made
-	// them: an hourly run that was in flight when the button was pressed and sent the
+	// them: a pass's run that was in flight when the button was pressed and sent the
 	// backlog still makes the answer "sent", not "nothing new".
 	pressUploads int
 	button       *ButtonResult
@@ -181,7 +187,7 @@ func NewUploader(cfg UploaderConfig) *Uploader {
 // AfterTick is SchedulerHooks.AfterTick: it wakes the uploader and returns at once.
 //
 // It also records how the press's own tick ended. Only the tick of the latest armed
-// press counts: an hourly tick that was running when the button was pressed ends first
+// press counts: a pass that was running when the button was pressed ends first
 // and must not answer, or "nothing new" would be said before the press's own tick had
 // written its dump; and a press that arrived while an earlier press tick was running
 // armed a later tick, so the earlier tick's end (which may have checked for changes
@@ -200,7 +206,30 @@ func (u *Uploader) AfterTick(r TickResult) {
 	u.signal()
 }
 
+// ListAtBoot is serve's one boot-time ask of the uploader (ADR-057 section 3):
+// list the bucket now, and upload nothing. A boot waits for the scheduler's set
+// minute for everything else (the backups, the uploads and the 7-day refresh),
+// but the status line and /healthz's last_offsite_at need only the listing, which
+// takes no scrypt, so they are right within seconds of the start. The listing
+// takes no run number and answers no press: a press made meanwhile is answered
+// by the next full run, which the press's own tick starts at once (AfterTick).
+// Call it before Run starts.
+func (u *Uploader) ListAtBoot() {
+	u.mu.Lock()
+	u.list = true
+	u.mu.Unlock()
+	u.wakeOnce()
+}
+
+// signal asks for a full run: one that uploads.
 func (u *Uploader) signal() {
+	u.mu.Lock()
+	u.full = true
+	u.mu.Unlock()
+	u.wakeOnce()
+}
+
+func (u *Uploader) wakeOnce() {
 	select {
 	case u.wake <- struct{}{}:
 	default: // one is remembered already
@@ -232,13 +261,16 @@ func (u *Uploader) PressRequested(id int) {
 // destination differs from the one the remembered status was learned about, that
 // status is dropped on the spot, so Status and /healthz never answer from the old
 // setup. A save then signals a run, so a new destination, a new passphrase or a
-// corrected key is tried now and not at the next hourly tick. A removal signals
+// corrected key is tried now and not at the next pass. A removal signals
 // nothing (ADR-057 section 5): with no destination there is nothing to try.
 func (u *Uploader) SettingsChanged(s offsite.Settings) {
 	u.adopt(destinationFingerprint(s))
 	if s.IsEmpty() {
 		return
 	}
+	// Maintainer's ruling, 2026-12-25 (#1007): a save keeps starting a full run at
+	// once, off the set minute. A save is a person's action, like the press, not the
+	// reboot burst the set minute exists to spread (ADR-057 section 3).
 	u.signal()
 }
 
@@ -338,20 +370,24 @@ func (u *Uploader) Run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		u.safeRun(ctx)
+		u.mu.Lock()
+		listOnly := u.list && !u.full
+		u.full, u.list = false, false
+		u.mu.Unlock()
+		u.safeRun(ctx, listOnly)
 	}
 }
 
 // safeRun is one run behind a recover: this goroutine sits outside chi's Recoverer,
 // so an unrecovered panic would take the process down. The run's own finaliser
 // (runOnce) has already freed a press by the time this sees the panic.
-func (u *Uploader) safeRun(ctx context.Context) {
+func (u *Uploader) safeRun(ctx context.Context, listOnly bool) {
 	defer func() {
 		if v := recover(); v != nil {
 			u.cfg.Logger.Error("off-site upload run panicked", "panic", stack.Describe(v), "stack", stack.WithoutArgs(debug.Stack()))
 		}
 	}()
-	u.runOnce(ctx)
+	u.runOnce(ctx, listOnly)
 }
 
 // runResult is what one catch-up found and did.
@@ -378,11 +414,15 @@ type runResult struct {
 // before it ends (the deferred finaliser): an unreadable settings file, a Save or
 // Remove that replaced the destination mid-run, a shutdown or a recovered panic all
 // answer it failed, category other. pending never sticks.
-func (u *Uploader) runOnce(ctx context.Context) {
+//
+// listOnly is the boot's listing (ListAtBoot): it fills the status and uploads
+// nothing, and it never answers a press or touches the press's bookkeeping, so
+// the full run the press's own tick signals still finds everything as it was.
+func (u *Uploader) runOnce(ctx context.Context, listOnly bool) {
 	u.mu.Lock()
 	u.running = true
-	// Only a run that starts after the press's own tick has ended answers it.
-	answer := u.pending && u.tickDone
+	// Only a full run that starts after the press's own tick has ended answers it.
+	answer := !listOnly && u.pending && u.tickDone
 	gen := u.pressGen
 	tickWrote, tickErr := u.tickWrote || u.streakWrote, u.tickErr
 	if answer {
@@ -404,7 +444,7 @@ func (u *Uploader) runOnce(ctx context.Context) {
 			u.button = &ButtonResult{Kind: ResultFailed, Category: string(offsite.CategoryOther), At: u.cfg.Now()}
 		}
 	}()
-	res = u.catchUp(ctx)
+	res = u.catchUp(ctx, listOnly)
 	finished = true
 }
 
@@ -462,7 +502,11 @@ func (u *Uploader) record(res runResult, answer bool, tickWrote bool, tickErr er
 // the refresh of the newest copy if the bucket's has gone stale. The first
 // failure of the network or the provider ends it (one failed object is almost never
 // specific to that object); the next tick is the retry. No backoff inside a run.
-func (u *Uploader) catchUp(ctx context.Context) runResult {
+//
+// With listOnly it stops after the listing: it reads no local dump and uploads and
+// refreshes nothing, so it needs no scrypt and the status is right within seconds
+// of a boot (ListAtBoot).
+func (u *Uploader) catchUp(ctx context.Context, listOnly bool) runResult {
 	log := u.cfg.Logger
 	s, err := u.cfg.LoadSettings()
 	switch {
@@ -484,10 +528,13 @@ func (u *Uploader) catchUp(ctx context.Context) runResult {
 		return u.fail(res, err)
 	}
 
-	local, err := localUploadableDumps(u.cfg.BackupDir)
-	if err != nil {
-		log.Warn("off-site upload could not read the backup directory", "error", err)
-		return u.fail(res, err)
+	var local []DumpInfo
+	if !listOnly {
+		local, err = localUploadableDumps(u.cfg.BackupDir)
+		if err != nil {
+			log.Warn("off-site upload could not read the backup directory", "error", err)
+			return u.fail(res, err)
+		}
 	}
 
 	started := time.Now()
@@ -507,6 +554,9 @@ func (u *Uploader) catchUp(ctx context.Context) runResult {
 		have[d.Name] = o.LastModified
 		res.held[d.Name] = true
 		res.noteKnown(d.When, now)
+	}
+	if listOnly {
+		return res
 	}
 
 	for _, d := range local { // newest first

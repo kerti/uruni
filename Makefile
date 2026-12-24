@@ -520,7 +520,7 @@ e2e-reset:
 	@mkdir -p "$(RUN_DIR)"
 	@rm -f $(E2E_DB) $(E2E_DB)-wal $(E2E_DB)-shm
 	@rm -rf $(E2E_BACKUP_DIR) $(E2E_UPLOADS_DIR) && mkdir -p $(E2E_BACKUP_DIR) $(E2E_UPLOADS_DIR)
-	@URUNI_DB="$(E2E_DB)" URUNI_LOG_LEVEL=$(E2E_LOG_LEVEL) go run ./cmd/uruni seed-e2e
+	@URUNI_DB="$(E2E_DB)" URUNI_BACKUP_DIR="$(E2E_BACKUP_DIR)" URUNI_UPLOADS_DIR="$(E2E_UPLOADS_DIR)" URUNI_LOG_LEVEL=$(E2E_LOG_LEVEL) go run ./cmd/uruni seed-e2e
 	@echo "e2e db: $(E2E_DB) ready"
 
 e2e-server: e2e-reset

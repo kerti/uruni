@@ -361,8 +361,9 @@ test.describe('report and backup', () => {
     await logIn(page)
     await openSettings(page, 'backup')
 
-    // The boot dump (EnsureBootDump): a fresh instance has no dump in the
-    // current format, so starting the server wrote one of kind scheduled.
+    // The seeded scheduled dump: seed-e2e wrote one of kind scheduled, and the
+    // harness put it in this instance's backup directory (a booted server writes
+    // none until its first pass).
     const row: Locator = cardButton(page, backupText.rowVerb, backupText.rowMeta([backupText.kindScheduled, backupText.rowWhere.server]))
     await expect(row.first()).toBeVisible()
 
@@ -389,7 +390,7 @@ test.describe('report and backup', () => {
     const created = page.getByText(backupText.backupNowCreated, { exact: true })
     const unchanged = page.getByText(backupText.backupNowUnchanged, { exact: true })
 
-    // The fund was seeded after the boot dump, so the first press normally writes a dump; either
+    // The seeded dump was taken of the seeded fund, so a first press on an untouched fund may find nothing new; either
     // answer is a plain one, and what follows is the same.
     await press()
     await expect(created.or(unchanged)).toBeVisible()

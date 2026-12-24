@@ -250,7 +250,10 @@ func (f *upFixture) key(name string, n int) string {
 	return key
 }
 
-func (f *upFixture) run() { f.u.safeRun(context.Background()) }
+func (f *upFixture) run() { f.u.safeRun(context.Background(), false) }
+
+// runListing is the boot's listing: the bucket is listed and nothing is uploaded.
+func (f *upFixture) runListing() { f.u.safeRun(context.Background(), true) }
 
 func (f *upFixture) temps() []string {
 	f.t.Helper()
@@ -906,7 +909,8 @@ func TestLogsCarryNoSecretFromARealClient(t *testing.T) {
 }
 
 // The whole path, scheduler, presses and uploader joined by the hooks, on a real
-// database: the boot tick writes the day's dump and it goes up; "Cadangkan sekarang"
+// database: a boot only lists the bucket, then the first pass writes the day's dump
+// and it goes up; "Cadangkan sekarang"
 // on an unchanged fund says nothing is new and sends nothing; after the fund changes
 // the same press writes a manual dump on the same day and sends it.
 func TestSchedulerAndUploaderTogetherServeTheButton(t *testing.T) {
@@ -915,19 +919,30 @@ func TestSchedulerAndUploaderTogetherServeTheButton(t *testing.T) {
 	buildFixture(t, sqlDB, uploadsDir)
 	f := newUpFixture(t)
 	presses := NewPresses()
+	clk, sched := quietSchedule()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		RunSchedulerWithHooks(ctx, sqlDB, uploadsDir, f.dir, testDiscardLogger(), SchedulerHooks{Presses: presses, AfterTick: f.u.AfterTick})
+		runSchedulerOn(ctx, sched, sqlDB, uploadsDir, f.dir, testDiscardLogger(), SchedulerHooks{Presses: presses, AfterTick: f.u.AfterTick})
 	}()
 	go func() { defer wg.Done(); f.u.Run(ctx) }()
 	t.Cleanup(func() { cancel(); wg.Wait() })
 
 	idle := func() bool { st := f.u.Status(); return !st.Running && !st.Pending }
-	waitFor(t, func() bool { return len(f.remote.putKeys()) == 1 && idle() }, "the boot dump to go up")
+	// The boot: the bucket is listed and nothing is written or sent before the pass.
+	f.u.ListAtBoot()
+	waitFor(t, func() bool { return f.remote.lists() == 1 && idle() }, "the boot listing")
+	if n := len(f.remote.putKeys()); n != 0 {
+		t.Fatalf("uploads at boot = %d, want none: uploads wait for the first pass", n)
+	}
+	if dumps, err := ListDumps(f.dir); err != nil || len(dumps) != 0 {
+		t.Fatalf("dumps at boot = %v, %v, want none", dumps, err)
+	}
+	clk.pass(t)
+	waitFor(t, func() bool { return len(f.remote.putKeys()) == 1 && idle() }, "the first pass's dump to go up")
 	if !f.u.Status().LastOffsiteAt.Equal(newestUploadableWhen(t, f.dir)) {
 		t.Errorf("LastOffsiteAt = %v, want the dump just sent", f.u.Status().LastOffsiteAt)
 	}

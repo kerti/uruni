@@ -44,6 +44,7 @@ func TestRunRejectsAnUnknownCommand(t *testing.T) {
 // reaching seedE2E) is worth a test beyond seedE2E's behaviour.
 func TestRunDispatchesSeedE2E(t *testing.T) {
 	t.Setenv("URUNI_DB", filepath.Join(t.TempDir(), "uruni-e2e.db"))
+	t.Setenv("URUNI_BACKUP_DIR", "") // the Makefile exports .env, whose backup directory is not this test's to write into
 
 	if err := run([]string{"seed-e2e"}); err != nil {
 		t.Fatalf("run([seed-e2e]) = %v, want nil", err)

@@ -260,8 +260,8 @@ func TestWriteDumpIsStampedInUTCWhateverTheFundsZone(t *testing.T) {
 	}
 }
 
-// Before any fund exists (the boot dump on a fresh instance) the name is the same UTC one.
-func TestTheBootDumpBeforeSetupIsStampedInUTC(t *testing.T) {
+// Before any fund exists (the first pass's dump on a fresh instance) the name is the same UTC one.
+func TestTheFirstDumpBeforeSetupIsStampedInUTC(t *testing.T) {
 	t.Parallel()
 	sqlDB := newTestDB(t)
 	zone, err := InstanceZone(context.Background(), store.New(sqlDB))
@@ -273,7 +273,7 @@ func TestTheBootDumpBeforeSetupIsStampedInUTC(t *testing.T) {
 		t.Fatalf("WriteDump() = %v", err)
 	}
 	if !strings.HasPrefix(name, fmt.Sprintf("uruni-20260930-030000-utc-scheduled-fv%d-", FormatVersion)) {
-		t.Errorf("boot dump name = %q, want a UTC name", name)
+		t.Errorf("first dump name = %q, want a UTC name", name)
 	}
 }
 
@@ -287,11 +287,11 @@ func TestInstanceZoneIsTheFirstFundsAndRefusesABrokenOne(t *testing.T) {
 	}
 }
 
-// The scheduled window is a rolling 24h from the newest scheduled dump (ADR-057
-// section 3), not a calendar day: neither the fund's zone nor the zone the dump
+// The scheduled window is a rolling 23h55m (24h less PassTolerance) from the newest
+// scheduled dump (ADR-057 section 3), not a calendar day: neither the fund's zone nor the zone the dump
 // was stamped in, nor the word its name uses ("daily" before ADR-057), moves it.
 // A dump dated in the future (a clock set back) never holds the window.
-func TestTheScheduledWindowIsARolling24hWhateverTheOldOrNewName(t *testing.T) {
+func TestTheScheduledWindowIsRollingWhateverTheOldOrNewName(t *testing.T) {
 	t.Parallel()
 	taken := zoneTime(jakarta, 2026, 9, 30, 22, 30, 0)
 	legacy := func(zone string) func(time.Time) string {
@@ -305,12 +305,14 @@ func TestTheScheduledWindowIsARolling24hWhateverTheOldOrNewName(t *testing.T) {
 		wantWritten bool
 	}{
 		{"old WIB daily, after WIB midnight but inside 24h", legacy(tz.Jakarta), zoneTime(jakarta, 2026, 10, 1, 0, 10, 0), false},
-		{"old WIB daily, a minute short of 24h", legacy(tz.Jakarta), taken.Add(ScheduledWindow - time.Minute), false},
-		{"old WIB daily, exactly 24h", legacy(tz.Jakarta), taken.Add(ScheduledWindow), true},
+		{"old WIB daily, a minute short of the window", legacy(tz.Jakarta), taken.Add(ScheduledWindow - time.Minute), false},
+		{"old WIB daily, exactly the window", legacy(tz.Jakarta), taken.Add(ScheduledWindow), true},
 		{"old WITA daily, past 24h", legacy(tz.Makassar), taken.Add(25 * time.Hour), true},
 		{"old WIT daily, inside 24h", legacy(tz.Jayapura), zoneTime(jakarta, 2026, 10, 1, 12, 0, 0), false},
-		{"new UTC scheduled, a minute short of 24h", current, taken.Add(ScheduledWindow - time.Minute), false},
-		{"new UTC scheduled, exactly 24h", current, taken.Add(ScheduledWindow), true},
+		{"new UTC scheduled, a minute short of the window", current, taken.Add(ScheduledWindow - time.Minute), false},
+		{"new UTC scheduled, exactly the window", current, taken.Add(ScheduledWindow), true},
+		{"new UTC scheduled, 23h54m59s", current, taken.Add(23*time.Hour + 54*time.Minute + 59*time.Second), false},
+		{"new UTC scheduled, 23h55m", current, taken.Add(23*time.Hour + 55*time.Minute), true},
 		{"a dump dated in the future does not hold the window", legacy(tz.Jakarta), taken.Add(-time.Hour), true},
 	}
 	for _, tc := range cases {

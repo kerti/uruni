@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kerti/uruni/internal/auth"
+	"github.com/kerti/uruni/internal/backup"
 	"github.com/kerti/uruni/internal/db"
 )
 
@@ -54,6 +55,45 @@ func TestServeDemoSeedsAnEmptyDatabaseAndShowsTheLogin(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// The one exception to "a boot writes no dump" (ADR-057 section 3, ADR-045): the demo
+// resets at most hourly, so its Cadangan list opens with one scheduled dump.
+func TestServeDemoWritesOneScheduledDumpAtBoot(t *testing.T) {
+	dir := t.TempDir()
+	base := bootEnv(t, dir)
+	t.Setenv("URUNI_DEMO", "true")
+	done, cancel := startServe(t)
+	waitHealthy(t, base, done)
+	cancel()
+	<-done
+
+	dumps, err := backup.ListDumps(filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dumps) != 1 || dumps[0].Kind != backup.KindScheduled || dumps[0].FormatVersion != backup.FormatVersion {
+		t.Errorf("the demo's backups after boot = %+v, want exactly one scheduled dump in the current format", dumps)
+	}
+}
+
+// A real instance never writes at boot: its first pass comes at the set minute.
+func TestServeWithoutDemoWritesNoDumpAtBoot(t *testing.T) {
+	dir := t.TempDir()
+	base := bootEnv(t, dir)
+	t.Setenv("URUNI_DEMO", "")
+	done, cancel := startServe(t)
+	waitHealthy(t, base, done)
+	cancel()
+	<-done
+
+	dumps, err := backup.ListDumps(filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dumps) != 0 {
+		t.Errorf("a real instance's backups after boot = %+v, want none until the first pass", dumps)
+	}
 }
 
 func TestServeWithoutDemoShowsNothingOfIt(t *testing.T) {

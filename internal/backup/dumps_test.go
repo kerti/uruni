@@ -21,7 +21,7 @@ func jakartaTime(year int, month time.Month, day, hour, minute, second int) time
 }
 
 // testDiscardLogger is a real *slog.Logger writing nowhere (the recipe of
-// internal/http's errors_test.go), so EnsureBootDump's logging has
+// internal/http's errors_test.go), so EnsureFormatVersionDump's logging has
 // somewhere to go.
 func testDiscardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -579,7 +579,7 @@ func TestRemoveStaleTempsClearsOnlyOwnTempFiles(t *testing.T) {
 	}
 }
 
-func TestEnsureBootDumpWritesWhenNoneExistAndSkipsOnceCurrent(t *testing.T) {
+func TestEnsureFormatVersionDumpWritesWhenNoneExistAndSkipsOnceCurrent(t *testing.T) {
 	t.Parallel()
 	sqlDB := newTestDB(t)
 	uploadsDir := t.TempDir()
@@ -588,42 +588,38 @@ func TestEnsureBootDumpWritesWhenNoneExistAndSkipsOnceCurrent(t *testing.T) {
 	ctx := context.Background()
 	logger := testDiscardLogger()
 
-	if err := EnsureBootDump(ctx, sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 30, 0, 5, 0), logger); err != nil {
-		t.Fatalf("EnsureBootDump() (first boot) = %v, want no error", err)
+	if _, written, err := EnsureFormatVersionDump(ctx, sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 30, 0, 5, 0), logger); err != nil || !written {
+		t.Fatalf("EnsureFormatVersionDump() (first pass) = written %v, %v, want a dump and no error", written, err)
 	}
 	first, err := ListDumps(backupDir)
 	if err != nil {
 		t.Fatalf("ListDumps() = %v, want no error", err)
 	}
 	if len(first) != 1 {
-		t.Fatalf("len(dumps) = %d after first boot, want 1", len(first))
+		t.Fatalf("len(dumps) = %d after the first pass, want 1", len(first))
 	}
 
-	// A second boot, format version unchanged: no second dump.
-	if err := EnsureBootDump(ctx, sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 30, 0, 10, 0), logger); err != nil {
-		t.Fatalf("EnsureBootDump() (second boot) = %v, want no error", err)
+	// A second pass, format version unchanged: no second dump.
+	if _, written, err := EnsureFormatVersionDump(ctx, sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 30, 0, 10, 0), logger); err != nil || written {
+		t.Fatalf("EnsureFormatVersionDump() (second pass) = written %v, %v, want nothing written and no error", written, err)
 	}
 	second, err := ListDumps(backupDir)
 	if err != nil {
 		t.Fatalf("ListDumps() = %v, want no error", err)
 	}
 	if len(second) != 1 {
-		t.Fatalf("len(dumps) = %d after second boot, want still 1 (format version unchanged)", len(second))
+		t.Fatalf("len(dumps) = %d after the second pass, want still 1 (format version unchanged)", len(second))
 	}
 }
 
-// TestEnsureBootDumpRemovesLeftoverRestoreStaging (#344): a restart between an
+// TestSweepStaleTempsRemovesLeftoverRestoreStaging (#344): a restart between an
 // inspect and its confirm leaves a restore-staging file with no one to
 // confirm it. There is no separate sweep: CreateRestoreStagingTemp uses
-// removeStaleTemps' tempPrefix, so EnsureBootDump's removeStaleTemps call
-// removes it as any interrupted write.
-func TestEnsureBootDumpRemovesLeftoverRestoreStaging(t *testing.T) {
+// removeStaleTemps' tempPrefix, so SweepStaleTemps (serve's boot call) removes
+// it as any interrupted write, and writes no dump.
+func TestSweepStaleTempsRemovesLeftoverRestoreStaging(t *testing.T) {
 	t.Parallel()
-	sqlDB := newTestDB(t)
-	uploadsDir := t.TempDir()
-	buildFixture(t, sqlDB, uploadsDir)
 	backupDir := t.TempDir()
-	ctx := context.Background()
 	logger := testDiscardLogger()
 
 	staged, err := CreateRestoreStagingTemp(backupDir)
@@ -638,16 +634,17 @@ func TestEnsureBootDumpRemovesLeftoverRestoreStaging(t *testing.T) {
 		t.Fatalf("closing the leftover staging file: %v", err)
 	}
 
-	if err := EnsureBootDump(ctx, sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 30, 0, 5, 0), logger); err != nil {
-		t.Fatalf("EnsureBootDump() = %v, want no error", err)
-	}
+	SweepStaleTemps(backupDir, logger)
 
 	if _, err := os.Stat(stagingPath); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("os.Stat(staging file) after boot = %v, want it removed", err)
 	}
+	if dumps, err := ListDumps(backupDir); err != nil || len(dumps) != 0 {
+		t.Errorf("ListDumps() after the boot sweep = %v, %v, want no dump: a boot writes none", dumps, err)
+	}
 }
 
-func TestEnsureBootDumpWritesAgainWhenFormatVersionChanged(t *testing.T) {
+func TestEnsureFormatVersionDumpWritesAgainWhenFormatVersionChanged(t *testing.T) {
 	t.Parallel()
 	sqlDB := newTestDB(t)
 	uploadsDir := t.TempDir()
@@ -658,8 +655,8 @@ func TestEnsureBootDumpWritesAgainWhenFormatVersionChanged(t *testing.T) {
 
 	writeDumpFile(t, backupDir, BuildDumpName(jakartaTime(2026, 9, 29, 0, 0, 0), KindScheduled, FormatVersion-1, "aaaaaaaaaaaaaaaa"))
 
-	if err := EnsureBootDump(ctx, sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 30, 0, 5, 0), logger); err != nil {
-		t.Fatalf("EnsureBootDump() = %v, want no error", err)
+	if _, written, err := EnsureFormatVersionDump(ctx, sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 30, 0, 5, 0), logger); err != nil || !written {
+		t.Fatalf("EnsureFormatVersionDump() = written %v, %v, want a dump and no error", written, err)
 	}
 
 	dumps, err := ListDumps(backupDir)

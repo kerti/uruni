@@ -63,12 +63,17 @@ jobs:
       - name: Boot on fresh volumes (hardened as in docker-compose.yml)
         run: |
           for v in data uploads backups; do docker volume create "uruni-ci-$v"; done
+          # A boot writes no dump: passes come at URUNI_SCHEDULE_MINUTE (ADR-057
+          # section 3). Two minutes ahead on the wall clock puts the first pass
+          # between one and two minutes away, which the dump step below waits for.
+          schedule_minute=$(( (10#$(date -u +%M) + 2) % 60 ))
           docker run -d --name uruni-ci -p 127.0.0.1:16720:16720 \
             --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
             -e URUNI_BASE_URL=http://localhost:16720 \
             -e URUNI_DB=/data/uruni.db \
             -e URUNI_UPLOADS_DIR=/uploads \
             -e URUNI_BACKUP_DIR=/backups \
+            -e URUNI_SCHEDULE_MINUTE="$schedule_minute" \
             -v uruni-ci-data:/data -v uruni-ci-uploads:/uploads -v uruni-ci-backups:/backups \
             uruni-ci:test
       - name: Container becomes healthy
@@ -81,14 +86,22 @@ jobs:
           echo "health status after 60s: $status"
           docker logs uruni-ci
           exit 1
-      - name: Healthz answers ok and the boot dump landed
+      - name: Healthz answers ok and the first pass wrote its dump
         run: |
           curl -fsS http://127.0.0.1:16720/healthz | tee /tmp/healthz.json
           grep -q '"status":[[:space:]]*"ok"' /tmp/healthz.json
+          # A boot writes no dump: the first pass, at the minute set above, does.
           # Distroless has no shell or ls: list the volume from a throwaway image.
-          docker run --rm -v uruni-ci-backups:/b:ro busybox:1.38.0@sha256:fd7dc98638c8e305f4dc34e979f1c0fdfdcaeb0fbf8fcff77ae834b6da3d7e6e ls /b | tee /tmp/dumps.txt
-          # The boot dump is named in UTC with the utc token and kind scheduled (ADR-057).
-          grep -Eq '^uruni-[0-9]{8}-[0-9]{6}-utc-scheduled-fv[0-9]+-[0-9a-f]{12}\.zip$' /tmp/dumps.txt
+          # The dump is named in UTC with the utc token and kind scheduled (ADR-057).
+          for _ in $(seq 1 54); do
+            docker run --rm -v uruni-ci-backups:/b:ro busybox:1.38.0@sha256:fd7dc98638c8e305f4dc34e979f1c0fdfdcaeb0fbf8fcff77ae834b6da3d7e6e ls /b > /tmp/dumps.txt
+            grep -Eq '^uruni-[0-9]{8}-[0-9]{6}-utc-scheduled-fv[0-9]+-[0-9a-f]{12}\.zip$' /tmp/dumps.txt && exit 0
+            sleep 5
+          done
+          echo "no scheduled dump after 270s:"
+          cat /tmp/dumps.txt
+          docker logs uruni-ci
+          exit 1
       # `uruni rebuild` (#516) under the same hardening as the app: read-only root
       # filesystem, no capabilities, scratch and swap on the data volume. The
       # backup is made the way a person makes one (register, download) and the

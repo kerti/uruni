@@ -387,8 +387,8 @@ const tempPrefix = ".uruni-backup-tmp-"
 
 // removeStaleTemps deletes what a crash between writeThenRename's write and
 // rename leaves behind: regular files in backupDir with tempPrefix, nothing
-// else. Called only at boot, before EnsureBootDump and RunScheduler, so no
-// write of this process can be in flight. It returns how many it removed; a
+// else. Called only at boot, by SweepStaleTemps, before RunScheduler and the
+// uploader start, so no write of this process can be in flight. It returns how many it removed; a
 // file it cannot remove is an error.
 func removeStaleTemps(backupDir string) (int, error) {
 	entries, err := os.ReadDir(backupDir)
@@ -440,12 +440,13 @@ func writeDump(ctx context.Context, read documentReader, assemble zipAssembler, 
 	return name, nil
 }
 
-// writeDailyIfNeeded is the scheduler's hourly tick (scheduler.go): write a fresh
+// writeDailyIfNeeded is the scheduler's pass (scheduler.go, writePass): write a fresh
 // "scheduled" dump exactly when both are true -
 //
-//  1. no scheduled dump was taken in the last 24h (withinScheduledWindow, ADR-057:
-//     a rolling window, read from instants, so no zone and no zone change moves
-//     it; a boot-time dump counts as the window's scheduled copy). Only scheduled
+//  1. no scheduled dump was taken in the last ScheduledWindow, 23h55m
+//     (withinScheduledWindow, ADR-057: a rolling window, read from instants, so no
+//     zone and no zone change moves it; the format-version dump counts as the
+//     window's scheduled copy). Only scheduled
 //     dumps count: a manual one does not stand in for the scheduled dump
 //     (ADR-056); and
 //  2. the fund has changed since the newest scheduled or manual dump of any date
@@ -492,14 +493,17 @@ func writeDailyIfNeededWith(ctx context.Context, read documentReader, assemble z
 }
 
 // ScheduledWindow is the least time between two scheduled dumps (ADR-057 section
-// 3): a rolling 24h, not a calendar day, so the rule needs no time zone and reads
-// the same for one fund or many tenants.
-const ScheduledWindow = 24 * time.Hour
+// 3): a rolling 24h less PassTolerance (23h55m), not a calendar day, so the rule
+// needs no time zone and reads the same for one fund or many tenants. The
+// tolerance is what keeps the daily time from creeping an hour later: a pass
+// that comes a little sooner than the day before still finds the window open.
+const ScheduledWindow = 24*time.Hour - PassTolerance
 
 // withinScheduledWindow reports whether a scheduled dump taken at when still
-// holds the window at now. A dump dated after now (a clock set back) does not:
-// it cannot have been taken in the last 24h, and letting it block would stop
-// scheduled dumps until the clock caught up with it.
+// holds the window at now: it was taken less than ScheduledWindow ago. A dump
+// dated after now (a clock set back) does not: it cannot have been taken in the
+// window, and letting it block would stop scheduled dumps until the clock caught
+// up with it.
 func withinScheduledWindow(when, now time.Time) bool {
 	age := now.Sub(when)
 	return age >= 0 && age < ScheduledWindow
@@ -640,9 +644,10 @@ func pruneAfterWrite(backupDir string, logger *slog.Logger) {
 	}
 }
 
-// needsFormatVersionDump is serve's boot check (ADR-012: serve writes a fresh
-// dump at boot when the newest dump's format_version differs from its own, so
-// a restorable backup in the current format always exists): true when
+// needsFormatVersionDump is the check behind EnsureFormatVersionDump (ADR-012:
+// the first pass after a boot writes a fresh dump when the newest dump's
+// format_version differs from its own, so a restorable backup in the current
+// format always exists): true when
 // backupDir holds no dump, or the newest dump on disk (by write time, any
 // kind) was written by a different FormatVersion.
 func needsFormatVersionDump(backupDir string) (bool, error) {
@@ -684,37 +689,51 @@ func applyRetention(backupDir string, scheduledKeep, manualKeep, preRestoreKeep 
 	return nil
 }
 
-// EnsureBootDump is serve's boot-time call (cmd/uruni/main.go): write a fresh
-// dump, then prune (pruneAfterWrite), when needsFormatVersionDump says the
-// newest one (or none) is not in the running binary's format. It returns an
-// error only when the dump was not written; a prune that fails is logged on
-// logger as a warning, not returned. main.go treats the error as non-fatal,
-// since a backup failing must never keep the treasurer from recording a
-// transaction. logger must not be nil.
-func EnsureBootDump(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, now time.Time, logger *slog.Logger) error {
-	// Also sweeps any restore-staging file a restart between an inspect and its
-	// confirm left behind: CreateRestoreStagingTemp uses tempPrefix, so a
-	// leftover stage is just another interrupted write.
+// SweepStaleTemps is serve's boot-time call (cmd/uruni/main.go): remove what a
+// crash between a dump's write and its rename left in backupDir, and any
+// restore-staging file a restart between an inspect and its confirm left behind
+// (CreateRestoreStagingTemp uses tempPrefix, so a leftover stage is just another
+// interrupted write). It runs before the scheduler and the uploader start, so no
+// write of this process can be in flight. A failure is a warning, never a refusal
+// to boot. logger must not be nil.
+//
+// It writes no dump: the format-version dump ADR-012 promises comes with the
+// first pass, at the set minute (EnsureFormatVersionDump), and the pre-upgrade
+// database copy taken at boot covers the wait (ADR-057 section 3).
+func SweepStaleTemps(backupDir string, logger *slog.Logger) {
 	if removed, err := removeStaleTemps(backupDir); err != nil {
 		logger.Warn("backup: could not clear stale temp files", "error", err)
 	} else if removed > 0 {
 		logger.Info("backup: removed temp files left by an interrupted dump", "count", removed)
 	}
+}
 
+// EnsureFormatVersionDump is the first thing an ordinary pass does (writePass):
+// write a fresh scheduled dump, then prune (pruneAfterWrite), when
+// needsFormatVersionDump says the newest one (or none) is not in the running
+// binary's format. It writes unconditionally, with no change check, as ADR-012's
+// boot dump always did, and the dump counts as the window's scheduled copy. It
+// returns an error only when the dump was not written; a prune that fails is
+// logged as a warning, not returned. logger must not be nil.
+func EnsureFormatVersionDump(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, now time.Time, logger *slog.Logger) (DumpInfo, bool, error) {
 	needed, err := needsFormatVersionDump(backupDir)
 	if err != nil {
-		return err
+		return DumpInfo{}, false, err
 	}
 	if !needed {
-		return nil
+		return DumpInfo{}, false, nil
 	}
 	name, err := WriteDump(ctx, sqlDB, uploadsDir, backupDir, KindScheduled, now)
 	if err != nil {
-		return err
+		return DumpInfo{}, false, err
+	}
+	info, ok := parseDumpName(name)
+	if !ok {
+		return DumpInfo{}, false, fmt.Errorf("backup: the dump just written, %s, does not read back as a dump name", name)
 	}
 	// One message for both triggers needsFormatVersionDump covers, so the log
 	// never says a version changed when none did.
-	logger.Info("wrote boot backup dump (none yet in the current format)", "name", name, "format_version", FormatVersion)
+	logger.Info("wrote backup dump (none yet in the current format)", "name", name, "format_version", FormatVersion)
 	pruneAfterWrite(backupDir, logger)
-	return nil
+	return info, true, nil
 }

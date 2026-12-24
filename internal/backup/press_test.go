@@ -15,7 +15,7 @@ import (
 // the test controls.
 
 // gatedLoop is runHookedLoop with a tick that waits on a gate for press ticks and
-// counts them. Ordinary ticks (the immediate one) pass straight through.
+// counts them. Ordinary ticks (a pass's) pass straight through.
 type gatedLoop struct {
 	presses    *Presses
 	gate       chan struct{} // a press tick waits for a receive
@@ -23,11 +23,14 @@ type gatedLoop struct {
 	pressTicks atomic.Int32
 	outcome    func(n int) TickResult
 	afterSaw   chan bool // for each press AfterTick: was the press still unreleased?
-	// hold, when set, keeps the loop busy in its immediate ordinary tick until it is closed,
-	// so presses made meanwhile all arrive before any press tick has started.
-	hold   chan struct{}
-	cancel context.CancelFunc
-	done   chan struct{}
+	// hold, when set, keeps the loop busy in an ordinary pass's tick (the one the
+	// fake clock's pass starts) until it is closed, so presses made meanwhile all
+	// arrive before any press tick has started.
+	hold    chan struct{}
+	holding chan struct{} // closed when the ordinary tick has started and is held
+	clk     *fakeClock
+	cancel  context.CancelFunc
+	done    chan struct{}
 }
 
 func startGatedLoop(t *testing.T) *gatedLoop { return startGatedLoopWith(t, false) }
@@ -44,6 +47,7 @@ func startGatedLoopWith(t *testing.T, held bool) *gatedLoop {
 	g.outcome = func(int) TickResult { return TickResult{} }
 	if held {
 		g.hold = make(chan struct{})
+		g.holding = make(chan struct{})
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	g.cancel = cancel
@@ -51,6 +55,7 @@ func startGatedLoopWith(t *testing.T, held bool) *gatedLoop {
 	tick := func(press bool) TickResult {
 		if !press {
 			if g.hold != nil {
+				close(g.holding)
 				<-g.hold
 			}
 			return TickResult{}
@@ -71,10 +76,20 @@ func startGatedLoopWith(t *testing.T, held bool) *gatedLoop {
 		g.presses.mu.Unlock()
 		g.afterSaw <- stillArmed
 	}
+	clk, sched := quietSchedule()
+	g.clk = clk
 	go func() {
-		runHookedLoop(ctx, time.Hour, tick, SchedulerHooks{Presses: g.presses, AfterTick: after}, testDiscardLogger())
+		runHookedLoop(ctx, sched, tick, SchedulerHooks{Presses: g.presses, AfterTick: after}, testDiscardLogger())
 		close(g.done)
 	}()
+	if held {
+		clk.pass(t)
+		select {
+		case <-g.holding:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the pass's tick never started")
+		}
+	}
 	t.Cleanup(func() {
 		cancel()
 		select {
@@ -288,10 +303,11 @@ func TestEachPressTickCarriesItsArmingsID(t *testing.T) {
 			mu.Unlock()
 		}
 	}
+	_, sched := quietSchedule()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		runHookedLoop(ctx, time.Hour, tick, SchedulerHooks{Presses: presses, AfterTick: after}, testDiscardLogger())
+		runHookedLoop(ctx, sched, tick, SchedulerHooks{Presses: presses, AfterTick: after}, testDiscardLogger())
 		close(done)
 	}()
 	defer func() { cancel(); <-done }()
@@ -345,7 +361,7 @@ func TestAfterTickComesBeforeThePressIsReleased(t *testing.T) {
 	}
 }
 
-// A press made while an hourly tick runs waits for its own tick.
+// A press made while a pass's tick runs waits for its own tick.
 func TestAPressDuringAnOrdinaryTickGetsItsOwnTick(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -358,20 +374,22 @@ func TestAPressDuringAnOrdinaryTickGetsItsOwnTick(t *testing.T) {
 		order = append(order, map[bool]string{false: "ordinary", true: "press"}[press])
 		n := len(order)
 		mu.Unlock()
-		if n == 1 { // the immediate tick is the slow one
+		if n == 1 { // the pass's tick is the slow one
 			close(hourlyRunning)
 			<-releaseHourly
 		}
 		return TickResult{Press: press, WroteDump: press}
 	}
+	clk, sched := quietSchedule()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		runHookedLoop(ctx, time.Hour, tick, SchedulerHooks{Presses: presses}, testDiscardLogger())
+		runHookedLoop(ctx, sched, tick, SchedulerHooks{Presses: presses}, testDiscardLogger())
 		close(done)
 	}()
 	defer func() { cancel(); <-done }()
 
+	clk.pass(t)
 	<-hourlyRunning
 	ans := make(chan pressAnswer, 1)
 	go func() { out, err := presses.Press(context.Background(), nil); ans <- pressAnswer{out, err} }()
@@ -458,10 +476,11 @@ func TestAPressWhoseTickPanickedIsAnsweredWithAnError(t *testing.T) {
 		}
 		return TickResult{}
 	}
+	_, sched := quietSchedule()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		runHookedLoop(ctx, time.Hour, tick, SchedulerHooks{Presses: presses}, testDiscardLogger())
+		runHookedLoop(ctx, sched, tick, SchedulerHooks{Presses: presses}, testDiscardLogger())
 		close(done)
 	}()
 	defer func() { cancel(); <-done }()

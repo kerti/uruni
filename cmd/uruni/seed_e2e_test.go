@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/kerti/uruni/internal/auth"
+	"github.com/kerti/uruni/internal/backup"
 	"github.com/kerti/uruni/internal/db"
 )
 
@@ -59,6 +60,7 @@ func TestSeedE2ERefusesATempPathWithoutE2EInTheName(t *testing.T) {
 func TestSeedE2ESeedsAThrowawayDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "uruni-e2e.db")
 	t.Setenv("URUNI_DB", path)
+	t.Setenv("URUNI_BACKUP_DIR", "") // the Makefile exports .env: no dump, and nowhere real to put one
 
 	if err := seedE2E(context.Background()); err != nil {
 		t.Fatalf("seedE2E() = %v, want no error against a fresh throwaway path", err)
@@ -90,6 +92,7 @@ func TestSeedE2ESeedsAThrowawayDatabase(t *testing.T) {
 func TestSeedE2ERefusesAnAlreadySeededDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "uruni-e2e.db")
 	t.Setenv("URUNI_DB", path)
+	t.Setenv("URUNI_BACKUP_DIR", "")
 
 	if err := seedE2E(context.Background()); err != nil {
 		t.Fatalf("first seedE2E() = %v, want no error", err)
@@ -151,5 +154,38 @@ func TestRequireThrowawayDBPath(t *testing.T) {
 				t.Errorf("requireThrowawayDBPath(%q) = %v, want no error", tc.path, err)
 			}
 		})
+	}
+}
+
+// The fixture brings one scheduled dump, written by the writer a pass uses, into
+// URUNI_BACKUP_DIR: a booted server writes none, and the Cadangan specs open and
+// download a Harian row.
+func TestSeedE2EWritesOneScheduledDumpOfTheSeededFund(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("URUNI_DB", filepath.Join(dir, "uruni-e2e.db"))
+	t.Setenv("URUNI_BACKUP_DIR", filepath.Join(dir, "template-backups"))
+	t.Setenv("URUNI_UPLOADS_DIR", filepath.Join(dir, "unused-uploads"))
+
+	if err := seedE2E(context.Background()); err != nil {
+		t.Fatalf("seedE2E() = %v, want no error", err)
+	}
+
+	dumps, err := backup.ListDumps(filepath.Join(dir, "template-backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dumps) != 1 || dumps[0].Kind != backup.KindScheduled || dumps[0].FormatVersion != backup.FormatVersion {
+		t.Errorf("dumps = %+v, want exactly one scheduled dump in the current format", dumps)
+	}
+}
+
+// A backup directory that is not throwaway is refused before anything is written.
+func TestSeedE2ERefusesABackupDirThatIsNotThrowaway(t *testing.T) {
+	t.Setenv("URUNI_DB", filepath.Join(t.TempDir(), "uruni-e2e.db"))
+	t.Setenv("URUNI_BACKUP_DIR", "./backups")
+
+	err := seedE2E(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "URUNI_BACKUP_DIR") {
+		t.Errorf("seedE2E() = %v, want a refusal naming URUNI_BACKUP_DIR", err)
 	}
 }

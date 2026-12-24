@@ -227,12 +227,12 @@ func (r *loopRecorder) snapshot() (ticks []bool, afters []TickResult) {
 	return append([]bool(nil), r.ticks...), append([]TickResult(nil), r.afters...)
 }
 
-func startLoop(t *testing.T, interval time.Duration, r *loopRecorder, hooks SchedulerHooks) (stop func()) {
+func startLoop(t *testing.T, sched passSchedule, r *loopRecorder, hooks SchedulerHooks) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		runHookedLoop(ctx, interval, r.tick, hooks, testDiscardLogger())
+		runHookedLoop(ctx, sched, r.tick, hooks, testDiscardLogger())
 		close(done)
 	}()
 	return func() {
@@ -245,17 +245,19 @@ func startLoop(t *testing.T, interval time.Duration, r *loopRecorder, hooks Sche
 	}
 }
 
-// AfterTick follows the immediate tick and every hourly one, with whether the
-// tick wrote; a press runs a press tick and AfterTick follows it, flagged as one.
+// AfterTick follows every pass's tick, with whether the tick wrote; a press runs a
+// press tick and AfterTick follows it, flagged as one.
 func TestRunHookedLoopCallsAfterTickAndHonoursPresses(t *testing.T) {
 	t.Parallel()
 	r := newLoopRecorder()
 	r.wrote = func(n int) bool { return n == 1 || n == 3 }
 	presses := NewPresses()
-	stop := startLoop(t, time.Hour, r, SchedulerHooks{Presses: presses, AfterTick: r.after})
+	clk, sched := quietSchedule()
+	stop := startLoop(t, sched, r, SchedulerHooks{Presses: presses, AfterTick: r.after})
 	defer stop()
 
-	r.wait(t, 1) // the immediate tick
+	clk.pass(t)
+	r.wait(t, 1) // the pass's tick
 	if out, err := presses.Press(context.Background(), nil); err != nil || out.Wrote {
 		t.Fatalf("first press = %+v, %v", out, err)
 	}
@@ -265,17 +267,17 @@ func TestRunHookedLoopCallsAfterTickAndHonoursPresses(t *testing.T) {
 
 	ticks, afters := r.snapshot()
 	if want := []bool{false, true, true}; !equalBools(ticks, want) {
-		t.Errorf("press ticks = %v, want %v (the immediate tick is ordinary)", ticks, want)
+		t.Errorf("press ticks = %v, want %v (the pass's tick is ordinary)", ticks, want)
 	}
 	if len(afters) != 3 || !afters[0].WroteDump || afters[1].WroteDump || !afters[2].WroteDump || afters[0].Press || !afters[1].Press || !afters[2].Press {
 		t.Errorf("AfterTick results = %+v, want wrote, nothing, wrote, the last two flagged as presses", afters)
 	}
 }
 
-func TestRunHookedLoopHourlyTickIsNotAPress(t *testing.T) {
+func TestRunHookedLoopPassTickIsNotAPress(t *testing.T) {
 	t.Parallel()
 	r := newLoopRecorder()
-	stop := startLoop(t, 5*time.Millisecond, r, SchedulerHooks{AfterTick: r.after})
+	stop := startLoop(t, everyInterval(5*time.Millisecond), r, SchedulerHooks{AfterTick: r.after})
 	defer stop()
 	r.wait(t, 3)
 	ticks, _ := r.snapshot()
@@ -292,7 +294,7 @@ func TestRunHookedLoopCallsAfterTickAfterAPanickingTick(t *testing.T) {
 	t.Parallel()
 	r := newLoopRecorder()
 	r.panics = func(n int) bool { return n == 1 }
-	stop := startLoop(t, 5*time.Millisecond, r, SchedulerHooks{AfterTick: r.after})
+	stop := startLoop(t, everyInterval(5*time.Millisecond), r, SchedulerHooks{AfterTick: r.after})
 	defer stop()
 	r.wait(t, 2)
 	_, afters := r.snapshot()
@@ -315,7 +317,7 @@ func TestRunHookedLoopCarriesATickErrorToAfterTick(t *testing.T) {
 		}
 		return nil
 	}
-	stop := startLoop(t, 5*time.Millisecond, r, SchedulerHooks{AfterTick: r.after})
+	stop := startLoop(t, everyInterval(5*time.Millisecond), r, SchedulerHooks{AfterTick: r.after})
 	defer stop()
 	r.wait(t, 2)
 	_, afters := r.snapshot()
@@ -329,7 +331,7 @@ func TestRunHookedLoopSurvivesAPanickingAfterTick(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32
 	r := newLoopRecorder()
-	stop := startLoop(t, 5*time.Millisecond, r, SchedulerHooks{AfterTick: func(TickResult) {
+	stop := startLoop(t, everyInterval(5*time.Millisecond), r, SchedulerHooks{AfterTick: func(TickResult) {
 		if calls.Add(1) == 1 {
 			panic("boom")
 		}
@@ -348,7 +350,7 @@ func TestRunHookedLoopWithZeroHooksJustTicks(t *testing.T) {
 	done := make(chan struct{})
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		runHookedLoop(ctx, 5*time.Millisecond, func(bool) TickResult { n.Add(1); return TickResult{} }, SchedulerHooks{}, testDiscardLogger())
+		runHookedLoop(ctx, everyInterval(5*time.Millisecond), func(bool) TickResult { n.Add(1); return TickResult{} }, SchedulerHooks{}, testDiscardLogger())
 		close(done)
 	}()
 	deadline := time.After(5 * time.Second)
@@ -368,12 +370,14 @@ func TestRunHookedLoopDoesNotTickOnAPressAfterCancel(t *testing.T) {
 	t.Parallel()
 	r := newLoopRecorder()
 	presses := NewPresses()
+	clk, sched := quietSchedule()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		runHookedLoop(ctx, time.Hour, r.tick, SchedulerHooks{Presses: presses, AfterTick: r.after}, testDiscardLogger())
+		runHookedLoop(ctx, sched, r.tick, SchedulerHooks{Presses: presses, AfterTick: r.after}, testDiscardLogger())
 		close(done)
 	}()
+	clk.pass(t)
 	r.wait(t, 1)
 	cancel()
 	<-done
@@ -382,7 +386,7 @@ func TestRunHookedLoopDoesNotTickOnAPressAfterCancel(t *testing.T) {
 	}
 	ticks, _ := r.snapshot()
 	if len(ticks) != 1 {
-		t.Errorf("ticks = %v, want only the immediate one", ticks)
+		t.Errorf("ticks = %v, want only the pass's", ticks)
 	}
 }
 

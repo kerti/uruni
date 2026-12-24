@@ -98,7 +98,7 @@ test.describe('off-site backups', () => {
     s3.refusePuts(/\.k2\./)
     // A dump only the bucket holds: the list shows a bucket object only when no dump on the server
     // has its name, so a copy of a real one under another hash is the row to restore from.
-    // The scheduled one (the boot dump), whose row the click below looks for by its kind.
+    // The scheduled one (the seeded scheduled dump), whose row the click below looks for by its kind.
     const scheduled = dumps().find((key) => key.includes('-scheduled-'))!
     s3.copy(scheduled, scheduled.replace(/-[0-9a-f]{12}\.k1\.zip\.age$/, '-ffffffffffff.k1.zip.age'))
 

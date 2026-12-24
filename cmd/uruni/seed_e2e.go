@@ -2,13 +2,16 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/kerti/uruni/internal/auth"
+	"github.com/kerti/uruni/internal/backup"
 	"github.com/kerti/uruni/internal/config"
 	"github.com/kerti/uruni/internal/db"
 	"github.com/kerti/uruni/internal/ledger"
@@ -53,6 +56,9 @@ const seedE2EEnvelope = "Amplop Uji Laporan"
 func seedE2E(ctx context.Context) error {
 	dbPath := strings.TrimSpace(os.Getenv("URUNI_DB"))
 	if err := requireThrowawayDBPath(dbPath); err != nil {
+		return err
+	}
+	if err := requireThrowawayBackupDir(strings.TrimSpace(os.Getenv("URUNI_BACKUP_DIR"))); err != nil {
 		return err
 	}
 
@@ -135,6 +141,34 @@ func seedE2E(ctx context.Context) error {
 		return fmt.Errorf("opening the e2e envelope: %w", err)
 	}
 
+	// One scheduled dump of the seeded fund, written by the writer a scheduler pass
+	// uses. A booted server writes none (its first pass comes at the set minute), and
+	// the Cadangan specs need a Harian row to open and download.
+	return seedE2EDump(ctx, sqlDB, logger)
+}
+
+// seedE2EDump writes the fixture's one scheduled dump into URUNI_BACKUP_DIR (the
+// e2e harness points it at the template's backup directory and copies the dump
+// into each instance's). Unset, there is nowhere to put it and nothing is written:
+// a bare `URUNI_DB=... seed-e2e` still seeds.
+func seedE2EDump(ctx context.Context, sqlDB *sql.DB, logger *slog.Logger) error {
+	backupDir := strings.TrimSpace(os.Getenv("URUNI_BACKUP_DIR"))
+	if backupDir == "" {
+		return nil
+	}
+	//nolint:gosec // URUNI_BACKUP_DIR was checked throwaway by requireThrowawayBackupDir before anything is written
+	if err := os.MkdirAll(backupDir, 0o750); err != nil {
+		return fmt.Errorf("creating the e2e backup directory: %w", err)
+	}
+	uploadsDir := strings.TrimSpace(os.Getenv("URUNI_UPLOADS_DIR"))
+	if uploadsDir == "" {
+		uploadsDir = config.DefaultUploadsDir
+	}
+	if _, written, err := backup.EnsureFormatVersionDump(ctx, sqlDB, uploadsDir, backupDir, time.Now(), logger); err != nil {
+		return fmt.Errorf("writing the e2e fixture's scheduled dump: %w", err)
+	} else if !written {
+		return fmt.Errorf("the e2e backup directory %s already holds a dump in the current format; it must start empty", backupDir)
+	}
 	return nil
 }
 
@@ -167,6 +201,24 @@ func requireThrowawayDBPath(dbPath string) error {
 
 	if (!underTempDir(abs) && !inRunDir(abs)) || !strings.Contains(strings.ToLower(filepath.Base(abs)), "e2e") {
 		return fmt.Errorf("seed-e2e refuses to run against %q - it does not look like a throwaway e2e database (expected a path like %s under a temp directory or a .run directory, with \"e2e\" in the filename)", dbPath, e2eExampleDBPath)
+	}
+	return nil
+}
+
+// requireThrowawayBackupDir is requireThrowawayDBPath's bar for the one directory
+// seed-e2e writes a dump into: unset is fine (nothing is written), and a set one
+// must sit under a temp directory or a .run directory. A .env that exports a real
+// URUNI_BACKUP_DIR into a bare `seed-e2e` must not get a fixture dump in it.
+func requireThrowawayBackupDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return fmt.Errorf("seed-e2e refuses to run: could not resolve URUNI_BACKUP_DIR=%q: %w", dir, err)
+	}
+	if !underTempDir(abs) && !inRunDir(abs) {
+		return fmt.Errorf("seed-e2e refuses to run: URUNI_BACKUP_DIR=%q does not look throwaway (expected a path under a temp directory or a .run directory), and the fixture's dump would land in it", dir)
 	}
 	return nil
 }
