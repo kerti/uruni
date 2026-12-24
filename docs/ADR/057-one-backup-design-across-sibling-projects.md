@@ -101,7 +101,7 @@ The place a backup lives is never labelled "Lokasi" (in Uruni that word means a 
 
 ### 9. Multi-user apps only (Afloat, Balances; Uruni has one user)
 - **Only members restore.** The person restoring must be a member in the backup.
-- **Members are told.** After a restore, every member with backup alerts on gets the restore alert of [ADR-058](./058-backup-alerts-and-backups-by-mail.md). In Uruni that is the treasurer.
+- **Members are told.** After a restore, every member gets the restore alert of [ADR-058](./058-backup-alerts-and-backups-by-mail.md) whenever mail is set up, whatever their alerts switch. In Uruni that is the treasurer.
 
 ### 10. The demo
 A press writes a local copy only. The off-site routes answer 403.
