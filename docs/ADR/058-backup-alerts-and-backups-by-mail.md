@@ -35,8 +35,9 @@ It never carries reminders or nudges about the data, the dues, or anything else.
 Short text mails with no attachment. Each is sent once per event, in the user's language:
 - **A restore was done:** by whom, from which backup (date and kind), and when. **It is sent to every member whenever mail is set up, whatever their alerts switch.** A restore replaces the whole tenant, so this is a tamper tripwire, not a preference (Balances' ADR-0036 notice). It is also how [ADR-057](./057-one-backup-design-across-sibling-projects.md) section 9's "members are told" is met. In Uruni it reaches the treasurer, who may learn of a restore someone else did with her credentials.
 - **A restore was undone** (*Undo last restore*). This alert is also always sent, like the one above.
+- **Command-line restores alert too.** A restore run with `<app> restore <file>` sends the same restore alert when mail is set up, best effort, naming the operator at the command line. The tripwire has no back door. With no mail set up, the CLI prints that no one was told.
 - The alerts switch covers the remaining two.
-- **Off-site has been failing for 24h:** once per failure streak, naming its category. A second mail says when it recovers.
+- **Off-site has been failing for 24h:** once per failure streak, naming its category. A second mail says when it recovers. **The streak is kept on disk**, next to the off-site settings and never in the DB: when it started, and whether its alert went out. A restart then neither hides a streak nor alerts twice, and the recovery mail clears it.
 - **A backup was too big to attach** (section 4).
 
 ### 4. Backups by mail
@@ -44,6 +45,8 @@ Short text mails with no attachment. Each is sent once per event, in the user's 
   - The passphrase stops being part of the S3 setup only: it becomes a backup setting of its own, which a tenant must have before anyone turns on backups by mail.
   - With S3 set up, it is the same passphrase.
   - **It is never stored in the database.** It lives in the settings file outside the DB and the backup directory ([ADR-053](./053-off-site-backups-to-s3.md)), so it never ends up inside the backups it protects.
+  - **Removing off-site storage keeps the passphrase.** *Remove* clears the bucket only (endpoint, bucket name, region, keys). The passphrase and its `k<N>` stay in the same settings file, so backups by mail keep working.
+  - **The passphrase gets its own place in the settings**, where it can be set, changed or cleared. Changing it raises `k<N>`; clearing it is refused while anyone has backups by mail on. Mailed files carry `k<N>` in their names, as bucket copies do.
   - The mail says how to restore: *Pulihkan dari berkas* accepts the `.age` file and asks for the passphrase (ADR-057 section 7).
 - **Cadence:**
   - *daily* and *weekly* send the tenant's newest `scheduled` or `manual` backup, and only when it differs from the last one mailed to this user. Unchanged data sends nothing.
