@@ -63,7 +63,8 @@ How the run is numbered is up to each implementation.
 - `GET /api/backups` returns `{items, offsite_state, last_backup_at?}`. Each item is `{name, kind, taken_at, format_version, size_bytes, location}`, where `location` is `server` or `server_and_offsite`. The app may add fields of its own, such as Uruni's `can_restore`.
 - `GET /api/offsite/backups` returns `{items:[{name, kind, taken_at, size_bytes, current_passphrase}]}`, one row per backup at its highest key generation. **`name` is the plain backup name: the server strips `k<N>`, never the client.**
 - `GET /api/offsite/status` returns `{running, pending, button?, last_offsite_at?, failure?}`. It is read from memory and is cheap enough to poll.
-- **Every timestamp on the wire is UTC** in one fixed form (`...Z`). The client formats it in the viewer's zone: the fund's zone in Uruni, the member's zone in a multi-user app.
+- **Every timestamp on the wire is UTC** in one fixed form (`...Z`). **On the backup routes it is whole seconds**, `2006-01-02T15:04:05Z` (ruled 2026-12-24): `taken_at`, `last_backup_at` and the off-site status times, whatever precision an app stores. An app's other routes pick their own precision. The client formats it in the viewer's zone: the fund's zone in Uruni, the member's zone in a multi-user app.
+- **Environment variables carry the app's prefix**, every shared one included (ruled 2026-12-24): `URUNI_`, `AFLOAT_`, `BALANCES_`. Balances, whose variables have none today, prefixes all of them in one breaking upgrade, `SMTP_*` included; when, and how old names are met, is its own ADR's call.
 - **Error codes:** each app keeps its own house style for case. This ADR names the cases, not the spelling:
   - the write failed;
   - the backup is too large;
