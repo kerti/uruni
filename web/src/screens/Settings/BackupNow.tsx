@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { WarningCircle } from '@phosphor-icons/react'
+import { FloppyDisk, WarningCircle } from '@phosphor-icons/react'
 
 import ErrorState from '@/components/states/ErrorState'
 import { Button } from '@/components/ui/button'
@@ -70,12 +70,12 @@ export default function BackupNow({ onPressed }: { onPressed: () => void }) {
     <>
       <Button
         type="button"
-        variant="outline"
         size="lg"
-        className="w-full justify-center"
+        className="w-full justify-center gap-2"
         disabled={state.status === 'loading'}
         onClick={() => void run(press)}
       >
+        <FloppyDisk aria-hidden="true" />
         {text.backupNow}
       </Button>
       {state.status === 'error' && state.error && <ErrorState error={state.error} onRetry={() => void run(press)} />}

@@ -98,7 +98,9 @@ Top to bottom:
    - actions: *Unduh* (hidden for a bucket-only row) and *Pulihkan* with `ArrowCounterClockwise`.
 
    The restore confirm **replaces** the dialog and never stacks on it.
-6. **Pulihkan dari berkas** (outline, last).
+6. **Pulihkan dari berkas** (outline, last). The label is each app's own word for "a file you upload": Uruni says *Pulihkan dari file*, its copy's word throughout.
+
+**Uruni's extra controls.** *Kembalikan data sebelumnya* (section 7, shown only while the last restore can be undone) sits right under the status and failure lines, above the list. *Unduh cadangan* (a fresh full export) sits at the bottom, just before *Pulihkan dari file*. A backup from an older format says so only in its detail dialog, in a *Versi* row; the list row's second line stays kind and where.
 
 The place a backup lives is never labelled "Lokasi" (in Uruni that word means a money location). The copy has no em dash.
 

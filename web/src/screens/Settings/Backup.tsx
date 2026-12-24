@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import SubsectionLabel from '@/components/SubsectionLabel'
 import SectionLabel from '@/components/SectionLabel'
 import { ArrowCounterClockwise, Cloud, CloudCheck, DownloadSimple, HardDrives } from '@phosphor-icons/react'
@@ -36,9 +37,13 @@ const text = copy.settings.backup
 /** The rows of GET /api/backups: the card reads the list; the off-site word the wrapper also carries
  * is read from GET /api/offsite and /api/offsite/status here (the card's redesign is #1001). The undo
  * offer the same answer carries goes to `onUndo`, so the card can show its button. */
-async function listStoredItems(onUndo: (undo: UndoOffer | null) => void): Promise<StoredBackup[]> {
+async function listStoredItems(
+  onUndo: (undo: UndoOffer | null) => void,
+  onLast: (lastBackupAt: string | null) => void,
+): Promise<StoredBackup[]> {
   const list = await listStoredBackups()
   onUndo(list.undo ?? null)
+  onLast(list.last_backup_at ?? null)
   return list.items
 }
 
@@ -69,10 +74,26 @@ export default function Backup() {
         <p className="text-sm text-muted-foreground">{text.body}</p>
       </div>
 
-      <Button type="button" variant="outline" size="lg" className="w-full justify-center gap-2" onClick={() => setAsking(true)}>
-        <DownloadSimple aria-hidden="true" />
-        {text.download}
-      </Button>
+      <BackupNow onPressed={() => setPressed((n) => n + 1)} />
+
+      <BackupList
+        refreshKey={pressed}
+        onUndo={setUndo}
+        afterStatus={undo && <UndoRestore undo={undo} />}
+        onRestore={(row) =>
+          row.location === 'offsite'
+            ? restoreDialogRef.current?.openForOffsiteBackup(row.name)
+            : restoreDialogRef.current?.openForStoredBackup(row.name)
+        }
+      />
+
+      <div className="flex flex-col gap-3">
+        <Button type="button" variant="outline" size="lg" className="w-full justify-center gap-2" onClick={() => setAsking(true)}>
+          <DownloadSimple aria-hidden="true" />
+          {text.download}
+        </Button>
+        <RestoreDialog ref={restoreDialogRef} />
+      </div>
 
       <PasswordDialog
         open={asking}
@@ -82,22 +103,6 @@ export default function Backup() {
         busyLabel={text.downloading}
         onConfirm={downloadBackup}
         onClose={() => setAsking(false)}
-      />
-
-      <BackupNow onPressed={() => setPressed((n) => n + 1)} />
-
-      <RestoreDialog ref={restoreDialogRef} />
-
-      {undo && <UndoRestore undo={undo} />}
-
-      <BackupList
-        refreshKey={pressed}
-        onUndo={setUndo}
-        onRestore={(row) =>
-          row.location === 'offsite'
-            ? restoreDialogRef.current?.openForOffsiteBackup(row.name)
-            : restoreDialogRef.current?.openForStoredBackup(row.name)
-        }
       />
     </section>
   )
@@ -121,12 +126,17 @@ export default function Backup() {
 function BackupList({
   onRestore,
   onUndo,
+  afterStatus,
   refreshKey,
 }: {
   onRestore: (row: BackupRow) => void
   onUndo: (undo: UndoOffer | null) => void
+  /** Rendered between the status lines and the list: the undo button, while it is on offer. */
+  afterStatus: ReactNode
   refreshKey: number
 }) {
+  // When the newest Harian or Manual backup was taken; undefined until the list is read.
+  const [lastBackupAt, setLastBackupAt] = useState<string | null | undefined>(undefined)
   const [settingsStatus, setSettingsStatus] = useState<OffsiteSettings['status']>('off')
   const [status, setStatus] = useState<OffsiteStatus | null>(null)
   const [localState, localRun] = useApi<StoredBackup[]>()
@@ -138,7 +148,7 @@ function BackupList({
 
   useEffect(() => {
     // After a press the list is read again in place, so the rows do not blink to "Memuat".
-    void localRun(() => listStoredItems(onUndo), { silent: refreshKey > 0 || ended > 0 })
+    void localRun(() => listStoredItems(onUndo, setLastBackupAt), { silent: refreshKey > 0 || ended > 0 })
   }, [localRun, onUndo, refreshKey, ended])
 
   useEffect(() => {
@@ -192,78 +202,83 @@ function BackupList({
   const rows = localState.status === 'success' && localState.data ? mergeBackups(localState.data, bucketRows) : []
 
   return (
-    <div className="flex flex-col gap-2 border-t border-border pt-3">
-      {settingsStatus !== 'off' && (
-        <div className="flex flex-col gap-1">
-          <SubsectionLabel>{text.offsiteLabel}</SubsectionLabel>
-          {settingsStatus === 'needs_attention' ? (
-            <p className="text-sm text-attention-text">{copy.common.errors.offsite_not_configured}</p>
-          ) : (
-            status &&
-            (status.failure ? (
-              <p className="text-sm text-attention-text">
-                {text.offsiteFailing(formatOffsiteTime(status.failure.since))} {runCategoryText(status.failure.category)}
-              </p>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                {status.last_offsite_at ? text.offsiteSent(formatOffsiteTime(status.last_offsite_at)) : text.offsiteNone}
-              </p>
-            ))
-          )}
-          {bucketLoading && <p className="text-sm text-muted-foreground">{text.offsiteListLoading}</p>}
-          {bucketError && (
-            <p className="text-sm text-attention-text">
-              {text.offsiteListFailed} {listCategoryText(bucketError.category)}
-            </p>
-          )}
-        </div>
-      )}
-
+    <>
       <div className="flex flex-col gap-1">
-        <SubsectionLabel>{text.autoHeading}</SubsectionLabel>
-        <p className="text-sm text-muted-foreground">{text.autoBody}</p>
+        {lastBackupAt !== undefined && (
+          <p className="text-sm text-muted-foreground">
+            {lastBackupAt ? text.lastBackup(formatOffsiteTime(lastBackupAt)) : text.lastBackupNone}
+          </p>
+        )}
+        {settingsStatus === 'ready' && status && (
+          <p className="text-sm text-muted-foreground">
+            {status.last_offsite_at ? text.offsiteLast(formatOffsiteTime(status.last_offsite_at)) : text.offsiteLastNone}
+          </p>
+        )}
+        {settingsStatus === 'needs_attention' && <p className="text-sm text-attention-text">{copy.common.errors.offsite_not_configured}</p>}
+        {settingsStatus === 'ready' && status?.failure && (
+          <p className="text-sm text-attention-text">
+            {text.offsiteFailing(formatOffsiteTime(status.failure.since))} {runCategoryText(status.failure.category)}
+          </p>
+        )}
+        {bucketLoading && <p className="text-sm text-muted-foreground">{text.offsiteListLoading}</p>}
+        {bucketError && (
+          <p className="text-sm text-attention-text">
+            {text.offsiteListFailed} {listCategoryText(bucketError.category)}
+          </p>
+        )}
       </div>
 
-      {localState.status === 'idle' || localState.status === 'loading' ? (
-        <Loading />
-      ) : localState.status === 'error' || !localState.data ? (
-        localState.error && <ErrorState error={localState.error} onRetry={() => void localRun(() => listStoredItems(onUndo))} />
-      ) : rows.length === 0 ? (
-        !bucketLoading && <p className="text-muted-foreground">{text.empty}</p>
-      ) : (
-        <ul className="flex flex-col gap-2">
-          {rows.map((row) => (
-            <li key={`${row.location === 'offsite' ? 'bucket' : 'server'}:${row.name}`}>
-              <button type="button" onClick={() => setDetail(row)} className={`flex items-center justify-between gap-3 ${tappableCard}`}>
-                <span className="flex min-w-0 flex-col gap-0.5">
-                  <span className="sr-only">{text.rowVerb}</span> <span>{formatOffsiteTime(row.taken_at)}</span>
-                  <span className="text-sm text-muted-foreground">
-                    {text.rowMeta([kindLabel(row.kind), text.rowWhere[row.location], ...(row.is_current_format ? [] : [text.olderFormat])])}
-                  </span>
-                </span>
-                <LocationIcon location={row.location} />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
+      {afterStatus}
 
-      <BackupDetailDialog
-        row={detail}
-        onClose={() => setDetail(null)}
-        onRestore={(row) => {
-          handoff.current = row
-          setDetail(null)
-        }}
-        onCloseAutoFocus={(event) => {
-          const next = handoff.current
-          if (next === null) return
-          handoff.current = null
-          event.preventDefault()
-          onRestore(next)
-        }}
-      />
-    </div>
+      <div className="flex flex-col gap-2 border-t border-border pt-3">
+        <div className="flex flex-col gap-1">
+          <SubsectionLabel>{text.autoHeading}</SubsectionLabel>
+          <p className="text-sm text-muted-foreground">{text.autoBody}</p>
+        </div>
+
+        {localState.status === 'idle' || localState.status === 'loading' ? (
+          <Loading />
+        ) : localState.status === 'error' || !localState.data ? (
+          localState.error && (
+            <ErrorState error={localState.error} onRetry={() => void localRun(() => listStoredItems(onUndo, setLastBackupAt))} />
+          )
+        ) : rows.length === 0 ? (
+          !bucketLoading && <p className="text-muted-foreground">{text.empty}</p>
+        ) : (
+          <ul className="flex flex-col gap-2">
+            {rows.map((row) => (
+              <li key={`${row.location === 'offsite' ? 'bucket' : 'server'}:${row.name}`}>
+                <button type="button" onClick={() => setDetail(row)} className={`flex items-center justify-between gap-3 ${tappableCard}`}>
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span className="sr-only">{text.rowVerb}</span> <span>{formatOffsiteTime(row.taken_at)}</span>
+                    <span className="text-sm text-muted-foreground">
+                      {text.rowMeta([kindLabel(row.kind), text.rowWhere[row.location]])}
+                    </span>
+                  </span>
+                  <LocationIcon location={row.location} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+
+        <BackupDetailDialog
+          row={detail}
+          onClose={() => setDetail(null)}
+          onRestore={(row) => {
+            handoff.current = row
+            setDetail(null)
+          }}
+          onCloseAutoFocus={(event) => {
+            const next = handoff.current
+            if (next === null) return
+            handoff.current = null
+            event.preventDefault()
+            onRestore(next)
+          }}
+        />
+      </div>
+    </>
   )
 }
 
@@ -375,9 +390,9 @@ function BackupDetailDialog({
                 { label: text.detailKind, value: kindLabel(row.kind) },
                 { label: text.detailSize, value: formatBytes(row.size_bytes) },
                 { label: text.detailStored, value: text.detailWhere[row.location] },
+                ...(row.is_current_format ? [] : [{ label: text.detailVersion, value: text.olderFormat }]),
               ]}
             />
-            {!row.is_current_format && <p className="text-sm text-muted-foreground">{text.olderFormat}</p>}
             {asking && row.location !== 'offsite' ? (
               <PasswordAsk
                 id="backup-download-password"

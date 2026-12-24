@@ -365,6 +365,7 @@ describe('Settings backup card - the one list', () => {
     expect(within(dialog).getByText(text.detailKind).nextSibling).toHaveTextContent(text.kindScheduled)
     expect(within(dialog).getByText(text.detailSize).nextSibling).toHaveTextContent('50 KB')
     expect(within(dialog).getByText(text.detailStored).nextSibling).toHaveTextContent(text.detailWhere.server)
+    expect(within(dialog).queryByText(text.detailVersion)).toBeNull()
     expect(within(dialog).getByRole('button', { name: text.detailRestore })).toBeInTheDocument()
     expect(within(dialog).getByRole('button', { name: text.detailDownload })).toBeInTheDocument()
   })
@@ -375,9 +376,10 @@ describe('Settings backup card - the one list', () => {
     render(<Backup />)
 
     const row = await rowButton('2026-01-01')
-    expect(within(row).getByText(new RegExp(text.olderFormat))).toBeInTheDocument()
+    expect(within(row).queryByText(new RegExp(text.olderFormat))).toBeNull()
     await user.click(row)
     const dialog = await detailDialog()
+    expect(within(dialog).getByText(text.detailVersion).nextSibling).toHaveTextContent(text.olderFormat)
     // An older-format row is never offered for restore (ADR-012), but stays downloadable.
     expect(within(dialog).queryByRole('button', { name: text.detailRestore })).toBeNull()
     expect(within(dialog).getByRole('button', { name: text.detailDownload })).toBeInTheDocument()
@@ -389,7 +391,7 @@ describe('Settings backup card - the one list', () => {
     render(<Backup />)
 
     const row = await rowButton('2026-09-30')
-    expect(within(row).getByText(new RegExp(text.olderFormat))).toBeInTheDocument()
+    expect(within(row).queryByText(new RegExp(text.olderFormat))).toBeNull()
     await user.click(row)
     expect(within(await detailDialog()).getByRole('button', { name: text.detailRestore })).toBeInTheDocument()
   })
@@ -483,6 +485,44 @@ describe('Settings backup card - the one list', () => {
   })
 })
 
+describe('Settings backup card - order and status', () => {
+  it('stacks Cadangkan sekarang, the status, the undo, the list, then Unduh cadangan and Pulihkan dari file', async () => {
+    stubFetch({
+      list: () =>
+        jsonResponse({ ...listBody([], { name: 'x.zip', restored_at: '2026-12-01T06:42:00Z' }), last_backup_at: '2026-12-24T10:59:00Z' }),
+    })
+    render(<Backup />)
+    const now = await screen.findByRole('button', { name: text.backupNow })
+    const last = await screen.findByText(text.lastBackup(formatOffsiteTime('2026-12-24T10:59:00Z')))
+    const undo = await screen.findByRole('button', { name: text.undoButton })
+    const list = screen.getByText(text.autoHeading)
+    const download = screen.getByRole('button', { name: text.download })
+    const restore = screen.getByRole('button', { name: text.restoreLabel })
+    const nodes = [now, last, undo, list, download, restore]
+    nodes.slice(1).forEach((node, i) => expect(nodes[i].compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy())
+    expect(now).toHaveClass('bg-primary')
+  })
+
+  it('says there is no backup yet, and no off-site line without off-site storage', async () => {
+    stubFetch({})
+    render(<Backup />)
+    expect(await screen.findByText(text.lastBackupNone)).toBeInTheDocument()
+    expect(screen.queryByText(/^Di luar server: /)).toBeNull()
+  })
+
+  it('names the newest backup in the fund zone, and the off-site line beneath it', async () => {
+    stubFetch({
+      list: () => jsonResponse({ ...listBody([]), last_backup_at: '2026-12-24T10:59:00Z', offsite_state: 'set' }),
+      offsite: () => jsonResponse({ status: 'ready' }),
+      offsiteStatus: () => jsonResponse({ ...blankStatus, last_offsite_at: '2026-12-24T11:00:00Z' }),
+    })
+    render(<Backup />)
+    const first = await screen.findByText('Cadangan terakhir: 24 Desember 2026 pukul 17.59 WIB')
+    const second = await screen.findByText('Di luar server: 24 Desember 2026 pukul 18.00 WIB')
+    expect(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+})
+
 describe('Settings backup card - off-site line', () => {
   const ready = () => jsonResponse({ status: 'ready' })
   const status = (over: Partial<OffsiteStatus>) => () => jsonResponse({ ...blankStatus, ...over })
@@ -491,22 +531,21 @@ describe('Settings backup card - off-site line', () => {
     const fetchMock = stubFetch({})
     render(<Backup />)
     await screen.findByText(text.empty)
-    expect(screen.queryByText(text.offsiteLabel)).toBeNull()
+    expect(screen.queryByText(/^Di luar server: /)).toBeNull()
     expect(fetchMock).not.toHaveBeenCalledWith('/api/offsite/status', undefined)
   })
 
   it('says nothing has been sent yet', async () => {
     stubFetch({ offsite: ready })
     render(<Backup />)
-    expect(await screen.findByText(text.offsiteLabel)).toBeInTheDocument()
-    expect(screen.getByText(text.offsiteNone)).toBeInTheDocument()
+    expect(await screen.findByText(text.offsiteLastNone)).toBeInTheDocument()
   })
 
   it('names when the last one arrived, in the fund time zone', async () => {
     stubFetch({ offsite: ready, offsiteStatus: status({ last_offsite_at: '2026-12-01T06:42:00Z' }) })
     render(<Backup />)
-    expect(await screen.findByText(text.offsiteSent(formatOffsiteTime('2026-12-01T06:42:00Z')))).toBeInTheDocument()
-    expect(screen.getByText(/Terakhir terkirim 1 Desember 2026 pukul 13\.42 WIB\./)).toBeInTheDocument()
+    expect(await screen.findByText(text.offsiteLast(formatOffsiteTime('2026-12-01T06:42:00Z')))).toBeInTheDocument()
+    expect(screen.getByText('Di luar server: 1 Desember 2026 pukul 13.42 WIB')).toBeInTheDocument()
   })
 
   it('names since when it has failed, with the category sentence, in the attention tone', async () => {
@@ -523,7 +562,7 @@ describe('Settings backup card - off-site line', () => {
     )
     expect(line).toHaveTextContent(copy.settings.offsite.categories.access_denied)
     expect(line).toHaveClass('text-attention-text')
-    expect(screen.queryByText(/Terakhir terkirim/)).toBeNull()
+    expect(screen.getByText(/^Di luar server: 1 November 2026/)).toBeInTheDocument()
   })
 
   it('reads the status again while a run is pending, and stops once it is not', async () => {
@@ -536,8 +575,8 @@ describe('Settings backup card - off-site line', () => {
       },
     })
     render(<Backup />)
-    expect(await screen.findByText(text.offsiteNone)).toBeInTheDocument()
-    expect(await screen.findByText(/Terakhir terkirim/, undefined, { timeout: 3000 })).toBeInTheDocument()
+    expect(await screen.findByText(text.offsiteLastNone)).toBeInTheDocument()
+    expect(await screen.findByText(/^Di luar server: 1 Desember/, undefined, { timeout: 3000 })).toBeInTheDocument()
     await new Promise((resolve) => setTimeout(resolve, 1300))
     expect(reads).toBe(2)
   })
@@ -600,10 +639,10 @@ describe('Settings backup card - the bucket list', () => {
   it('puts the status line above the one list, under one label', async () => {
     stubFetch({ offsite: ready, offsiteBackups: list([item()]) })
     render(<Backup />)
-    const line = await screen.findByText(text.offsiteNone)
-    expect(screen.getAllByText(text.offsiteLabel)).toHaveLength(1)
-    const card = line.closest('div.border-t') as HTMLElement
-    expect(within(card).getByText(text.offsiteLabel)).toBeInTheDocument()
+    const line = await screen.findByText(text.offsiteLastNone)
+    expect(screen.getAllByText(text.offsiteLastNone)).toHaveLength(1)
+    const card = (await screen.findByText(text.autoHeading)).closest('div.border-t') as HTMLElement
+    expect(line.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(await within(card).findByText(shown('2026-09-30'))).toBeInTheDocument()
   })
 
@@ -685,9 +724,10 @@ describe('Settings backup card - the bucket list', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
     const old = await rowButton('2026-09-29')
-    expect(within(old).getByText(new RegExp(text.olderFormat))).toBeInTheDocument()
+    expect(within(old).queryByText(new RegExp(text.olderFormat))).toBeNull()
     await user.click(old)
     dialog = await detailDialog()
+    expect(within(dialog).getByText(text.detailVersion).nextSibling).toHaveTextContent(text.olderFormat)
     expect(within(dialog).queryByRole('button', { name: text.detailRestore })).toBeNull()
   })
 
