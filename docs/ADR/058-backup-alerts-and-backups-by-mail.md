@@ -31,7 +31,7 @@ It never carries reminders or nudges about the data, the dues, or anything else.
   - **Backup alerts**: on or off (on by default once mail is set up).
   - **Backups by mail**: off (the default), *daily* or *weekly*.
   - **Send a backup now**: always there while mail is set up, whatever the setting above.
-- **Mail state stays out of the backup.** The per-user settings and each user's "last mailed" mark live in a table of their own. That table is not in the backup file and not in the change hash, and writing it touches no row the hash reads (for example a user's `updated_at`). Otherwise every mailed backup would change the data, so the next one would always be due, and switching alerts would count as a change to the fund. After a restore, everyone's mail choices and marks are kept, not rolled back.
+- **Mail state stays out of the backup.** The per-user settings and each user's "last mailed" mark live in a table of their own. That table is not in the backup file and not in the change hash, and writing it touches no row the hash reads (for example a user's `updated_at`). Otherwise every mailed backup would change the data, so the next one would always be due, and switching alerts would count as a change to the fund. After a restore, everyone's mail choices and marks are kept, not rolled back. A command-line restore onto an instance that never held the tenant starts every member at the defaults (alerts on, backups by mail off), because there are no rows to keep.
 
 ### 3. Alerts
 Short text mails with no attachment. Each is sent once per event, in the user's language:
@@ -52,8 +52,9 @@ Short text mails with no attachment. Each is sent once per event, in the user's 
   - The mail says how to restore: *Pulihkan dari berkas* accepts the `.age` file and asks for the passphrase (ADR-057 section 7).
 - **Cadence:**
   - *daily* and *weekly* send the tenant's newest `scheduled` or `manual` backup, and only when it differs from the last one mailed to this user. Unchanged data sends nothing.
-  - *weekly* means at most one in any 7 days.
-  - *Send a backup now* sends the newest one whether it changed or not.
+  - *daily* means at most one in any 24h and *weekly* at most one in any 7 days, both measured from the user's "last mailed" instant. A mail goes out only when that window has passed **and** the backup's hash differs from the last one mailed.
+  - *Send a backup now* sends the newest one whether it changed or not, and moves both marks (the instant and the hash), so a daily mail does not follow right behind it.
+  - Changing the user's email address clears both marks: the new address gets the next due backup at once.
 - **Too big to attach.** An encrypted file over `<APP>_MAIL_MAX_ATTACHMENT_MB` (default 20) is not attached. The mail still goes out, says the backup is too big to attach, gives its size, and points to *Unduh* and off-site storage. There is no version without photos and no split into parts. A restore that silently lacks the receipts is worse than an honest "too big".
 - **The gate:**
   - Turning backups by mail on, and every *Send a backup now*, ask for the current password (a fresh sign-in for users without one), on the same throttle key as download and restore (ADR-057 section 7).
