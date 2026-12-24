@@ -11,8 +11,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import ErrorState from '@/components/states/ErrorState'
 import Loading from '@/components/states/Loading'
 import { copy } from '@/copy/id'
-import { ApiError, toApiError } from '@/lib/api'
-import { downloadBackup, downloadStoredBackup, listStoredBackups, mergeBackups } from '@/lib/backup'
+import { downloadBackup, downloadStoredBackup, listStoredBackups, mergeBackups, undoRestore } from '@/lib/backup'
 import {
   OFFSITE_POLL_MS,
   formatOffsiteTime,
@@ -25,17 +24,22 @@ import {
 import type { OffsiteBackup, OffsiteSettings, OffsiteStatus } from '@/lib/offsite'
 import { useApi } from '@/lib/useApi'
 import BackupNow from '@/screens/Settings/BackupNow'
+import PasswordAsk from '@/screens/Settings/PasswordAsk'
+import PasswordDialog from '@/screens/Settings/PasswordDialog'
 import RestoreDialog from '@/screens/Settings/RestoreDialog'
 import type { RestoreDialogHandle } from '@/screens/Settings/RestoreDialog'
-import type { BackupKind, BackupRow, StoredBackup } from '@/lib/backup'
+import type { BackupKind, BackupRow, StoredBackup, UndoOffer } from '@/lib/backup'
 import { tappableCard } from '@/components/cardClasses'
 
 const text = copy.settings.backup
 
 /** The rows of GET /api/backups: the card reads the list; the off-site word the wrapper also carries
- * is read from GET /api/offsite and /api/offsite/status here (the card's redesign is #1001). */
-async function listStoredItems(): Promise<StoredBackup[]> {
-  return (await listStoredBackups()).items
+ * is read from GET /api/offsite and /api/offsite/status here (the card's redesign is #1001). The undo
+ * offer the same answer carries goes to `onUndo`, so the card can show its button. */
+async function listStoredItems(onUndo: (undo: UndoOffer | null) => void): Promise<StoredBackup[]> {
+  const list = await listStoredBackups()
+  onUndo(list.undo ?? null)
+  return list.items
 }
 
 /**
@@ -44,20 +48,19 @@ async function listStoredItems(): Promise<StoredBackup[]> {
  * the bucket holds (#995). Separate actions, so separate pieces - the two buttons
  * first, then the list, its small heading telling it apart.
  *
- * useApi<void>() gives the top button the idle/loading/error shape every
- * other write action on this screen uses, though the call is a GET - it still
- * needs to disable itself while the zip is built and show the ErrorState a
- * failed save would.
+ * Both downloads ask the current password first (ADR-057 section 7): this one in a small dialog of its own,
+ * a stored dump's inside its detail dialog.
  */
 export default function Backup() {
-  const [state, run] = useApi<void>()
-  const busy = state.status === 'loading'
+  const [asking, setAsking] = useState(false)
   // Shared with every row's detail dialog (its Pulihkan): one RestoreDialog
   // instance runs the preview/confirm flow whether it started from a picked
   // file or a stored dump's name (see RestoreDialog.tsx).
   const restoreDialogRef = useRef<RestoreDialogHandle>(null)
   // Bumped when Cadangkan sekarang has been answered: the lists and the off-site line read again.
   const [pressed, setPressed] = useState(0)
+  // Read with the list: set while the last restore can still be undone.
+  const [undo, setUndo] = useState<UndoOffer | null>(null)
 
   return (
     <section className="flex flex-col gap-3">
@@ -66,26 +69,30 @@ export default function Backup() {
         <p className="text-sm text-muted-foreground">{text.body}</p>
       </div>
 
-      <Button
-        type="button"
-        variant="outline"
-        size="lg"
-        className="w-full justify-center gap-2"
-        disabled={busy}
-        onClick={() => void run(downloadBackup)}
-      >
+      <Button type="button" variant="outline" size="lg" className="w-full justify-center gap-2" onClick={() => setAsking(true)}>
         <DownloadSimple aria-hidden="true" />
-        {busy ? text.downloading : text.download}
+        {text.download}
       </Button>
 
-      {state.status === 'error' && state.error && <ErrorState error={state.error} onRetry={() => void run(downloadBackup)} />}
+      <PasswordDialog
+        open={asking}
+        title={text.download}
+        body={text.downloadAsk}
+        confirmLabel={text.detailDownload}
+        busyLabel={text.downloading}
+        onConfirm={downloadBackup}
+        onClose={() => setAsking(false)}
+      />
 
       <BackupNow onPressed={() => setPressed((n) => n + 1)} />
 
       <RestoreDialog ref={restoreDialogRef} />
 
+      {undo && <UndoRestore undo={undo} />}
+
       <BackupList
         refreshKey={pressed}
+        onUndo={setUndo}
         onRestore={(row) =>
           row.location === 'offsite'
             ? restoreDialogRef.current?.openForOffsiteBackup(row.name)
@@ -111,7 +118,15 @@ export default function Backup() {
  * "di luar" follows the upload); a failed status read hides the line rather than
  * adding an error to a card about something else.
  */
-function BackupList({ onRestore, refreshKey }: { onRestore: (row: BackupRow) => void; refreshKey: number }) {
+function BackupList({
+  onRestore,
+  onUndo,
+  refreshKey,
+}: {
+  onRestore: (row: BackupRow) => void
+  onUndo: (undo: UndoOffer | null) => void
+  refreshKey: number
+}) {
   const [settingsStatus, setSettingsStatus] = useState<OffsiteSettings['status']>('off')
   const [status, setStatus] = useState<OffsiteStatus | null>(null)
   const [localState, localRun] = useApi<StoredBackup[]>()
@@ -123,8 +138,8 @@ function BackupList({ onRestore, refreshKey }: { onRestore: (row: BackupRow) => 
 
   useEffect(() => {
     // After a press the list is read again in place, so the rows do not blink to "Memuat".
-    void localRun(listStoredItems, { silent: refreshKey > 0 || ended > 0 })
-  }, [localRun, refreshKey, ended])
+    void localRun(() => listStoredItems(onUndo), { silent: refreshKey > 0 || ended > 0 })
+  }, [localRun, onUndo, refreshKey, ended])
 
   useEffect(() => {
     let alive = true
@@ -212,7 +227,7 @@ function BackupList({ onRestore, refreshKey }: { onRestore: (row: BackupRow) => 
       {localState.status === 'idle' || localState.status === 'loading' ? (
         <Loading />
       ) : localState.status === 'error' || !localState.data ? (
-        localState.error && <ErrorState error={localState.error} onRetry={() => void localRun(listStoredItems)} />
+        localState.error && <ErrorState error={localState.error} onRetry={() => void localRun(() => listStoredItems(onUndo))} />
       ) : rows.length === 0 ? (
         !bucketLoading && <p className="text-muted-foreground">{text.empty}</p>
       ) : (
@@ -249,6 +264,37 @@ function BackupList({ onRestore, refreshKey }: { onRestore: (row: BackupRow) => 
         }}
       />
     </div>
+  )
+}
+
+/**
+ * Kembalikan data sebelumnya (ADR-057 section 7): present only while the last restore can still be
+ * undone, which the server decides (the fund still equals what that restore loaded). The password
+ * is the confirm. Like any restore it signs everyone out, so on success the page reloads to the
+ * sign-in screen, as RestoreDialog does.
+ */
+function UndoRestore({ undo }: { undo: UndoOffer }) {
+  const [asking, setAsking] = useState(false)
+  return (
+    <>
+      <Button type="button" variant="outline" size="lg" className="w-full justify-center gap-2" onClick={() => setAsking(true)}>
+        <ArrowCounterClockwise aria-hidden="true" />
+        {text.undoButton}
+      </Button>
+      <PasswordDialog
+        open={asking}
+        title={text.undoHeading}
+        body={text.undoBody(formatOffsiteTime(undo.restored_at))}
+        confirmLabel={text.undoConfirm}
+        busyLabel={text.undoConfirming}
+        onConfirm={async (password) => {
+          await undoRestore(password)
+          // Every session is gone now, this one included: a full reload lands on the sign-in.
+          window.location.reload()
+        }}
+        onClose={() => setAsking(false)}
+      />
+    </>
   )
 }
 
@@ -303,27 +349,16 @@ function BackupDetailDialog({
   onRestore: (row: BackupRow) => void
   onCloseAutoFocus: (event: Event) => void
 }) {
-  const [downloadError, setDownloadError] = useState<ApiError | undefined>(undefined)
-  const [downloading, setDownloading] = useState(false)
-
-  async function handleDownload(name: string) {
-    setDownloadError(undefined)
-    setDownloading(true)
-    try {
-      await downloadStoredBackup(name)
-    } catch (err) {
-      setDownloadError(toApiError(err))
-    } finally {
-      setDownloading(false)
-    }
-  }
+  // Unduh asks the current password right here, in this dialog (ADR-057 section 7): the actions step
+  // aside for the field, and a second dialog never opens over this one (ADR-032).
+  const [asking, setAsking] = useState(false)
 
   return (
     <Dialog
       open={row !== null}
       onOpenChange={(next) => {
         if (!next) {
-          setDownloadError(undefined)
+          setAsking(false)
           onClose()
         }
       }}
@@ -343,25 +378,31 @@ function BackupDetailDialog({
               ]}
             />
             {!row.is_current_format && <p className="text-sm text-muted-foreground">{text.olderFormat}</p>}
-            <DetailActions
-              actions={[
-                ...(row.can_restore
-                  ? [{ key: 'restore', label: text.detailRestore, icon: ArrowCounterClockwise, onClick: () => onRestore(row) }]
-                  : []),
-                ...(row.location !== 'offsite'
-                  ? [
-                      {
-                        key: 'download',
-                        label: text.detailDownload,
-                        icon: DownloadSimple,
-                        disabled: downloading,
-                        onClick: () => void handleDownload(row.name),
-                      },
-                    ]
-                  : []),
-              ]}
-            />
-            {downloadError && <ErrorState error={downloadError} />}
+            {asking && row.location !== 'offsite' ? (
+              <PasswordAsk
+                id="backup-download-password"
+                hint={text.downloadAsk}
+                confirmLabel={text.detailDownload}
+                busyLabel={text.downloading}
+                cancelLabel={copy.common.back}
+                onSubmit={async (password) => {
+                  await downloadStoredBackup(row.name, password)
+                  setAsking(false)
+                }}
+                onCancel={() => setAsking(false)}
+              />
+            ) : (
+              <DetailActions
+                actions={[
+                  ...(row.can_restore
+                    ? [{ key: 'restore', label: text.detailRestore, icon: ArrowCounterClockwise, onClick: () => onRestore(row) }]
+                    : []),
+                  ...(row.location !== 'offsite'
+                    ? [{ key: 'download', label: text.detailDownload, icon: DownloadSimple, onClick: () => setAsking(true) }]
+                    : []),
+                ]}
+              />
+            )}
           </div>
         )}
       </DialogContent>

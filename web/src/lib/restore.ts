@@ -92,6 +92,6 @@ export function confirmRestore(token: string, password: string): Promise<void> {
   return apiFetch<void>('/api/restore/confirm', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token, password }),
+    body: JSON.stringify({ token, current_password: password }),
   })
 }

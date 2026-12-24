@@ -88,14 +88,14 @@ func TestBackupDownloadOutlivesTheServersWriteTimeout(t *testing.T) {
 		}
 	}
 
-	resp, err := noKeepAliveClient().Get(srv.URL + "/api/backup")
+	resp, err := noKeepAliveClient().Post(srv.URL+"/api/backup", "application/json", strings.NewReader(`{"current_password":"`+fixturePassword+`"}`))
 	if err != nil {
-		t.Fatalf("GET /api/backup past the base WriteTimeout = %v, want the response", err)
+		t.Fatalf("POST /api/backup past the base WriteTimeout = %v, want the response", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil || resp.StatusCode != http.StatusOK || len(body) == 0 {
-		t.Fatalf("GET /api/backup past the base WriteTimeout = %d, %d bytes, err %v; want 200 and a zip", resp.StatusCode, len(body), err)
+		t.Fatalf("POST /api/backup past the base WriteTimeout = %d, %d bytes, err %v; want 200 and a zip", resp.StatusCode, len(body), err)
 	}
 }
 

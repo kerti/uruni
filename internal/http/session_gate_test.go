@@ -92,14 +92,15 @@ var gatedRoutes = []struct {
 	{http.MethodPost, "/api/reimbursements/1/receipts"},
 	{http.MethodGet, "/api/receipts/1"},
 	{http.MethodDelete, "/api/receipts/1"},
-	{http.MethodGet, "/api/backup"},
+	{http.MethodPost, "/api/backup"},
 	{http.MethodGet, "/api/backups"},
 	{http.MethodPost, "/api/backups"},
-	{http.MethodGet, "/api/backups/uruni-20260930-140501-daily-fv1-3f9a2c8e10b4.zip"},
+	{http.MethodPost, "/api/backups/uruni-20260930-140501-daily-fv1-3f9a2c8e10b4.zip"},
 	{http.MethodPost, "/api/restore/inspect"},
 	{http.MethodPost, "/api/restore/inspect-stored/uruni-20260930-140501-daily-fv1-3f9a2c8e10b4.zip"},
 	{http.MethodPost, "/api/restore/inspect-offsite/uruni-20260930-140501-daily-fv1-3f9a2c8e10b4.zip"},
 	{http.MethodPost, "/api/restore/confirm"},
+	{http.MethodPost, "/api/restore/undo"},
 }
 
 // TestEveryGatedRouteReturns401WithNoSession is the DoD's first line: every

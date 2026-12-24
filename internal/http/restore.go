@@ -47,7 +47,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/kerti/uruni/internal/auth"
 	"github.com/kerti/uruni/internal/backup"
 	"github.com/kerti/uruni/internal/offsite"
 )
@@ -450,68 +449,43 @@ func writeRestoreParseError(w http.ResponseWriter, logger interface {
 
 // restoreConfirmRequest is POST /api/restore/confirm's body: the token
 // inspect handed back, and the treasurer's current password (ADR-012: this
-// checks the CURRENT password, never anything decoded out of the file).
+// checks the CURRENT password, never anything decoded out of the file). The field
+// is current_password, as on every route that re-asks it (ADR-057 section 7).
 type restoreConfirmRequest struct {
-	Token    string `json:"token"`
-	Password string `json:"password"`
+	Token           string `json:"token"`
+	CurrentPassword string `json:"current_password"`
 }
 
 // confirmRestore is POST /api/restore/confirm: verify the current password,
 // take the staged upload, and restore. It is the one route that can discard
 // the live database's history in favour of a file's.
 //
-// The password check is rate-limited through the loginLimiter POST /api/login
-// uses, under its own key prefix, so this route cannot be used to brute-force
-// the password just because it sits behind a different path.
+// The password check is confirmCurrentPassword, the one every re-ask shares (the
+// downloads, the undo, the off-site changes, the login changes): one rate-limit
+// budget, so this route cannot be used to brute-force the password through a
+// different path, and a wrong or empty password is wrong_current_password.
 func (a *api) confirmRestore(w http.ResponseWriter, r *http.Request) {
 	var req restoreConfirmRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-
-	users, err := a.queries.ListUsers(r.Context())
-	if err != nil {
-		a.log(r).Error("listing the live user for restore confirm", "error", err)
-		writeAPIError(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
+	if !a.confirmCurrentPassword(w, r, "restore_confirm_refused", req.CurrentPassword) {
 		return
 	}
-	if len(users) != 1 {
-		// ADR-030 decision 2: exactly one account exists for the life of a v1
-		// instance. Zero here would mean confirming a restore before register/setup
-		// ran, which sessionRequired makes unreachable.
-		a.log(r).Error("restore confirm: unexpected user count", "count", len(users))
-		writeAPIError(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
-		return
-	}
-
-	// Reserved before the password is verified, as in login.go (#495): the
-	// attempt counts while in flight. Kept for a wrong password, handed back for
-	// anything that was not a guess.
-	ip := "restore-ip:" + a.clientNetwork(r)
-	reservation, ok := a.loginLimiter.reserve(ip)
-	if !ok {
-		a.securityEvent(r, slog.LevelWarn, "restore_confirm_refused", "reason", "locked_out")
-		writeAPIError(w, http.StatusTooManyRequests, "too_many_requests", "Too many attempts. Try again later.")
-		return
-	}
-	if _, err := a.auth.Authenticate(r.Context(), users[0].Email, req.Password); err != nil {
-		if errors.Is(err, auth.ErrInvalidCredentials) {
-			a.securityEvent(r, slog.LevelWarn, "restore_confirm_refused", "reason", "wrong_password")
-		} else {
-			reservation.release()
-		}
-		writeError(w, a.log(r), err)
-		return
-	}
-	a.loginLimiter.reset(ip)
 
 	parsed, ok := a.restoreStage.take(req.Token)
 	if !ok {
 		writeAPIError(w, http.StatusGone, "restore_upload_expired", "This upload has expired. Upload the backup again.")
 		return
 	}
+	a.finishRestore(w, r, parsed)
+}
 
-	// take() handed this handler sole ownership of parsed.StagingPath, so it
+// finishRestore is what every restore route does once the password is proven and
+// parsed names a staged, validated zip: restore it, remove the staging file,
+// destroy this session and answer. The caller hands over parsed.StagingPath.
+func (a *api) finishRestore(w http.ResponseWriter, r *http.Request, parsed backup.ParsedUpload) {
+	// The caller handed this function sole ownership of parsed.StagingPath, so it
 	// must remove it once backup.Restore has read it, on success and failure
 	// alike: nothing could still confirm with this token.
 	restoreErr := backup.Restore(r.Context(), backup.RestoreParams{

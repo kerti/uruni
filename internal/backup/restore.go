@@ -606,11 +606,23 @@ type RestoreParams struct {
 // that dump refuses the restore; an old dump it could not prune afterward is
 // logged on p.Logger and the restore goes on.
 func Restore(ctx context.Context, p RestoreParams) error {
-	if _, err := WritePreRestoreDump(ctx, p.DB, p.UploadsDir, p.BackupDir, p.Now, p.Logger); err != nil {
+	preRestore, err := WritePreRestoreDump(ctx, p.DB, p.UploadsDir, p.BackupDir, p.Now, p.Logger)
+	if err != nil {
 		return fmt.Errorf("backup: writing the safety-net dump: %w", err)
 	}
-	_, err := restoreCore(ctx, p.DB, p.UploadsDir, p.Parsed, keepLiveUser)
-	return err
+	if _, err := restoreCore(ctx, p.DB, p.UploadsDir, p.Parsed, keepLiveUser); err != nil {
+		return err
+	}
+	// The restore is committed: offer to undo it (undo.go). The offer is a
+	// convenience, so a failure to write it never reports the restore as failed;
+	// the old record, which can no longer hold, goes with it.
+	if err := recordUndo(ctx, readDocumentFrom(p.DB), p.UploadsDir, p.BackupDir, preRestore, p.Now); err != nil {
+		p.Logger.Warn("backup: could not record the undo offer for this restore", "error", err)
+		if rmErr := removeUndoRecord(p.BackupDir); rmErr != nil {
+			p.Logger.Warn("backup: could not clear the previous undo offer", "error", rmErr)
+		}
+	}
+	return nil
 }
 
 // CheckRebuildLogin is the read-only half of RestoreForRebuild's login rule,

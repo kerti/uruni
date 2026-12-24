@@ -295,7 +295,7 @@ func TestDownloadBackupNamesTheZipWithTheFundsDate(t *testing.T) {
 			r := authedRouterAt(t, testStoreDB(t), fixedClock(tc.now))
 			setUpFund(t, r)
 			setFundZone(t, r, tc.zone)
-			rec := getBackup(t, r)
+			rec := postBackup(t, r)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("GET /api/backup = %d", rec.Code)
 			}

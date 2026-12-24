@@ -246,7 +246,7 @@ func (a *api) saveOffsite(w http.ResponseWriter, r *http.Request) {
 	passphraseChanged := next.Passphrase != cur.Passphrase
 	guarded := next.Endpoint != cur.Endpoint || next.AccessKey != cur.AccessKey ||
 		next.SecretKey != cur.SecretKey || passphraseChanged
-	if guarded && !a.confirmCurrentPassword(w, r, "offsite", req.CurrentPassword) {
+	if guarded && !a.confirmCurrentPassword(w, r, "offsite_change_refused", req.CurrentPassword) {
 		return
 	}
 
@@ -314,7 +314,7 @@ func (a *api) removeOffsite(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if !a.confirmCurrentPassword(w, r, "offsite", req.CurrentPassword) {
+	if !a.confirmCurrentPassword(w, r, "offsite_change_refused", req.CurrentPassword) {
 		return
 	}
 
@@ -423,18 +423,19 @@ func (l ctxLock) lock(ctx context.Context) error {
 
 func (l ctxLock) unlock() { <-l }
 
-// confirmCurrentPassword is the password re-ask every guarded off-site change
-// makes, with the mechanics of the two login changes (user.go credentialChange):
+// confirmCurrentPassword is the password re-ask every guarded off-site change, both
+// backup downloads, the undo and the restore confirm make, with the mechanics of the
+// two login changes (user.go credentialChange):
 // the same rate-limit keys, so guessing the password through email, password and
 // off-site changes spends one budget; the attempt reserved before the check, kept
 // for a wrong password and handed back for anything that was not a guess; the
 // network key cleared on success. It answers and returns false on any failure.
 // Unlike a login change it keeps every session as it is: nothing about the
 // credential changed.
-func (a *api) confirmCurrentPassword(w http.ResponseWriter, r *http.Request, what, password string) bool {
+func (a *api) confirmCurrentPassword(w http.ResponseWriter, r *http.Request, refusedEvent, password string) bool {
 	userID := a.sessionManager.GetInt64(r.Context(), sessionKeyUserID)
 	if userID == 0 {
-		a.log(r).Error("password check without a session identity", "what", what)
+		a.log(r).Error("password check without a session identity", "event", refusedEvent)
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
 		return false
 	}
@@ -444,13 +445,13 @@ func (a *api) confirmCurrentPassword(w http.ResponseWriter, r *http.Request, wha
 		keyRule{key: userKey(userID), rule: limitRule{limit: loginIdentifierCeiling, window: loginIdentifierCeilingWindow}},
 	)
 	if !ok {
-		a.securityEvent(r, slog.LevelWarn, what+"_change_refused", "reason", "locked_out")
+		a.securityEvent(r, slog.LevelWarn, refusedEvent, "reason", "locked_out")
 		writeAPIError(w, http.StatusTooManyRequests, "too_many_requests", "Too many attempts. Try again later.")
 		return false
 	}
 	if err := a.auth.VerifyCurrentPassword(r.Context(), userID, password); err != nil {
 		if errors.Is(err, auth.ErrWrongCurrentPassword) {
-			a.securityEvent(r, slog.LevelWarn, what+"_change_refused", "reason", "wrong_password")
+			a.securityEvent(r, slog.LevelWarn, refusedEvent, "reason", "wrong_password")
 		} else {
 			reservation.release()
 		}

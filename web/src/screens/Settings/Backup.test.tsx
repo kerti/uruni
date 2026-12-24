@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DemoMode } from '@/lib/demoMode'
 
@@ -10,7 +10,7 @@ import { cardName } from '@/test/card'
 import { formatIsoDate, resetFundTimeZone, setFundTimeZone } from '@/lib/dates'
 import { formatOffsiteTime } from '@/lib/offsite'
 import { todayISODate } from '@/lib/dates'
-import type { StoredBackup, StoredBackupList } from '@/lib/backup'
+import type { StoredBackup, StoredBackupList, UndoOffer } from '@/lib/backup'
 import type { OffsiteBackup } from '@/lib/offsite'
 import type { OffsiteStatus } from '@/lib/offsite'
 import type { RestoreInspectResult } from '@/lib/restore'
@@ -30,9 +30,20 @@ const stagedPreview = {
   preview: { date: '2026-09-30', total: 1_000_000, funds: [{ fund_id: 1, name: 'Kas RT 05', status: 'kept', transactions_lost: 0 }] },
 } satisfies RestoreInspectResult
 
+let reloadMock: ReturnType<typeof vi.fn>
+
+beforeEach(() => {
+  reloadMock = vi.fn()
+  Object.defineProperty(window, 'location', { configurable: true, value: { ...window.location, reload: reloadMock } })
+})
+
 afterEach(() => {
   vi.unstubAllGlobals()
 })
+
+/** The body a download or an undo is sent with (ADR-057 section 7). */
+const passwordBody = (password: string) => JSON.stringify({ current_password: password })
+const typedInto = (dialog: HTMLElement) => within(dialog).getByLabelText(text.passwordLabel)
 
 function zipResponse(filename = 'uruni.zip') {
   // A string body, not a jsdom Blob: Node 22's Response cannot read a jsdom
@@ -58,7 +69,11 @@ function jsonResponse(body: unknown, status = 200) {
 const blankStatus: OffsiteStatus = { running: false, pending: false, button: null, last_offsite_at: null, failure: null }
 
 /** GET /api/backups' wrapper (ADR-057): the rows, and the off-site word the card does not read. */
-const listBody = (items: StoredBackup[]): StoredBackupList => ({ items, offsite_state: 'not_set' })
+const listBody = (items: StoredBackup[], undo?: UndoOffer): StoredBackupList => ({
+  items,
+  offsite_state: 'not_set',
+  ...(undo && { undo }),
+})
 
 function emptyListResponse() {
   return jsonResponse(listBody([]))
@@ -86,11 +101,13 @@ function stubFetch(overrides: {
   offsiteBackups?: () => Response
   createBackup?: () => Response
   restoreInspectOffsite?: (init: RequestInit | undefined) => Response
+  undo?: () => Response
 }) {
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = requestURL(input)
     if (url === '/api/backup') return Promise.resolve((overrides.download ?? zipResponse)())
     // Off-site backups are not set up unless a test says so: the card hides its line.
+    if (url === '/api/restore/undo') return Promise.resolve((overrides.undo ?? (() => jsonResponse({})))())
     if (url === '/api/offsite') return Promise.resolve((overrides.offsite ?? (() => jsonResponse({ status: 'off' })))())
     if (url === '/api/offsite/status') return Promise.resolve((overrides.offsiteStatus ?? (() => jsonResponse(blankStatus)))())
     if (url === '/api/offsite/backups')
@@ -123,25 +140,33 @@ describe('Settings backup card', () => {
     expect(screen.getByText(text.body)).toBeInTheDocument()
   })
 
-  it('downloads the zip when the button is tapped, disabling itself meanwhile', async () => {
+  it('asks the password in a dialog, then downloads the zip with it in a POST body', async () => {
     const fetchMock = stubFetch({})
     // jsdom has no object URL support - stubbed so saveBlob's calls don't
-    // throw; this test is about the request and the button's state, not the
+    // throw; this test is about the request and the dialog, not the
     // browser's save mechanics.
     vi.stubGlobal('URL', { ...URL, createObjectURL: vi.fn(() => 'blob:stub'), revokeObjectURL: vi.fn() })
 
     const user = userEvent.setup()
     render(<Backup />)
 
-    const button = screen.getByRole('button', { name: text.download })
-    await user.click(button)
+    await user.click(screen.getByRole('button', { name: text.download }))
+    const dialog = await screen.findByRole('dialog', { name: text.download })
+    // Nothing is sent before the password is typed.
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/backup', expect.anything())
+    expect(within(dialog).getByText(text.downloadAsk)).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: text.detailDownload })).toBeDisabled()
 
-    await waitFor(() => {
-      expect(fetchMock).toHaveBeenCalledWith('/api/backup', undefined)
-    })
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: text.download })).toBeEnabled()
-    })
+    await user.type(typedInto(dialog), 'correct-horse-battery')
+    await user.click(within(dialog).getByRole('button', { name: text.detailDownload }))
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/backup',
+        expect.objectContaining({ method: 'POST', body: passwordBody('correct-horse-battery') }),
+      ),
+    )
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: text.download })).toBeNull())
   })
 
   it('saves the file under her own local date, never the undated uruni.zip', async () => {
@@ -155,29 +180,38 @@ describe('Settings backup card', () => {
     const user = userEvent.setup()
     render(<Backup />)
     await user.click(screen.getByRole('button', { name: text.download }))
+    const dialog = await screen.findByRole('dialog', { name: text.download })
+    await user.type(typedInto(dialog), 'correct-horse-battery')
+    await user.click(within(dialog).getByRole('button', { name: text.detailDownload }))
 
     await waitFor(() => expect(clicked).toEqual([`uruni-${todayISODate()}.zip`]))
     click.mockRestore()
   })
 
-  it('renders the shared error state on failure, with a working retry', async () => {
-    const fetchMock = stubFetch({ download: errorResponse })
+  it('keeps the dialog and the typed password on a wrong one, says so, and downloads on the next try', async () => {
+    let answers = 0
+    const fetchMock = stubFetch({
+      download: () => (answers++ === 0 ? jsonResponse({ error: { code: 'wrong_current_password', message: 'no' } }, 403) : zipResponse()),
+    })
+    vi.stubGlobal('URL', { ...URL, createObjectURL: vi.fn(() => 'blob:stub'), revokeObjectURL: vi.fn() })
 
     const user = userEvent.setup()
     render(<Backup />)
-
     await user.click(screen.getByRole('button', { name: text.download }))
+    const dialog = await screen.findByRole('dialog', { name: text.download })
+    await user.type(typedInto(dialog), 'typo')
+    await user.click(within(dialog).getByRole('button', { name: text.detailDownload }))
 
-    expect(await screen.findByRole('alert')).toBeInTheDocument()
-    expect(fetchMock).toHaveBeenCalledWith('/api/backup', undefined)
-    const callsToBackup = fetchMock.mock.calls.filter((c) => requestURL(c[0] as RequestInfo | URL) === '/api/backup')
-    expect(callsToBackup).toHaveLength(1)
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(common.errors.wrong_current_password)
+    expect(typedInto(dialog)).toHaveValue('typo')
 
-    await user.click(screen.getByRole('button', { name: common.retry }))
-    await waitFor(() => {
-      const callsAfterRetry = fetchMock.mock.calls.filter((c) => requestURL(c[0] as RequestInfo | URL) === '/api/backup')
-      expect(callsAfterRetry).toHaveLength(2)
-    })
+    await user.clear(typedInto(dialog))
+    await user.type(typedInto(dialog), 'correct-horse-battery')
+    await user.click(within(dialog).getByRole('button', { name: text.detailDownload }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: text.download })).toBeNull())
+    const posts = fetchMock.mock.calls.filter((c) => requestURL(c[0] as RequestInfo | URL) === '/api/backup')
+    expect(posts).toHaveLength(2)
   })
 
   it('has a touch target at least 44px tall', () => {
@@ -360,7 +394,7 @@ describe('Settings backup card - the one list', () => {
     expect(within(await detailDialog()).getByRole('button', { name: text.detailRestore })).toBeInTheDocument()
   })
 
-  it('downloads a listed dump under its own name from the dialog', async () => {
+  it('asks the password inside the detail dialog, then downloads a listed dump under its own name', async () => {
     const fetchMock = stubFetch({ list: listOf([local()]) })
     const base = fetchMock.getMockImplementation()!
     fetchMock.mockImplementation((input, init) =>
@@ -375,10 +409,44 @@ describe('Settings backup card - the one list', () => {
     const user = userEvent.setup()
     render(<Backup />)
     await user.click(await rowButton('2026-09-30'))
-    await user.click(within(await detailDialog()).getByRole('button', { name: text.detailDownload }))
+    const dialog = await detailDialog()
+    await user.click(within(dialog).getByRole('button', { name: text.detailDownload }))
+
+    // The password field replaces the actions in this same dialog: no second dialog, nothing sent yet.
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    expect(fetchMock).not.toHaveBeenCalledWith(`/api/backups/${dailyName}`, expect.anything())
+    await user.type(typedInto(dialog), 'correct-horse-battery')
+    await user.click(within(dialog).getByRole('button', { name: text.detailDownload }))
 
     await waitFor(() => expect(clicked).toEqual([dailyName]))
+    expect(fetchMock).toHaveBeenCalledWith(
+      `/api/backups/${dailyName}`,
+      expect.objectContaining({ method: 'POST', body: passwordBody('correct-horse-battery') }),
+    )
     click.mockRestore()
+  })
+
+  it('says a wrong password inside the detail dialog and gives the actions back on Kembali', async () => {
+    stubFetch({ list: listOf([local()]) })
+    const fetchMock = vi.mocked(fetch)
+    const base = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation((input, init) =>
+      requestURL(input) === `/api/backups/${dailyName}`
+        ? Promise.resolve(jsonResponse({ error: { code: 'wrong_current_password', message: 'no' } }, 403))
+        : base(input, init),
+    )
+
+    const user = userEvent.setup()
+    render(<Backup />)
+    await user.click(await rowButton('2026-09-30'))
+    const dialog = await detailDialog()
+    await user.click(within(dialog).getByRole('button', { name: text.detailDownload }))
+    await user.type(typedInto(dialog), 'typo')
+    await user.click(within(dialog).getByRole('button', { name: text.detailDownload }))
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(common.errors.wrong_current_password)
+    await user.click(within(dialog).getByRole('button', { name: common.back }))
+    expect(within(dialog).getByRole('button', { name: text.detailRestore })).toBeInTheDocument()
   })
 
   it('renders the shared error state when the list fails to load, with a working retry', async () => {
@@ -931,5 +999,84 @@ describe('Settings backup card - the manual kind in the bucket list', () => {
     })
     render(<Backup />)
     expect(await screen.findByText(new RegExp(text.kindManual))).toBeInTheDocument()
+  })
+})
+
+describe('Settings backup card - Kembalikan data sebelumnya', () => {
+  const undo: UndoOffer = { name: 'uruni-20261224-010203-utc-pre-restore-fv1-bbbbbbbbbbbb.zip', restored_at: '2026-12-24T01:02:03Z' }
+  const withUndo = () => jsonResponse(listBody([], undo))
+
+  it('shows no button when the server offers no undo', async () => {
+    stubFetch({ list: emptyListResponse })
+    render(<Backup />)
+    await screen.findByText(text.empty)
+    expect(screen.queryByRole('button', { name: text.undoButton })).toBeNull()
+  })
+
+  it('shows one button while an undo is offered, and never the word batalkan', async () => {
+    stubFetch({ list: withUndo })
+    render(<Backup />)
+    expect(await screen.findByRole('button', { name: text.undoButton })).toBeInTheDocument()
+    expect(text.undoButton.toLowerCase()).not.toContain('batalkan')
+    expect(text.undoHeading.toLowerCase()).not.toContain('batalkan')
+  })
+
+  it('opens a small confirm naming the restore day, and sends nothing until the password is typed', async () => {
+    const fetchMock = stubFetch({ list: withUndo })
+    const user = userEvent.setup()
+    render(<Backup />)
+    await user.click(await screen.findByRole('button', { name: text.undoButton }))
+
+    const dialog = await screen.findByRole('dialog', { name: text.undoHeading })
+    expect(within(dialog).getByText(text.undoBody(formatOffsiteTime(undo.restored_at)))).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: text.undoConfirm })).toBeDisabled()
+    expect(fetchMock).not.toHaveBeenCalledWith('/api/restore/undo', expect.anything())
+  })
+
+  it('restores with the password, then reloads like any restore', async () => {
+    const fetchMock = stubFetch({ list: withUndo })
+    const user = userEvent.setup()
+    render(<Backup />)
+    await user.click(await screen.findByRole('button', { name: text.undoButton }))
+    const dialog = await screen.findByRole('dialog', { name: text.undoHeading })
+    await user.type(typedInto(dialog), 'correct-horse-battery')
+    await user.click(within(dialog).getByRole('button', { name: text.undoConfirm }))
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/restore/undo',
+        expect.objectContaining({ method: 'POST', body: passwordBody('correct-horse-battery') }),
+      ),
+    )
+    await waitFor(() => expect(reloadMock).toHaveBeenCalled())
+  })
+
+  it('says a wrong password in the dialog without reloading', async () => {
+    stubFetch({
+      list: withUndo,
+      undo: () => jsonResponse({ error: { code: 'wrong_current_password', message: 'no' } }, 403),
+    })
+    const user = userEvent.setup()
+    render(<Backup />)
+    await user.click(await screen.findByRole('button', { name: text.undoButton }))
+    const dialog = await screen.findByRole('dialog', { name: text.undoHeading })
+    await user.type(typedInto(dialog), 'typo')
+    await user.click(within(dialog).getByRole('button', { name: text.undoConfirm }))
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(common.errors.wrong_current_password)
+    expect(reloadMock).not.toHaveBeenCalled()
+  })
+
+  it('says the offer is gone when the data changed meanwhile', async () => {
+    stubFetch({ list: withUndo, undo: () => jsonResponse({ error: { code: 'restore_undo_unavailable', message: 'gone' } }, 410) })
+    const user = userEvent.setup()
+    render(<Backup />)
+    await user.click(await screen.findByRole('button', { name: text.undoButton }))
+    const dialog = await screen.findByRole('dialog', { name: text.undoHeading })
+    await user.type(typedInto(dialog), 'correct-horse-battery')
+    await user.click(within(dialog).getByRole('button', { name: text.undoConfirm }))
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(common.errors.restore_undo_unavailable)
+    expect(reloadMock).not.toHaveBeenCalled()
   })
 })

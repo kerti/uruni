@@ -5,6 +5,7 @@ import type { APIRequestContext, Locator, Page } from '@playwright/test'
 import { copy } from '../src/copy/id'
 import { formatPeriod } from '../src/lib/dates'
 import { expect, logIn, seedPassword, test } from './fixtures'
+import { downloadFullBackup } from './backupDownload'
 import { cardButton } from './card'
 import { openSettingsPage, type SettingsSection } from './settingsNav'
 
@@ -313,9 +314,7 @@ test.describe('report and backup', () => {
     await logIn(page)
     await openSettings(page, 'backup')
 
-    const downloadEvent = page.waitForEvent('download')
-    await page.getByRole('button', { name: backupText.download, exact: true }).click()
-    const zipPath = await (await downloadEvent).path()
+    const zipPath = await downloadFullBackup(page)
 
     await page.getByLabel(backupText.restoreLabel).and(page.locator('input[type="file"]')).setInputFiles(zipPath)
     const dialog = page.getByRole('dialog', { name: confirmText.heading })
@@ -323,7 +322,7 @@ test.describe('report and backup', () => {
     await dialog.getByLabel(confirmText.passwordLabel).fill(seedPassword + '-salah')
     await dialog.getByRole('button', { name: confirmText.confirm, exact: true }).click()
 
-    await expect(dialog.getByRole('alert')).toHaveText(copy.common.errors.invalid_credentials)
+    await expect(dialog.getByRole('alert')).toHaveText(copy.common.errors.wrong_current_password)
     // Still the same page and session: no reload, no login screen, and the
     // password field is there for another try.
     await expect(dialog.getByLabel(confirmText.passwordLabel)).toBeVisible()
@@ -369,11 +368,12 @@ test.describe('report and backup', () => {
 
     // A tap opens the detail dialog; Unduh is in it.
     await row.first().click()
+    const detail = page.getByRole('dialog', { name: backupText.detailTitle })
+    await detail.getByRole('button', { name: backupText.detailDownload, exact: true }).click()
+    // Unduh asks the current password inside this same dialog (ADR-057 section 7).
+    await detail.getByLabel(backupText.passwordLabel).fill(seedPassword)
     const downloadEvent = page.waitForEvent('download')
-    await page
-      .getByRole('dialog', { name: backupText.detailTitle })
-      .getByRole('button', { name: backupText.detailDownload, exact: true })
-      .click()
+    await detail.getByRole('button', { name: backupText.detailDownload, exact: true }).click()
     const download = await downloadEvent
 
     expect(download.suggestedFilename()).toMatch(/^uruni-\d{8}-\d{6}-utc-scheduled-fv\d+-[0-9a-f]{12}\.zip$/)

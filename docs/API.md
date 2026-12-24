@@ -12,10 +12,10 @@ Anything not listed falls through to the SPA (outside `/api` and `/report`) or a
 | POST | `/api/accounts` | required |
 | DELETE | `/api/accounts/{id}` | required |
 | PATCH | `/api/accounts/{id}` | required |
-| GET | `/api/backup` | required |
+| POST | `/api/backup` | required |
 | GET | `/api/backups` | required |
 | POST | `/api/backups` | required |
-| GET | `/api/backups/{name}` | required |
+| POST | `/api/backups/{name}` | required |
 | GET | `/api/balances` | required |
 | GET | `/api/dues-payments` | required |
 | POST | `/api/dues-payments` | required |
@@ -77,6 +77,7 @@ Anything not listed falls through to the SPA (outside `/api` and `/report`) or a
 | POST | `/api/restore/inspect` | required |
 | POST | `/api/restore/inspect-offsite/{name}` | required |
 | POST | `/api/restore/inspect-stored/{name}` | required |
+| POST | `/api/restore/undo` | required |
 | GET | `/api/session` | public |
 | POST | `/api/setup` | required |
 | GET | `/api/transactions` | required |

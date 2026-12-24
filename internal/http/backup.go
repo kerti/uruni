@@ -1,10 +1,11 @@
 package http
 
-// GET /api/backup (ADR-012): the whole fund as one zip, uruni.json plus every
-// receipt image under its stored name. The work lives in internal/backup; this
+// POST /api/backup (ADR-012): the whole fund as one zip, uruni.json plus every
+// receipt image under its stored name. It is a POST because it asks the current
+// password first (ADR-057 section 7), as does POST /api/backups/{name}. The work lives in internal/backup; this
 // file is the thin route that streams what it builds.
 //
-// GET /api/backups and GET /api/backups/{name} (ADR-012/013) list and
+// GET /api/backups and POST /api/backups/{name} (ADR-012/013) list and
 // download the server-side dumps internal/backup's scheduler and boot check
 // write to URUNI_BACKUP_DIR. Neither builds anything, they only read the
 // directory, which is why they are separate from the singular /api/backup.
@@ -105,6 +106,16 @@ type backupListResponse struct {
 	// LastBackupAt is the taken_at of the newest scheduled or manual dump, and absent
 	// when there is none. A pre-restore dump never counts.
 	LastBackupAt string `json:"last_backup_at,omitempty"`
+	// Undo is Uruni's own field (ADR-057 section 7): present only while the last
+	// restore can still be undone.
+	Undo *backupUndo `json:"undo,omitempty"`
+}
+
+// backupUndo is the undo offer on the wire: the pre_restore dump to restore and when the
+// restore it undoes happened (wireTime).
+type backupUndo struct {
+	Name       string `json:"name"`
+	RestoredAt string `json:"restored_at"`
 }
 
 // listBackups is GET /api/backups: every dump backup.ListDumps recognises in
@@ -134,6 +145,16 @@ func (a *api) listBackups(w http.ResponseWriter, r *http.Request) {
 		if out.LastBackupAt == "" && (d.Kind == backup.KindScheduled || d.Kind == backup.KindManual) {
 			out.LastBackupAt = item.TakenAt
 		}
+	}
+
+	offer, ok, err := backup.CurrentUndo(r.Context(), a.sqlDB, a.uploadsDir, a.backupDir)
+	if err != nil {
+		a.log(r).Error("reading the undo offer", "error", err)
+		writeAPIError(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
+		return
+	}
+	if ok {
+		out.Undo = &backupUndo{Name: offer.Name, RestoredAt: wireTime(offer.RestoredAt)}
 	}
 
 	writeJSON(w, http.StatusOK, out)
@@ -253,7 +274,8 @@ func (a *api) createBackup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, item)
 }
 
-// downloadStoredBackup is GET /api/backups/{name}: streams one written dump
+// downloadStoredBackup is POST /api/backups/{name}: after the current password (the
+// body's current_password, the same re-ask and budget as an off-site change), streams one written dump
 // back byte for byte, from the file to the response through one small buffer
 // (#533), never read whole. name must be a filename backup.ListDumps returned,
 // never trusted as a bare path segment however chi routed it;
@@ -261,6 +283,13 @@ func (a *api) createBackup(w http.ResponseWriter, r *http.Request) {
 // (fs.ErrNotExist) turns a valid but unknown or since-pruned name into a 404
 // instead of a 500.
 func (a *api) downloadStoredBackup(w http.ResponseWriter, r *http.Request) {
+	var req currentPasswordRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if !a.confirmCurrentPassword(w, r, "backup_download_refused", req.CurrentPassword) {
+		return
+	}
 	name := chi.URLParam(r, "name")
 	full, ok := a.resolveStoredBackupPath(name)
 	if !ok {
@@ -288,7 +317,8 @@ func (a *api) downloadStoredBackup(w http.ResponseWriter, r *http.Request) {
 	a.serveZip(w, r, f, name)
 }
 
-// downloadBackup answers with a fresh zip, Content-Disposition set so the
+// downloadBackup is POST /api/backup: after the current password (as
+// downloadStoredBackup), it answers with a fresh zip, Content-Disposition set so the
 // browser saves it under backup.ZipFilename's dated name rather than opening
 // it. Session-gated like every route in this group (api.go's second
 // r.Group); Pengaturan's Cadangan card tells the treasurer the file carries
@@ -305,6 +335,13 @@ func (a *api) downloadStoredBackup(w http.ResponseWriter, r *http.Request) {
 // lets the response carry its length. The cost is disk: one more backup's size
 // in backupDir for as long as the download runs (SELF-HOSTING.md).
 func (a *api) downloadBackup(w http.ResponseWriter, r *http.Request) {
+	var req currentPasswordRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if !a.confirmCurrentPassword(w, r, "backup_download_refused", req.CurrentPassword) {
+		return
+	}
 	// The name's date is the fund's day (ADR-041); the download is instance-wide,
 	// so the zone is the first fund's, or tz.Default with none.
 	zone, err := backup.InstanceZone(r.Context(), a.queries)

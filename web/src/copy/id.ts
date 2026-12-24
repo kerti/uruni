@@ -440,6 +440,11 @@ export const copy = {
       // changed, and the wording says so rather than leaving her to guess.
       restore_totals_mismatch: 'Ada yang tidak cocok saat memeriksa hasil pemulihan, jadi tidak ada yang diubah.',
       restore_upload_expired: 'Unggahan ini sudah kedaluwarsa. Unggah lagi file cadangannya.',
+      // Kembalikan data sebelumnya (ADR-057 section 7): the offer ends the moment the data changes
+      // after a restore, so the way back is the Sebelum pemulihan row in the list. Never "batalkan":
+      // that word is a ledger reversal here.
+      restore_undo_unavailable:
+        'Data sudah berubah sejak pemulihan terakhir, jadi tidak bisa dikembalikan dari sini. Pakai cadangan berjenis Sebelum pemulihan di daftar.',
     },
     // Shown for a code not in the map above.
     unknownError: 'Ada yang tidak beres. Coba lagi sebentar lagi.',
@@ -1459,6 +1464,17 @@ export const copy = {
       body: 'Satu file berisi seluruh catatan kas, termasuk info login. Simpan di tempat yang aman.',
       download: 'Unduh cadangan',
       downloading: 'Menyiapkan…',
+      // The current password, asked before either download and before undoing a restore (ADR-057
+      // section 7): inline in a backup's detail dialog, and in a small dialog for the full export.
+      passwordLabel: 'Kata sandi saat ini',
+      downloadAsk: 'Masukkan kata sandi untuk mengunduh cadangan.',
+      // Kembalikan data sebelumnya: shown on the card only while the last restore can still be
+      // undone. The body names the restore's day, in the fund's zone.
+      undoButton: 'Kembalikan data sebelumnya',
+      undoHeading: 'Kembalikan data sebelum pemulihan?',
+      undoBody: (date: string) => `Data akan kembali seperti sesaat sebelum pemulihan tanggal ${date}.`,
+      undoConfirm: 'Kembalikan',
+      undoConfirming: 'Mengembalikan\u2026',
       // The one list's small heading (ADR-013, #995), distinct enough from "Cadangan" above it
       // that download-now and browse-what-exists read as separate action rows. Never
       // "Lokasi": that word is money locations here.
