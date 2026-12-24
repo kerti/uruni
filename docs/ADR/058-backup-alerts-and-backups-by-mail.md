@@ -49,12 +49,14 @@ Short text mails with no attachment. Each is sent once per event, in the user's 
   - **It is never stored in the database.** It lives in the settings file outside the DB and the backup directory ([ADR-053](./053-off-site-backups-to-s3.md)), so it never ends up inside the backups it protects.
   - **Removing off-site storage keeps the passphrase.** *Remove* clears the bucket only (endpoint, bucket name, region, keys). The passphrase and its `k<N>` stay in the same settings file, so backups by mail keep working.
   - **The passphrase gets its own place in the settings**, where it can be set, changed or cleared. Changing it raises `k<N>`; clearing it is refused while anyone has backups by mail on. Mailed files carry `k<N>` in their names, as bucket copies do.
+  - **The key generation means "which passphrase"** (M15). A save that keeps the passphrase sets `N = max(stored N, highest N found at the destination + 1)`; one with a new passphrase sets `N = max(stored N + 1, highest found + 1)`. N rises only for a new passphrase or a destination already holding files at N or above. Removing off-site storage and adding a destination under the same passphrase keeps N. Files under another passphrase are never taken as already uploaded.
   - The mail says how to restore: *Pulihkan dari berkas* accepts the `.age` file and asks for the passphrase (ADR-057 section 7).
 - **Cadence:**
   - *daily* and *weekly* send the tenant's newest `scheduled` or `manual` backup, and only when it differs from the last one mailed to this user. Unchanged data sends nothing.
   - *daily* means at most one in any 24h and *weekly* at most one in any 7 days, both measured from the user's "last mailed" instant. A mail goes out only when that window has passed **and** the backup's hash differs from the last one mailed.
   - *Send a backup now* sends the newest one whether it changed or not, and moves both marks (the instant and the hash), so a daily mail does not follow right behind it.
   - Changing the user's email address clears both marks: the new address gets the next due backup at once.
+  - **Changing the backup passphrase clears every user's marks** (M16), both the hash and the instant, so the next pass mails the newest backup under the new passphrase to everyone with backups by mail on, changed or not. A passphrase is changed because it was lost, shared or may be exposed; copies under the new one are the point of the change.
 - **Too big to attach.** An encrypted file over `<APP>_MAIL_MAX_ATTACHMENT_MB` (default 20) is not attached. The mail still goes out, says the backup is too big to attach, gives its size, and points to *Unduh* and off-site storage. There is no version without photos and no split into parts. A restore that silently lacks the receipts is worse than an honest "too big".
 - **The gate:**
   - Turning backups by mail on, and every *Send a backup now*, ask for the current password (a fresh sign-in for users without one), on the same throttle key as download and restore (ADR-057 section 7).
@@ -68,8 +70,10 @@ Short text mails with no attachment. Each is sent once per event, in the user's 
 
 ### 6. What mail never does
 - It carries no reminders and no scheduled messages about anything but backups (PRD section 4 stands).
-- It does no tracking pixels and no links that sign the user in.
+- It does no tracking pixels, and carries no link that signs the user in and no token of any kind.
 - It carries no plain backup, ever.
+- **Links** (M13). A plain link to a page of the app is allowed, built only from the configured public URL (`URUNI_BASE_URL` in Uruni), never from a request (no `Host` or `Origin` header): scheduled sends have no request, and a header is the user's to forge. An app without a public-URL setting sends no link (Afloat until its #382). Mail whose job is to deliver a one-time link (an invitation, a password reset) is outside this ADR and gets its own when built.
+- **What an alert carries** (M13): a member's display name (in Uruni the user's name, if any), a backup's date, kind and size, an instant, and an off-site failure category. Nothing else of the user's data: no amounts, no descriptions, no records.
 
 **Each app's part.**
 - **Uruni:**
