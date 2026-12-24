@@ -1,3 +1,4 @@
+import { UploadSimple } from '@phosphor-icons/react'
 import { forwardRef, useImperativeHandle, useRef, useState, type FormEvent } from 'react'
 
 import RecordSummary from '@/components/RecordSummary'
@@ -159,6 +160,7 @@ const RestoreDialog = forwardRef<RestoreDialogHandle>(function RestoreDialog(_pr
         disabled={inspecting}
         onClick={() => fileInputRef.current?.click()}
       >
+        <UploadSimple aria-hidden="true" />
         {inspecting ? text.inspecting : text.restoreLabel}
       </Button>
 

@@ -1499,13 +1499,12 @@ export const copy = {
       kindManual: 'Manual',
       kindPreRestore: 'Sebelum pemulihan',
       // An older-format dump (ADR-012's compatibility rule): listed and
-      // downloadable, never offered for restore. This label explains why one
-      // row has no restore button.
+      // downloadable; its restore follows can_restore. Said in the detail dialog only.
       olderFormat: 'Dibuat versi lama',
       empty: 'Belum ada cadangan tersimpan.',
       // The merged list's rows (#995): a whole-row button, sr-only verb first, so its name
       // is the verb plus the visible words. Line 2 is "<kind> · <where>", lowercase
-      // after the dot, and the older-format marker joins it as a third part.
+      // after the dot.
       rowVerb: 'Lihat rincian cadangan',
       rowMeta: (parts: string[]) => parts.join(' \u00b7 '),
       rowWhere: {
@@ -1520,6 +1519,7 @@ export const copy = {
       detailKind: 'Jenis',
       detailSize: 'Ukuran',
       detailStored: 'Disimpan',
+      detailVersion: 'Versi',
       detailWhere: {
         server: 'Di server ini',
         server_and_offsite: 'Di server ini dan di luar',
@@ -1528,16 +1528,19 @@ export const copy = {
       detailRestore: 'Pulihkan',
       detailDownload: 'Unduh',
       // The button that starts the upload+restore flow. A plain outline
-      // button, the visual weight of "Unduh cadangan" above it - restoring is
+      // button, the visual weight of "Unduh cadangan" before it - restoring is
       // not the everyday action this card exists for, nor a destructive-red
       // one, since the safety net and the totals check (ADR-012) make it safe
       // to offer plainly.
-      restoreLabel: 'Pulihkan dari cadangan',
+      restoreLabel: 'Pulihkan dari file',
       inspecting: 'Memeriksa file…',
       // The off-site line on this card (ADR-053): shown only once off-site backups are set up.
-      offsiteLabel: 'Cadangan di luar server',
-      offsiteNone: 'Belum ada yang terkirim.',
-      offsiteSent: (time: string) => `Terakhir terkirim ${time}.`,
+      // The two status lines (ADR-057 section 8): the newest Harian or Manual backup, and the
+      // second line only once off-site backups are set up.
+      lastBackup: (time: string) => `Cadangan terakhir: ${time}`,
+      lastBackupNone: 'Cadangan terakhir: belum ada',
+      offsiteLast: (time: string) => `Di luar server: ${time}`,
+      offsiteLastNone: 'Di luar server: belum ada',
       offsiteFailing: (time: string) => `Belum berhasil terkirim sejak ${time}.`,
       // The bucket's own list under that line, and restoring from it (ADR-053).
       offsiteListLoading: 'Mengambil daftar dari bucket…',

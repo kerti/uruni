@@ -46,7 +46,7 @@ test.describe('off-site backups', () => {
     await openSettingsPage(page, 'backup')
 
     // Nothing set up: no off-site line on the Cadangan card.
-    await expect(backupCard(page).getByText(copy.settings.backup.offsiteLabel)).toHaveCount(0)
+    await expect(backupCard(page).getByText(/^Di luar server: /)).toHaveCount(0)
     // ...and the button is there anyway: without off-site storage its answer is the POST's own.
     await backupCard(page).getByRole('button', { name: backups.backupNow, exact: true }).click()
     await expect(
@@ -88,8 +88,8 @@ test.describe('off-site backups', () => {
     await expect(line).toBeVisible({ timeout: 30_000 })
     await expect.poll(() => dumps().length).toBeGreaterThan(0)
 
-    await expect(card.getByText(copy.settings.backup.offsiteLabel)).toBeVisible()
-    await expect(card.getByText(/^Terakhir terkirim /)).toBeVisible()
+    await expect(card.getByText(/^Cadangan terakhir: /)).toBeVisible()
+    await expect(card.getByText(/^Di luar server: \d/)).toBeVisible()
   })
 
   test('restores a bucket backup that the stored passphrase no longer opens, asking for the old one', async ({ page }) => {
