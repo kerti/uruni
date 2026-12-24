@@ -1,0 +1,146 @@
+# ADR-057 - One backup design across the sibling projects
+
+**Status:** `draft` · decided with the maintainer 2026-12-24, in M14 (tech/product alignment), from a side-by-side comparison of Uruni (main 4ce87da), Afloat (main f119f16) and Balances (main c89338d) · this is the **reference text**: Uruni is the reference copy, never the authority, so Afloat and Balances each adopt it in an ADR of their own that names their variant · supersedes in part, once implemented, [ADR-012](./012-backup-and-export.md), [ADR-053](./053-off-site-backups-to-s3.md) and [ADR-056](./056-one-backup-button-and-a-bucket-that-never-goes-stale.md) where they differ from it · [ADR index](./README.md)
+
+**Context.** Uruni and Afloat built backups and off-site copies separately. They then converged by copying (Afloat took `internal/offsite` from Uruni, and Uruni took ADR-056's press rule as Afloat had it), but they still differ in names, wire shapes, time encoding, screen order and a few edge rules. Balances has only a manual export so far. Its issue #352 proposes an ops-level `pg_dump`. The maintainer wants one design that Balances can copy without having to reconcile two codebases.
+
+The three apps differ in ways that are real:
+
+| | Uruni | Afloat | Balances |
+|---|---|---|---|
+| Tenancy | one fund per instance, one user | many Households, many users | many Households, many users |
+| Tenant ID | none | `household_id` | `household_id` |
+| Attachments | receipt photos | none | none |
+| Engine | SQLite | SQLite | Postgres, moving to SQLite (its ADR-0060) |
+
+The design below is written for the **multi-tenant case**. Uruni is the case with one tenant and attachments. Everything not named as a variant is the same in all three.
+
+**Decision.**
+
+### 1. The file
+- **One backup holds one tenant:** a logical export, not a database file. It is **gzipped JSON** (`.json.gz`), or a **zip** when the app has attachments (Uruni). The file carries a totals block that restore proves its numbers against before it commits.
+- **`format_version`** is one integer. It stays **frozen and is edited in place while no real data exists**. From the first release that holds real data, every change adds an N to N+1 upgrade step with a golden fixture. A file newer than the build is refused. (Uruni is at 3 with a chain; Balances is at 6 with a chain; Afloat is at 1, frozen until v1.0. All three follow this rule.)
+- **Name:** `<app>-[<tenant_id>-]<YYYYMMDD>-<HHMMSS>-<kind>-fv<N>-<hash12>.<ext>`, stamped in **UTC**. The tenant segment is left out with one tenant. Old names stay readable.
+
+### 2. Kinds and slots
+- `scheduled` keeps 7, `manual` keeps 3, `pre_restore` keeps 3. Each kind is rotated on its own, per tenant.
+- On the wire and in names the kind is written as `scheduled`, `manual` or `pre_restore` (Uruni's `daily` and `pre-restore` are renamed; old names stay readable).
+- Separately, a pre-upgrade database copy (`VACUUM INTO`, newest 3, with a boot marker) is not a backup kind and never uploads.
+
+### 3. The scheduler
+- **A tick every hour**, per tenant.
+- **Change check.** Nothing is written unless the tenant's hash differs from its newest `scheduled` or `manual` backup. A `pre_restore` backup is never the baseline.
+- **A rolling 24h window.** A `scheduled` backup is written only if the newest `scheduled` one is at least 24h old. The window needs no time zone, and a `manual` backup does not reset it. (This replaces Uruni's "one per calendar day in the fund's zone".)
+- **A `pre_restore` backup is reused** when it already equals the live rows, so restore does not write a fresh one.
+
+### 4. The button
+`POST /api/backups` writes a `manual` backup when the data changed, and answers with that backup's entry. When nothing changed it answers with the newest one, and in that case it uploads that backup if the destination lacks it. This is [ADR-056](./056-one-backup-button-and-a-bucket-that-never-goes-stale.md)'s rule:
+- only the scheduler writes;
+- a press joins only a run that has not started;
+- one finaliser makes sure `pending` never sticks;
+- a press is `uploaded_fresh` if a backup any press wrote is held after the run, including across a re-arm.
+
+How the run is numbered is up to each implementation.
+
+### 5. Off-site (ADR-053 as built, plus these rules)
+**What is copied as built:**
+- the `internal/offsite` package: SigV4, age with a scrypt work factor of 17, GC on scrypt slot release;
+- a settings file outside the DB and the backup directory, `0600` in a `0700` directory, holding one entry per tenant. An unreadable file never fails boot.
+- remote names `<backup name without ext>.k<N>.<ext>.age`;
+- the app never deletes, and catch-up uploads everything missing, newest first. Only `scheduled` and `manual` upload.
+
+**The rules this ADR adds:**
+- **7-day refresh.** Re-put the **newest local backup that is not dated in the future** when its held copy's `LastModified` is more than 7 days old. This is Uruni's choice of target: it protects the newest copy this server can still re-put. `last_offsite_at` is clamped to now as well.
+- **Remove.** Remove clears the button result at once, whether pending or answered, so the status goes blank. Remove does **not** start a run.
+- **Save to a different destination.** This clears an answered press and answers a pending one `failed`/`other` at once.
+- **Save that keeps the destination** (for example a rotated key). The button result is kept.
+- **Failure.** `failure` is `{category, since, at}` over ADR-053's ten categories.
+- **Connection test.** It answers put, get and list each on its own, with a per-tenant probe name.
+
+### 6. The API contract
+- `GET /api/backups` returns `{items, offsite_state, last_backup_at?}`. Each item is `{name, kind, taken_at, format_version, size_bytes, location}`, where `location` is `server` or `server_and_offsite`. The app may add fields of its own, such as Uruni's `can_restore`.
+- `GET /api/offsite/backups` returns `{items:[{name, kind, taken_at, size_bytes, current_passphrase}]}`, one row per backup at its highest key generation. **`name` is the plain backup name: the server strips `k<N>`, never the client.**
+- `GET /api/offsite/status` returns `{running, pending, button?, last_offsite_at?, failure?}`. It is read from memory and is cheap enough to poll.
+- **Every timestamp on the wire is UTC** in one fixed form (`...Z`). The client formats it in the viewer's zone: the fund's zone in Uruni, the member's zone in a multi-user app.
+- **Error codes:** each app keeps its own house style for case. This ADR names the cases, not the spelling:
+  - the write failed;
+  - the backup is too large;
+  - the off-site settings are unreadable;
+  - the format is too new;
+  - a passphrase is required, or wrong;
+  - the backup is in the demo.
+
+### 7. Re-authentication and restore
+- **The current password is asked** before a download, a restore and every off-site change, all on one throttle key. A user with no password (for example Balances' Google sign-in) signs in again instead.
+- **Restore has two steps:** an inspect step that writes nothing and shows a preview, then a confirm step. The confirm writes the `pre_restore` backup and restores in one transaction, so a restore is never partial. The tenant hash is checked again under `BEGIN IMMEDIATE`, with a 10s ceiling.
+- **The confirm is the password, not a typed word.** The preview names what is erased and what is loaded: the tenant being replaced and the backup's date, with each app's own counts. Then the current password (or a fresh sign-in) confirms. There is no typed *ERASE* or *RESTORE*, and no checkbox for an empty tenant. The password already stops a stray tap and also checks who is asking, so a second gate for the same risk adds friction and no safety. (Balances' typed *ERASE* over a populated household is replaced.)
+- **Undo last restore.** After a successful restore, the success notice carries one button that restores the `pre_restore` backup that restore just wrote, after the same password check. Reversibility protects better than friction, because it also covers the person who confirmed without reading. This is OpenTodo's pattern (`RestoreSection.tsx`, *Undo last restore*). The offer is server state, so it survives the sign-out a restore causes. It holds only while the tenant still equals what the restore loaded, by hash, so Undo never throws away work done after the restore. After that, the `pre_restore` row in the list is the way back.
+- **From the bucket.** The stored passphrase is tried first. A passphrase field appears only after the stored one is refused, for an older key generation.
+- **From a file.** The upload accepts a plain backup **or an `.age` file with a typed passphrase**. This is the way back when the server is lost but the bucket survives.
+- **From the command line.** `<app> restore <file>` is the operator's door to a server where the app will not start, and it reads `.age` too. Afloat has it. Uruni decides between it and `uruni rebuild` in its Production milestone. In Balances it stays parked until off-site lands.
+
+### 8. The screen (the Cadangan card or its counterpart)
+Top to bottom:
+1. **Cadangkan sekarang** (primary).
+2. Its press line (`role=status`), shown only when off-site is set up.
+3. The status, on **two lines**: *Cadangan terakhir: \<time\>*, then *Di luar server: \<time\>* only when off-site is set up.
+4. The failure line, if there is one.
+5. **One list** merging local and bucket rows by plain name, newest `taken_at` first, then name descending. Each row is one whole-row button:
+   - an icon for where the backup lives: `HardDrives` for this server only, `CloudCheck` for both, `Cloud` for the bucket only (Phosphor duotone);
+   - line 1 is the date and time;
+   - line 2 is the kind and where the backup lives.
+
+   The accessible name puts a screen-reader-only verb first and has no `aria-label`. The row opens a detail dialog:
+   - a record summary (date, kind, where);
+   - actions: *Unduh* (hidden for a bucket-only row) and *Pulihkan* with `ArrowCounterClockwise`.
+
+   The restore confirm **replaces** the dialog and never stacks on it.
+6. **Pulihkan dari berkas** (outline, last).
+
+The place a backup lives is never labelled "Lokasi" (in Uruni that word means a money location). The copy has no em dash.
+
+### 9. Multi-user apps only (Afloat, Balances; Uruni has one user)
+- **Only members restore.** The person restoring must be a member in the backup.
+- **Members are told.** After a restore, best-effort localized emails go to the person who restored and to the other members.
+
+### 10. The demo
+A press writes a local copy only. The off-site routes answer 403.
+
+**Each app's part.**
+- **Uruni.** Make four changes:
+  - **Scheduler:** the rolling 24h window; reuse of an equal `pre_restore` backup.
+  - **Names:** the `scheduled`/`pre_restore` kind names; UTC names.
+  - **API:**
+    - wrap `GET /api/backups`;
+    - send `taken_at` in UTC and drop `date`;
+    - send `location` as `server`/`server_and_offsite`;
+    - add `current_passphrase` to the bucket list;
+    - strip `k<N>` on the server.
+  - **Restore:** ask the password on download; accept an `.age` upload; *Undo last restore*; Remove starts no run; the screen order and the status on two lines.
+- **Afloat.** Make three changes:
+  - **Screen:** the card order, the status on two lines, the accessible name, the record-summary dialog with the Pulihkan icon, and no "Lokasi".
+  - **Multi-user:** any part of section 9 it lacks.
+  - **Restore:** the password as the confirm and *Undo last restore* (section 7).
+  - **Check:** a press's `uploaded_fresh` survives a re-arm.
+- **Balances.** Rescope #352 to "adopt this design". That means:
+  - in-app per-household backups, on Postgres now or SQLite later;
+  - off-site with `internal/offsite`;
+  - this API and screen;
+  - a quarterly restore drill as an ops step on top.
+
+  The password confirm and *Undo last restore* replace its typed *ERASE* and its checkbox. Its UTC rule also covers the row timestamps that today carry the server's offset.
+
+**When a variant is needed, copy the app that already has it.** A variant this ADR names as one app's is that app's to show:
+
+| An app later needs | Copy from |
+|---|---|
+| Attachments (images) in its backups: the zip layout with its files, and restoring them | **Uruni** |
+| More than one tenant per instance: tenant-keyed names, settings, rotation and scheduler | **Afloat** |
+| More than one user: the membership gate and the restore emails (section 9) | **Balances** (Afloat for anything Balances lacks) |
+
+The app being copied stays the reference, not the authority (see the status line). The app that copies records what it took in its own ADR.
+
+**Consequences.**
+- One description of backups, three implementations. Balances copies this ADR and Afloat's code (the multi-tenant shape), not two codebases.
+- Uruni renames kinds and fields that its own ADRs and CONTEXT.md use (`daily`, `at`, `local`/`both`). Old file names stay readable, so nothing on a live server is orphaned.
+- Each app's own ADR stays its authority. A later change to the shared design is a new ADR here first, then a follow-up in each app.
