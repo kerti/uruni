@@ -87,7 +87,8 @@ jobs:
           grep -q '"status":[[:space:]]*"ok"' /tmp/healthz.json
           # Distroless has no shell or ls: list the volume from a throwaway image.
           docker run --rm -v uruni-ci-backups:/b:ro busybox:1.38.0@sha256:fd7dc98638c8e305f4dc34e979f1c0fdfdcaeb0fbf8fcff77ae834b6da3d7e6e ls /b | tee /tmp/dumps.txt
-          grep -Eq '^uruni-[0-9]{8}-[0-9]{6}-daily-fv[0-9]+-[0-9a-f]{12}\.zip$' /tmp/dumps.txt
+          # The boot dump is named in UTC with the utc token and kind scheduled (ADR-057).
+          grep -Eq '^uruni-[0-9]{8}-[0-9]{6}-utc-scheduled-fv[0-9]+-[0-9a-f]{12}\.zip$' /tmp/dumps.txt
       # `uruni rebuild` (#516) under the same hardening as the app: read-only root
       # filesystem, no capabilities, scratch and swap on the data volume. The
       # backup is made the way a person makes one (register, download) and the

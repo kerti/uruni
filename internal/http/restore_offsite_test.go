@@ -888,8 +888,8 @@ func TestEncryptedRestoreRoutesOutliveTheServersBaseTimeouts(t *testing.T) {
 
 	// The bucket restore: its listing outlasts the base WriteTimeout, and the
 	// handler still answers (the object is not there).
-	const key = "uruni-20261002-003000-daily-fv2-0123456789ab.zip"
-	req, err = http.NewRequest(http.MethodPost, srv.URL+"/api/restore/inspect-offsite/"+key, nil)
+	const dumpName = "uruni-20261002-003000-daily-fv2-0123456789ab.zip"
+	req, err = http.NewRequest(http.MethodPost, srv.URL+"/api/restore/inspect-offsite/"+dumpName, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
