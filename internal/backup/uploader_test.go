@@ -950,8 +950,17 @@ func TestSchedulerAndUploaderTogetherServeTheButton(t *testing.T) {
 	if err != nil || !out.Wrote || out.Dump.Kind != KindManual {
 		t.Fatalf("press on a changed fund = %+v, %v, want a manual dump", out, err)
 	}
-	if st := f.u.Status(); !st.Pending || st.Button != nil {
-		t.Errorf("the press returned before pending was set and the old answer cleared: %+v", st)
+	// The press armed its tick through PressRequested, which set pending and cleared
+	// the old answer before the tick ran. By the time Press returns, AfterTick has
+	// already handed the new dump to the uploader, and against the in-memory bucket
+	// that upload may have finished too: so this run's answer may already be in.
+	// What must never be here is the previous press's "nothing new".
+	if st := f.u.Status(); st.Pending {
+		if st.Button != nil {
+			t.Errorf("pending with an answer still showing: %+v (button %+v)", st, *st.Button)
+		}
+	} else if st.Button == nil || st.Button.Kind != ResultUploadedFresh {
+		t.Errorf("the press returned with the old answer, not pending and not this run's: %+v", st)
 	}
 	waitFor(t, func() bool {
 		st := f.u.Status()
@@ -1235,8 +1244,9 @@ func TestSettingsChangedByARemovalBlanksTheStatusAndFreesAPendingPress(t *testin
 	if st := f.u.Status(); !st.LastOffsiteAt.IsZero() || st.Pending || st.Failure != nil || st.Button != nil {
 		t.Errorf("status after a removal = %+v, want blank", st)
 	}
-	if len(f.u.wake) != 1 {
-		t.Error("a run was not signalled")
+	// A removal signals no run (ADR-057 section 5): there is nothing to try.
+	if len(f.u.wake) != 0 {
+		t.Error("a removal signalled a run")
 	}
 	f.pressTickEnded(TickResult{})
 	f.run()

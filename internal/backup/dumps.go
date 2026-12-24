@@ -36,8 +36,9 @@ import (
 type Kind string
 
 const (
-	// KindDaily is the scheduled once-a-day dump, and also what the boot-time
-	// format-version dump writes: in substance, today's daily copy.
+	// KindDaily is the scheduled dump, at most one per rolling 24h (ADR-057), and
+	// also what the boot-time format-version dump writes: in substance, the
+	// current scheduled copy.
 	KindDaily Kind = "daily"
 	// KindManual is the dump "Cadangkan sekarang" asks for (ADR-056): written only when
 	// the fund changed since the newest daily or manual dump, with a quota of its own so
@@ -397,20 +398,19 @@ func writeDump(ctx context.Context, read documentReader, assemble zipAssembler, 
 // writeDailyIfNeeded is the scheduler's hourly tick (scheduler.go): write a fresh
 // "daily" dump exactly when both are true -
 //
-//  1. no daily dump exists yet for today in the fund's zone (not the most
-//     recent dump's date: a boot-time dump earlier today already counts as
-//     today's daily copy; and the comparison is of instants, both read in the
-//     zone the fund has now, so a zone change never makes yesterday evening's
-//     dump count as today's). Only daily dumps count: a manual one does not
-//     stand in for the day's scheduled dump (ADR-056); and
+//  1. no daily dump was taken in the last 24h (withinScheduledWindow, ADR-057:
+//     a rolling window, read from instants, so no zone and no zone change moves
+//     it; a boot-time dump counts as the window's scheduled copy). Only daily
+//     dumps count: a manual one does not stand in for the scheduled dump
+//     (ADR-056); and
 //  2. the fund has changed since the newest daily or manual dump of any date
 //     (changeHash against that DumpInfo's Hash, parsed from its filename,
 //     never recomputed from the old dump). A press that already dumped the
 //     current state therefore leaves the scheduled tick nothing to write.
 //
-// Both, not either: a restart on a day nothing changed since yesterday's dump
-// writes nothing (ADR-012: retention counts versions, not days), and a fund
-// that changed twice in a day still gets one daily dump.
+// Both, not either: a restart when nothing changed since the last dump writes
+// nothing (ADR-012: retention counts versions, not days), and a fund that
+// changed twice inside 24h still gets one daily dump.
 //
 // A write that happens ends by pruning (pruneAfterWrite): the caller never
 // calls applyRetention itself, and a prune that fails is logged on logger, not
@@ -421,8 +421,8 @@ func writeDailyIfNeeded(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDi
 }
 
 // writeManualIfChanged is "Cadangkan sekarang"'s tick (ADR-056): a "manual" dump
-// when the fund changed since the newest daily or manual dump, with the "once a day"
-// clause not applying at all. The DumpInfo is the dump written, or when the fund
+// when the fund changed since the newest daily or manual dump, with the scheduled
+// window not applying at all. The DumpInfo is the dump written, or when the fund
 // is unchanged the newest daily or manual dump (what the press answers with).
 func writeManualIfChanged(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, now time.Time, logger *slog.Logger) (dump DumpInfo, written bool, err error) {
 	return writeKind(ctx, sqlDB, uploadsDir, backupDir, now, KindManual, logger)
@@ -451,6 +451,20 @@ func writeDailyIfNeededWith(ctx context.Context, read documentReader, assemble z
 	return dump.Name, written, err
 }
 
+// ScheduledWindow is the least time between two scheduled dumps (ADR-057 section
+// 3): a rolling 24h, not a calendar day, so the rule needs no time zone and reads
+// the same for one fund or many tenants.
+const ScheduledWindow = 24 * time.Hour
+
+// withinScheduledWindow reports whether a scheduled dump taken at when still
+// holds the window at now. A dump dated after now (a clock set back) does not:
+// it cannot have been taken in the last 24h, and letting it block would stop
+// scheduled dumps until the clock caught up with it.
+func withinScheduledWindow(when, now time.Time) bool {
+	age := now.Sub(when)
+	return age >= 0 && age < ScheduledWindow
+}
+
 // isChangeBaseline reports whether a dump's hash is what "did the fund change"
 // compares against: the newest daily or manual dump. A pre-restore dump is a safety
 // net for a state the treasurer is about to replace, never the fund's own history.
@@ -460,15 +474,16 @@ func isChangeBaseline(k Kind) bool { return k == KindDaily || k == KindManual }
 // (the scheduled tick) or KindManual (a press).
 //
 // The change check is the same for both: no write unless the fund differs from the
-// newest daily or manual dump, decided from the hash alone. The "today has its
-// dump" window applies to the daily kind only, and counts daily dumps only.
+// newest daily or manual dump, decided from the hash alone. The scheduled window
+// (withinScheduledWindow, ADR-057) applies to the daily kind only, and counts
+// daily dumps only: a press neither waits for it nor resets it.
 //
 // The DumpInfo is the dump written; with nothing written it is the newest daily or
 // manual dump when the fund is unchanged, and the zero value when the daily window
 // said no. (A press on a fund with no daily or manual dump always writes.)
 func writeKindWith(ctx context.Context, read documentReader, assemble zipAssembler, check func(context.Context) error, uploadsDir, backupDir, zone string, now time.Time, kind Kind) (dump DumpInfo, written bool, err error) {
-	loc, err := tz.Load(zone)
-	if err != nil {
+	// The zone stamps the dump's name; refuse an unknown one before anything is read.
+	if _, err := tz.Load(zone); err != nil {
 		return DumpInfo{}, false, fmt.Errorf("backup: %w", err)
 	}
 	dumps, err := ListDumps(backupDir)
@@ -476,14 +491,13 @@ func writeKindWith(ctx context.Context, read documentReader, assemble zipAssembl
 		return DumpInfo{}, false, err
 	}
 
-	today := now.In(loc).Format("2006-01-02")
 	var newest DumpInfo
 	haveNewest := false
 	for _, d := range dumps { // newest first
 		if isChangeBaseline(d.Kind) && !haveNewest {
 			newest, haveNewest = d, true
 		}
-		if kind == KindDaily && d.Kind == KindDaily && d.When.In(loc).Format("2006-01-02") == today {
+		if kind == KindDaily && d.Kind == KindDaily && withinScheduledWindow(d.When, now) {
 			return DumpInfo{}, false, nil
 		}
 	}
@@ -498,7 +512,7 @@ func writeKindWith(ctx context.Context, read documentReader, assemble zipAssembl
 		return newest, false, nil
 	}
 	// Only a dump that will be written pays for the integrity check (#505), so it
-	// runs about once a day. A damaged file is refused: dumping it would count
+	// runs at most about once a day. A damaged file is refused: dumping it would count
 	// against a retention quota and could push the last good backups out.
 	if check != nil {
 		if err := check(ctx); err != nil {
@@ -518,19 +532,65 @@ func writeKindWith(ctx context.Context, read documentReader, assemble zipAssembl
 
 // WritePreRestoreDump is the safety-net dump ADR-012's restore path takes
 // before it changes a row. Restore calls it before its transaction opens,
-// and `migrate down` before it rolls a step back. Unconditional, like
-// WriteDump, and it ends by pruning (pruneAfterWrite) so callers need not know
-// about applyRetention. A prune that fails is logged on logger and never
-// returned: once the dump is on disk the safety net exists, and an old dump
-// that cannot be deleted must not refuse the restore or rollback it was taken
-// for. An error here means no dump was written. logger must not be nil.
+// and `migrate down` before it rolls a step back.
+//
+// It reuses rather than writes when the newest pre-restore dump already holds
+// the live state, in this build's format (ADR-057 section 3): a retried
+// restore, or a second one before anything changed, would otherwise push the
+// older safety nets out of the three slots with copies of one state. The name
+// is the dump that now stands as the safety net, written or reused.
+//
+// A write ends by pruning (pruneAfterWrite) so callers need not know about
+// applyRetention. A prune that fails is logged on logger and never returned:
+// once the dump is on disk the safety net exists, and an old dump that cannot
+// be deleted must not refuse the restore or rollback it was taken for. An error
+// here means no safety net exists. logger must not be nil.
 func WritePreRestoreDump(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, now time.Time, logger *slog.Logger) (name string, err error) {
-	name, err = WriteDump(ctx, sqlDB, uploadsDir, backupDir, KindPreRestore, now)
+	zone, err := InstanceZone(ctx, store.New(sqlDB))
 	if err != nil {
 		return "", err
 	}
-	pruneAfterWrite(backupDir, logger)
+	name, written, err := writePreRestoreWith(ctx, readDocumentFrom(sqlDB), assembleZip, uploadsDir, backupDir, zone, now)
+	if err != nil {
+		return "", err
+	}
+	if written {
+		pruneAfterWrite(backupDir, logger)
+	}
 	return name, nil
+}
+
+// writePreRestoreWith is WritePreRestoreDump's decision over an injectable
+// document reader and zip assembler, with the zone already resolved: the newest
+// pre-restore dump when its hash and format match the live state, otherwise a
+// fresh one. Only the newest is compared: it is the one a retry would have
+// written, and the one that stays longest in its slots.
+func writePreRestoreWith(ctx context.Context, read documentReader, assemble zipAssembler, uploadsDir, backupDir, zone string, now time.Time) (name string, written bool, err error) {
+	if _, err := tz.Load(zone); err != nil {
+		return "", false, fmt.Errorf("backup: %w", err)
+	}
+	dumps, err := ListDumps(backupDir)
+	if err != nil {
+		return "", false, err
+	}
+	plan, err := planDump(ctx, read, uploadsDir)
+	if err != nil {
+		return "", false, err
+	}
+	for _, d := range dumps { // newest first
+		if d.Kind != KindPreRestore {
+			continue
+		}
+		if d.Hash == shortHash(plan.hash) && d.FormatVersion == plan.doc.FormatVersion {
+			return d.Name, false, nil
+		}
+		break
+	}
+	name = BuildDumpName(now, zone, KindPreRestore, plan.doc.FormatVersion, plan.hash)
+	if err := plan.writeTo(assemble, uploadsDir, backupDir, name); err != nil {
+		return "", false, err
+	}
+	return name, true, nil
 }
 
 // removeOldDump deletes one dump file for applyRetention. It is os.Remove; a
