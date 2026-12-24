@@ -509,6 +509,9 @@ func TestWritePreRestoreDumpWritesAndAppliesItsOwnQuota(t *testing.T) {
 			t.Fatalf("WritePreRestoreDump() = %v, want no error", err)
 		}
 		names = append(names, name)
+		// A different state each time: an unchanged fund would reuse its newest
+		// pre-restore dump instead of writing one (ADR-057).
+		addTransaction(t, sqlDB, int64(1000+i))
 	}
 
 	dumps, err := ListDumps(backupDir)
@@ -712,5 +715,58 @@ func TestDumpNameEdgeCases(t *testing.T) {
 	}
 	if len(dumps) != 2 || dumps[0].Name != max(a, b) || dumps[1].Name != min(a, b) {
 		t.Errorf("ListDumps() = %v, want [%s %s]", dumps, max(a, b), min(a, b))
+	}
+}
+
+// An unchanged fund reuses its newest pre-restore dump rather than writing a
+// copy of the same state (ADR-057 section 3); a changed one gets a fresh dump.
+// Only the newest pre-restore dump counts, and a daily dump of the same state
+// does not stand in for one.
+func TestWritePreRestoreDumpReusesTheNewestWhenTheFundIsUnchanged(t *testing.T) {
+	t.Parallel()
+	sqlDB := newTestDB(t)
+	uploadsDir := t.TempDir()
+	buildFixture(t, sqlDB, uploadsDir)
+	backupDir := t.TempDir()
+	ctx := context.Background()
+
+	if _, err := WriteDump(ctx, sqlDB, uploadsDir, backupDir, KindDaily, jakartaTime(2026, 9, 19, 12, 0, 0)); err != nil {
+		t.Fatalf("WriteDump(daily) = %v", err)
+	}
+	first, err := WritePreRestoreDump(ctx, sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 20, 12, 0, 0), testDiscardLogger())
+	if err != nil {
+		t.Fatalf("WritePreRestoreDump() = %v", err)
+	}
+	if info, ok := parseDumpName(first); !ok || info.Kind != KindPreRestore {
+		t.Fatalf("first = %q, want a fresh pre-restore dump (a daily one does not count)", first)
+	}
+	again, err := WritePreRestoreDump(ctx, sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 21, 12, 0, 0), testDiscardLogger())
+	if err != nil {
+		t.Fatalf("WritePreRestoreDump(again) = %v", err)
+	}
+	if again != first {
+		t.Errorf("unchanged fund: WritePreRestoreDump = %q, want the newest one reused, %q", again, first)
+	}
+
+	addTransaction(t, sqlDB, 2500)
+	fresh, err := WritePreRestoreDump(ctx, sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 22, 12, 0, 0), testDiscardLogger())
+	if err != nil {
+		t.Fatalf("WritePreRestoreDump(changed) = %v", err)
+	}
+	if fresh == first {
+		t.Errorf("changed fund: WritePreRestoreDump reused %q, want a fresh dump", fresh)
+	}
+	dumps, err := ListDumps(backupDir)
+	if err != nil {
+		t.Fatalf("ListDumps() = %v", err)
+	}
+	var pre int
+	for _, d := range dumps {
+		if d.Kind == KindPreRestore {
+			pre++
+		}
+	}
+	if pre != 2 {
+		t.Errorf("pre-restore dumps on disk = %d, want 2 (one reused, one fresh)", pre)
 	}
 }

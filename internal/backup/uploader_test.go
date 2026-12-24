@@ -1235,8 +1235,9 @@ func TestSettingsChangedByARemovalBlanksTheStatusAndFreesAPendingPress(t *testin
 	if st := f.u.Status(); !st.LastOffsiteAt.IsZero() || st.Pending || st.Failure != nil || st.Button != nil {
 		t.Errorf("status after a removal = %+v, want blank", st)
 	}
-	if len(f.u.wake) != 1 {
-		t.Error("a run was not signalled")
+	// A removal signals no run (ADR-057 section 5): there is nothing to try.
+	if len(f.u.wake) != 0 {
+		t.Error("a removal signalled a run")
 	}
 	f.pressTickEnded(TickResult{})
 	f.run()

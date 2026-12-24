@@ -231,10 +231,14 @@ func (u *Uploader) PressRequested(id int) {
 // (s is what is now stored; the zero Settings after a removal). When the
 // destination differs from the one the remembered status was learned about, that
 // status is dropped on the spot, so Status and /healthz never answer from the old
-// setup; then a run is signalled either way, so a new destination, a new
-// passphrase or a corrected key is tried now and not at the next hourly tick.
+// setup. A save then signals a run, so a new destination, a new passphrase or a
+// corrected key is tried now and not at the next hourly tick. A removal signals
+// nothing (ADR-057 section 5): with no destination there is nothing to try.
 func (u *Uploader) SettingsChanged(s offsite.Settings) {
 	u.adopt(destinationFingerprint(s))
+	if s.IsEmpty() {
+		return
+	}
 	u.signal()
 }
 

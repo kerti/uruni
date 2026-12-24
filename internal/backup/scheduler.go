@@ -11,13 +11,13 @@ import (
 	"github.com/kerti/uruni/internal/stack"
 )
 
-// schedulerInterval is how often RunScheduler asks "does today have its dump
-// yet". An hour, not 24h: a fixed 24h ticker anchored at process start drifts
-// from local midnight over restarts and never re-aligns after downtime
-// (ADR-013 accepts that scheduled work pauses when the app is down, but
-// resuming promptly matters). Hourly polling against writeDailyIfNeeded's
-// idempotent "does today have a dump" check makes a restart notice the gap
-// within the hour.
+// schedulerInterval is how often RunScheduler asks "is a scheduled dump due".
+// An hour, not 24h: a fixed 24h ticker anchored at process start would miss a
+// due dump by up to a day after downtime (ADR-013 accepts that scheduled work
+// pauses when the app is down, but resuming promptly matters). Hourly polling
+// against writeDailyIfNeeded's idempotent 24h-window check (ADR-057) makes a
+// restart notice the gap within the hour, and keeps the window from drifting by
+// more than an hour a day.
 const schedulerInterval = time.Hour
 
 // RunScheduler is ADR-013's in-process scheduler: no cron library or separate

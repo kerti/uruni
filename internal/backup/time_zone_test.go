@@ -213,12 +213,11 @@ func TestInstanceZoneIsTheFirstFundsAndRefusesABrokenOne(t *testing.T) {
 	}
 }
 
-// "Does today have its dump" compares the dump's instant with the current
-// instant, both read in the fund's zone now. A dump taken at 22:30 WIB on 30
-// September is 00:30 on 1 October to a WIT fund, so at 23:00 WIB it already has
-// today's dump; for a WIB fund it is 30 September, and at 00:10 WIB on 1 October
-// it has not.
-func TestHasTodayGotItsDumpIsReadInTheFundsZone(t *testing.T) {
+// The scheduled window is a rolling 24h from the newest daily dump (ADR-057
+// section 3), not a calendar day: neither the fund's zone nor the zone the dump
+// was stamped in moves it. A dump dated in the future (a clock set back) never
+// holds the window.
+func TestTheScheduledWindowIsARolling24hInAnyZone(t *testing.T) {
 	t.Parallel()
 	taken := zoneTime(jakarta, 2026, 9, 30, 22, 30, 0)
 	cases := []struct {
@@ -228,13 +227,12 @@ func TestHasTodayGotItsDumpIsReadInTheFundsZone(t *testing.T) {
 		now         time.Time
 		wantWritten bool
 	}{
-		{"WIB fund, same WIB evening", tz.Jakarta, tz.Jakarta, zoneTime(jakarta, 2026, 9, 30, 23, 0, 0), false},
-		{"WIB fund, after WIB midnight", tz.Jakarta, tz.Jakarta, zoneTime(jakarta, 2026, 10, 1, 0, 10, 0), true},
-		{"WIT fund, the WIB dump is already WIT's today", tz.Jayapura, tz.Jakarta, zoneTime(jakarta, 2026, 9, 30, 23, 0, 0), false},
-		{"WIT fund, before WIT midnight", tz.Jayapura, tz.Jakarta, zoneTime(jakarta, 2026, 9, 30, 21, 59, 0), true},
-		{"WIB fund that was WIT: the evening dump is not today's", tz.Jakarta, tz.Jayapura, zoneTime(jakarta, 2026, 10, 1, 0, 10, 0), true},
-		{"WIB fund that was WIT: still the same WIB day", tz.Jakarta, tz.Jayapura, zoneTime(jakarta, 2026, 9, 30, 23, 0, 0), false},
-		{"WITA fund, WITA-stamped dump, next WITA day", tz.Makassar, tz.Makassar, zoneTime(jakarta, 2026, 10, 1, 0, 30, 0), true},
+		{"WIB fund, after WIB midnight but inside 24h", tz.Jakarta, tz.Jakarta, zoneTime(jakarta, 2026, 10, 1, 0, 10, 0), false},
+		{"WIB fund, a minute short of 24h", tz.Jakarta, tz.Jakarta, taken.Add(ScheduledWindow - time.Minute), false},
+		{"WIB fund, exactly 24h", tz.Jakarta, tz.Jakarta, taken.Add(ScheduledWindow), true},
+		{"WIT fund, WIB-stamped dump, inside 24h", tz.Jayapura, tz.Jakarta, zoneTime(jakarta, 2026, 10, 1, 12, 0, 0), false},
+		{"WITA fund, WITA-stamped dump, past 24h", tz.Makassar, tz.Makassar, taken.Add(25 * time.Hour), true},
+		{"a dump dated in the future does not hold the window", tz.Jakarta, tz.Jakarta, taken.Add(-time.Hour), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -245,7 +243,7 @@ func TestHasTodayGotItsDumpIsReadInTheFundsZone(t *testing.T) {
 			touch(t, dir, BuildDumpName(taken, tc.existing, KindDaily, FormatVersion, "ffffffffffffffff"))
 
 			// The fund's own hash differs from the placeholder, so the change check
-			// never hides the day check.
+			// never hides the window.
 			_, written, err := writeDailyIfNeededWith(context.Background(), readDocumentFrom(sqlDB), assembleZip, nil, t.TempDir(), dir, tc.zone, tc.now)
 			if err != nil {
 				t.Fatalf("writeDailyIfNeededWith() = %v", err)
