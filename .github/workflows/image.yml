@@ -101,7 +101,10 @@ jobs:
           curl -fsS -c /tmp/rebuild-jar -H 'Content-Type: application/json' \
             -d '{"email":"ci@example.org","password":"ci-rebuild-password"}' \
             http://127.0.0.1:16720/api/register
-          curl -fsS -b /tmp/rebuild-jar -o /tmp/rebuild-in/backup.zip http://127.0.0.1:16720/api/backup
+          # The download asks for the current password (ADR-057 section 7, #1000).
+          curl -fsS -b /tmp/rebuild-jar -H 'Content-Type: application/json' \
+            -d '{"current_password":"ci-rebuild-password"}' \
+            -o /tmp/rebuild-in/backup.zip http://127.0.0.1:16720/api/backup
           chmod 644 /tmp/rebuild-in/backup.zip
           docker stop uruni-ci
           docker volume create uruni-ci-data2
