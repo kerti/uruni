@@ -67,6 +67,7 @@
   "restore_invalid_file",
   "restore_passphrase_required",
   "restore_totals_mismatch",
+  "restore_undo_unavailable",
   "restore_upload_expired",
   "restore_wrong_passphrase",
   "reversal_adjustment",

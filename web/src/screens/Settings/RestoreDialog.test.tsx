@@ -97,15 +97,18 @@ describe('RestoreDialog', () => {
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
         '/api/restore/confirm',
-        expect.objectContaining({ method: 'POST', body: JSON.stringify({ token: 'a-fresh-token', password: 'correct-horse-battery' }) }),
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ token: 'a-fresh-token', current_password: 'correct-horse-battery' }),
+        }),
       ),
     )
     await waitFor(() => expect(reloadMock).toHaveBeenCalled())
   })
 
-  it('shows the shared invalid_credentials copy on a wrong password, without reloading', async () => {
+  it('shows the shared wrong_current_password copy on a wrong password, without reloading', async () => {
     const fetchMock = stubFetch({
-      confirm: () => jsonResponse({ error: { code: 'invalid_credentials', message: 'Invalid email or password.' } }, 401),
+      confirm: () => jsonResponse({ error: { code: 'wrong_current_password', message: 'The current password is incorrect.' } }, 403),
     })
     const user = userEvent.setup()
     render(<RestoreDialog />)
@@ -115,7 +118,7 @@ describe('RestoreDialog', () => {
     await user.type(screen.getByLabelText(confirmText.passwordLabel), 'wrong-password')
     await user.click(screen.getByRole('button', { name: confirmText.confirm }))
 
-    expect(await screen.findByText(common.errors.invalid_credentials)).toBeInTheDocument()
+    expect(await screen.findByText(common.errors.wrong_current_password)).toBeInTheDocument()
     expect(reloadMock).not.toHaveBeenCalled()
   })
 
@@ -168,7 +171,7 @@ describe('RestoreDialog', () => {
 
   it("does not carry a cancelled attempt's wrong-password error into the next restore", async () => {
     const fetchMock = stubFetch({
-      confirm: () => jsonResponse({ error: { code: 'invalid_credentials', message: 'Invalid email or password.' } }, 401),
+      confirm: () => jsonResponse({ error: { code: 'wrong_current_password', message: 'The current password is incorrect.' } }, 403),
     })
     const user = userEvent.setup()
     const ref = createRef<RestoreDialogHandle>()
@@ -177,14 +180,14 @@ describe('RestoreDialog', () => {
     await chooseFile(fetchMock)
     await user.type(await screen.findByLabelText(confirmText.passwordLabel), 'wrong-password')
     await user.click(screen.getByRole('button', { name: confirmText.confirm }))
-    await screen.findByText(common.errors.invalid_credentials)
+    await screen.findByText(common.errors.wrong_current_password)
     await user.click(screen.getAllByRole('button', { name: copy.common.close })[0])
     await waitFor(() => expect(screen.queryByLabelText(confirmText.passwordLabel)).not.toBeInTheDocument())
 
     act(() => ref.current?.openForStoredBackup('uruni-20260930-010000-daily-fv1-aaaaaaaaaaaa.zip'))
 
     await screen.findByLabelText(confirmText.passwordLabel)
-    expect(screen.queryByText(common.errors.invalid_credentials)).not.toBeInTheDocument()
+    expect(screen.queryByText(common.errors.wrong_current_password)).not.toBeInTheDocument()
   })
 })
 

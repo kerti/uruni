@@ -147,7 +147,7 @@ func newRestoreFixture(t *testing.T, demo bool) *restoreFixture {
 	}
 	of.store = f.sized
 	setUpFund(t, f.h)
-	f.zip = downloadRealBackupZip(t, f.h)
+	f.zip = downloadRealBackupZipAs(t, f.h, ofPassword)
 	// The live fund now differs from the backup, so a restore that happened is
 	// visible in the data and one that did not is too.
 	if rec := patchFund(t, f.h, `{"name":"`+changedFundName+`"}`); rec.Code != http.StatusOK {

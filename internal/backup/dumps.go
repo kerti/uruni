@@ -669,10 +669,12 @@ func applyRetention(backupDir string, scheduledKeep, manualKeep, preRestoreKeep 
 
 	quota := map[Kind]int{KindScheduled: scheduledKeep, KindManual: manualKeep, KindPreRestore: preRestoreKeep}
 	seen := map[Kind]int{}
+	// The dump an undo offer points to stays while the offer's file does (undo.go).
+	keep := protectedDump(backupDir)
 
 	for _, d := range dumps {
 		seen[d.Kind]++
-		if seen[d.Kind] <= quota[d.Kind] {
+		if seen[d.Kind] <= quota[d.Kind] || d.Name == keep {
 			continue
 		}
 		if err := removeOldDump(filepath.Join(backupDir, d.Name)); err != nil && !errors.Is(err, os.ErrNotExist) {

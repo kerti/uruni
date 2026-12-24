@@ -289,7 +289,7 @@ func TestBackupDownloadsAreLogged(t *testing.T) {
 	name := backup.BuildDumpName(time.Now(), backup.KindScheduled, backup.FormatVersion, "eeeeeeeeeeeeeeee")
 	writeTestDumpFile(t, backupDir, name, zipBytes)
 	logs.Reset()
-	if rec := getStoredBackup(t, h, name); rec.Code != http.StatusOK {
+	if rec := postStoredBackup(t, h, name); rec.Code != http.StatusOK {
 		t.Fatalf("stored download = %d", rec.Code)
 	}
 	wantEvent(t, logs, "backup_downloaded", "INFO", "kind=stored", "name="+name)
@@ -311,7 +311,7 @@ func TestRestoreSecurityEvents(t *testing.T) {
 	token := decodeInspectToken(t, inspected)
 
 	logs.Reset()
-	if rec := postRestoreConfirm(t, h, token, "not-the-password"); rec.Code != http.StatusUnauthorized {
+	if rec := postRestoreConfirm(t, h, token, "not-the-password"); rec.Code != http.StatusForbidden {
 		t.Fatalf("wrong password confirm = %d", rec.Code)
 	}
 	wantEvent(t, logs, "restore_confirm_refused", "WARN", "reason=wrong_password")

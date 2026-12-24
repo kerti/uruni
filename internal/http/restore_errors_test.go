@@ -229,8 +229,8 @@ func TestRestoreInspectRefusesATotalsMismatch(t *testing.T) {
 	}
 }
 
-// Confirm re-checks the password, so it shares login's limiter (under its own
-// key): enough wrong guesses lock it before the password is looked at.
+// Confirm re-checks the password through the one re-ask every guarded route shares,
+// so enough wrong guesses lock it before the password is looked at.
 func TestRestoreConfirmIsRateLimited(t *testing.T) {
 	t.Parallel()
 	r := testRouter(t)
@@ -238,9 +238,7 @@ func TestRestoreConfirmIsRateLimited(t *testing.T) {
 	token := decodeInspectToken(t, postRestoreInspect(t, r, downloadRealBackupZip(t, r)))
 
 	for i := 0; i < loginRateLimitMaxAttempts; i++ {
-		if rec := postRestoreConfirm(t, r, token, "wrong-guess"); rec.Code != http.StatusUnauthorized {
-			t.Fatalf("wrong guess %d = %d, want %d", i+1, rec.Code, http.StatusUnauthorized)
-		}
+		assertAPIError(t, postRestoreConfirm(t, r, token, "wrong-guess"), http.StatusForbidden, "wrong_current_password")
 	}
 	rec := postRestoreConfirm(t, r, token, fixturePassword)
 	assertAPIError(t, rec, http.StatusTooManyRequests, "too_many_requests")

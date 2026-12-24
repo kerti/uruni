@@ -19,10 +19,29 @@ import (
 	"github.com/kerti/uruni/internal/store"
 )
 
-func getBackup(t *testing.T, r http.Handler) *httptest.ResponseRecorder {
+// postBackup is POST /api/backup with the fixture's password, the way the SPA asks
+// for the full export.
+func postBackup(t *testing.T, r http.Handler) *httptest.ResponseRecorder {
 	t.Helper()
+	return postBackupWith(t, r, fixturePassword)
+}
+
+// postBackupWith is postBackup with a chosen password in the body.
+func postBackupWith(t *testing.T, r http.Handler, password string) *httptest.ResponseRecorder {
+	t.Helper()
+	return postPasswordBody(t, r, "/api/backup", password)
+}
+
+// postPasswordBody posts {"current_password": password} to path: the body the two
+// downloads and the undo route share.
+func postPasswordBody(t *testing.T, r http.Handler, path, password string) *httptest.ResponseRecorder {
+	t.Helper()
+	b, err := json.Marshal(currentPasswordRequest{CurrentPassword: password})
+	if err != nil {
+		t.Fatalf("marshaling the password body: %v", err)
+	}
 	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/backup", nil))
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, path, bytes.NewReader(b)))
 	return rec
 }
 
@@ -35,9 +54,9 @@ func TestDownloadBackupRequiresASession(t *testing.T) {
 	sqlDB := testStoreDB(t)
 	r := New(Deps{Assets: testAssets(), Build: testBuild, Ledger: ledger.New(sqlDB), Queries: store.New(sqlDB), DB: sqlDB, Logger: testLogger(), Auth: auth.New(sqlDB), BaseURL: "", UploadsDir: t.TempDir(), BackupDir: t.TempDir()})
 
-	rec := getBackup(t, r)
+	rec := postBackup(t, r)
 	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("GET /api/backup (no session) = %d, want %d (body: %s)", rec.Code, http.StatusUnauthorized, rec.Body.String())
+		t.Fatalf("POST /api/backup (no session) = %d, want %d (body: %s)", rec.Code, http.StatusUnauthorized, rec.Body.String())
 	}
 }
 
@@ -56,9 +75,9 @@ func TestDownloadBackupReturnsAZipWithJSONAndReceipt(t *testing.T) {
 		t.Fatalf("POST .../receipts = %d, want %d (body: %s)", uploadRec.Code, http.StatusCreated, uploadRec.Body.String())
 	}
 
-	rec := getBackup(t, r)
+	rec := postBackup(t, r)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/backup = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body.String())
+		t.Fatalf("POST /api/backup = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body.String())
 	}
 	if ct := rec.Header().Get("Content-Type"); ct != "application/zip" {
 		t.Errorf("Content-Type = %q, want %q", ct, "application/zip")
@@ -141,11 +160,9 @@ func getBackups(t *testing.T, r http.Handler) *httptest.ResponseRecorder {
 	return rec
 }
 
-func getStoredBackup(t *testing.T, r http.Handler, name string) *httptest.ResponseRecorder {
+func postStoredBackup(t *testing.T, r http.Handler, name string) *httptest.ResponseRecorder {
 	t.Helper()
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/backups/"+name, nil))
-	return rec
+	return postPasswordBody(t, r, "/api/backups/"+name, fixturePassword)
 }
 
 func writeTestDumpFile(t *testing.T, dir, name string, data []byte) {
@@ -251,9 +268,9 @@ func TestDownloadStoredBackupServesExactBytesUnderItsOwnName(t *testing.T) {
 	want := []byte("a fixture zip's stub bytes")
 	writeTestDumpFile(t, backupDir, name, want)
 
-	rec := getStoredBackup(t, r, name)
+	rec := postStoredBackup(t, r, name)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/backups/%s = %d, want %d (body: %s)", name, rec.Code, http.StatusOK, rec.Body.String())
+		t.Fatalf("POST /api/backups/%s = %d, want %d (body: %s)", name, rec.Code, http.StatusOK, rec.Body.String())
 	}
 	if ct := rec.Header().Get("Content-Type"); ct != "application/zip" {
 		t.Errorf("Content-Type = %q, want application/zip", ct)
@@ -274,9 +291,9 @@ func TestDownloadStoredBackupRejectsUnknownName(t *testing.T) {
 	r, _ := authedRouterWithBackupDir(t)
 	name := backup.BuildDumpName(time.Date(2026, 9, 30, 1, 0, 0, 0, time.UTC), backup.KindScheduled, backup.FormatVersion, "dddddddddddddddd")
 
-	rec := getStoredBackup(t, r, name)
+	rec := postStoredBackup(t, r, name)
 	if rec.Code != http.StatusNotFound {
-		t.Fatalf("GET /api/backups/%s = %d, want %d (body: %s)", name, rec.Code, http.StatusNotFound, rec.Body.String())
+		t.Fatalf("POST /api/backups/%s = %d, want %d (body: %s)", name, rec.Code, http.StatusNotFound, rec.Body.String())
 	}
 }
 
@@ -301,12 +318,12 @@ func TestDownloadStoredBackupRefusesPathTraversal(t *testing.T) {
 		"not-a-dump-at-all.zip",
 	}
 	for _, name := range cases {
-		rec := getStoredBackup(t, r, name)
+		rec := postStoredBackup(t, r, name)
 		if rec.Code == http.StatusOK {
-			t.Errorf("GET /api/backups/%s = 200, want it refused (body: %s)", name, rec.Body.String())
+			t.Errorf("POST /api/backups/%s = 200, want it refused (body: %s)", name, rec.Body.String())
 		}
 		if strings.Contains(rec.Body.String(), "should never be servable") {
-			t.Errorf("GET /api/backups/%s leaked the sibling file's contents", name)
+			t.Errorf("POST /api/backups/%s leaked the sibling file's contents", name)
 		}
 	}
 }
@@ -323,9 +340,9 @@ func TestDownloadBackupSendsItsLengthAndLeavesNoTempFile(t *testing.T) {
 		t.Fatalf("POST .../receipts = %d, want %d (body: %s)", rec.Code, http.StatusCreated, rec.Body.String())
 	}
 
-	rec := getBackup(t, r)
+	rec := postBackup(t, r)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/backup = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body.String())
+		t.Fatalf("POST /api/backup = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body.String())
 	}
 	if got, want := rec.Header().Get("Content-Length"), strconv.Itoa(rec.Body.Len()); got != want {
 		t.Errorf("Content-Length = %q, want %q (the body's length)", got, want)
@@ -358,9 +375,9 @@ func TestDownloadBackupThatFailsWhileBuildingIsA500AndLeavesNothing(t *testing.T
 		t.Fatal(err)
 	}
 
-	rec := getBackup(t, r)
+	rec := postBackup(t, r)
 	if rec.Code != http.StatusInternalServerError {
-		t.Fatalf("GET /api/backup = %d, want %d (body: %s)", rec.Code, http.StatusInternalServerError, rec.Body.String())
+		t.Fatalf("POST /api/backup = %d, want %d (body: %s)", rec.Code, http.StatusInternalServerError, rec.Body.String())
 	}
 	assertNoFilesIn(t, backupDir)
 }

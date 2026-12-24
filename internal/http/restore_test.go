@@ -93,7 +93,7 @@ func postRestoreInspectStored(t *testing.T, r http.Handler, name string) *httpte
 func postRestoreConfirm(t *testing.T, r http.Handler, token, password string) *httptest.ResponseRecorder {
 	t.Helper()
 	//nolint:gosec // not a credential leak - this is the request body POST /api/restore/confirm's contract requires
-	b, err := json.Marshal(restoreConfirmRequest{Token: token, Password: password})
+	b, err := json.Marshal(restoreConfirmRequest{Token: token, CurrentPassword: password})
 	if err != nil {
 		t.Fatalf("marshaling restore confirm request: %v", err)
 	}
@@ -102,13 +102,20 @@ func postRestoreConfirm(t *testing.T, r http.Handler, token, password string) *h
 	return rec
 }
 
-// downloadRealBackupZip is every restore test's fixture: GET /api/backup
+// downloadRealBackupZip is every restore test's fixture: POST /api/backup
 // against a router that already has a fund, so ParseUpload gets a real zip.
 func downloadRealBackupZip(t *testing.T, r http.Handler) []byte {
 	t.Helper()
-	rec := getBackup(t, r)
+	return downloadRealBackupZipAs(t, r, fixturePassword)
+}
+
+// downloadRealBackupZipAs is downloadRealBackupZip for a router whose treasurer
+// registered with another password (the off-site fixture's).
+func downloadRealBackupZipAs(t *testing.T, r http.Handler, password string) []byte {
+	t.Helper()
+	rec := postBackupWith(t, r, password)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/backup = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body.String())
+		t.Fatalf("POST /api/backup = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body.String())
 	}
 	return rec.Body.Bytes()
 }
@@ -174,9 +181,7 @@ func TestRestoreConfirmRefusesWrongPassword(t *testing.T) {
 	}
 
 	rec := postRestoreConfirm(t, r, inspected.Token, "definitely-the-wrong-password")
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("POST /api/restore/confirm (wrong password) = %d, want %d (body: %s)", rec.Code, http.StatusUnauthorized, rec.Body.String())
-	}
+	assertAPIError(t, rec, http.StatusForbidden, "wrong_current_password")
 
 	// The session survives a refused confirm: a gated route still answers.
 	fundRec := httptest.NewRecorder()
@@ -523,9 +528,7 @@ func TestRestoreConfirmWrongPasswordKeepsStagedFile(t *testing.T) {
 	assertRestoreStagingFileExists(t, backupDir, true)
 
 	wrongRec := postRestoreConfirm(t, r, token, "definitely-the-wrong-password")
-	if wrongRec.Code != http.StatusUnauthorized {
-		t.Fatalf("POST /api/restore/confirm (wrong password) = %d, want %d (body: %s)", wrongRec.Code, http.StatusUnauthorized, wrongRec.Body.String())
-	}
+	assertAPIError(t, wrongRec, http.StatusForbidden, "wrong_current_password")
 	assertRestoreStagingFileExists(t, backupDir, true)
 
 	// The treasurer can retry with the same token, proving the stage survived

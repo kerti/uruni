@@ -388,8 +388,9 @@ func TestLogoutLeavesTheDeviceCookie(t *testing.T) {
 	wantLoginWith(t, r, limitsEmail, limitsPassword, home, http.StatusOK, device)
 }
 
-// TestRestoreConfirmIgnoresTheDeviceCookie: restore confirm stays on its
-// network key; a device cookie neither opens nor shortcuts it.
+// TestRestoreConfirmIgnoresTheDeviceCookie: restore confirm is on the one re-ask
+// budget (the client network and the per-user ceiling); a device cookie neither
+// opens nor shortcuts it, so it buys no extra guesses.
 func TestRestoreConfirmIgnoresTheDeviceCookie(t *testing.T) {
 	t.Parallel()
 	r := testRouter(t)
@@ -401,11 +402,11 @@ func TestRestoreConfirmIgnoresTheDeviceCookie(t *testing.T) {
 		r.ServeHTTP(w, req)
 	})
 	for i := 0; i < loginRateLimitMaxAttempts; i++ {
-		if rec := postRestoreConfirm(t, with, token, "wrong-guess"); rec.Code != http.StatusUnauthorized {
-			t.Fatalf("wrong guess %d = %d, want %d", i+1, rec.Code, http.StatusUnauthorized)
-		}
+		assertAPIError(t, postRestoreConfirm(t, with, token, "wrong-guess"), http.StatusForbidden, "wrong_current_password")
 	}
 	assertAPIError(t, postRestoreConfirm(t, with, token, fixturePassword), http.StatusTooManyRequests, "too_many_requests")
+	// Cookie or none, it is the same lock: the device cookie is no budget of its own.
+	assertAPIError(t, postRestoreConfirm(t, r, token, fixturePassword), http.StatusTooManyRequests, "too_many_requests")
 }
 
 // TestLoginLockoutsEscalateAndDecay drives escalation through the handler: 5
@@ -646,12 +647,8 @@ func TestRestoreConfirmIPv6Slash64SharesALimit(t *testing.T) {
 		})
 	}
 	for i := 0; i < loginRateLimitMaxAttempts; i++ {
-		if rec := postRestoreConfirm(t, from(fmt.Sprintf("2001:db8:0:1:%x::1", i+1)), token, "wrong-guess"); rec.Code != http.StatusUnauthorized {
-			t.Fatalf("wrong guess %d = %d, want %d", i+1, rec.Code, http.StatusUnauthorized)
-		}
+		assertAPIError(t, postRestoreConfirm(t, from(fmt.Sprintf("2001:db8:0:1:%x::1", i+1)), token, "wrong-guess"), http.StatusForbidden, "wrong_current_password")
 	}
 	assertAPIError(t, postRestoreConfirm(t, from("2001:db8:0:1:ffff::1"), token, "wrong-guess"), http.StatusTooManyRequests, "too_many_requests")
-	if rec := postRestoreConfirm(t, from("2001:db8:0:2::1"), token, "wrong-guess"); rec.Code != http.StatusUnauthorized {
-		t.Errorf("restore confirm from another /64 = %d, want %d", rec.Code, http.StatusUnauthorized)
-	}
+	assertAPIError(t, postRestoreConfirm(t, from("2001:db8:0:2::1"), token, "wrong-guess"), http.StatusForbidden, "wrong_current_password")
 }

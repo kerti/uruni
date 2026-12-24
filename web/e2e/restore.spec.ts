@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test'
 import { copy } from '../src/copy/id'
 import { expect, logIn, seedPassword, test } from './fixtures'
 import { expectAccessible } from './a11y'
+import { downloadFullBackup } from './backupDownload'
 import { cardButton } from './card'
 import { openSettingsPage } from './settingsNav'
 
@@ -56,11 +57,7 @@ test.describe('restore', () => {
     await openSettings(page)
     await expectAccessible(page)
 
-    // exact: every server-side row's download control is labelled "Unduh
-    // cadangan <kind> <date>", which a substring match also hits.
-    const downloadEvent = page.waitForEvent('download')
-    await page.getByRole('button', { name: backupText.download, exact: true }).click()
-    const zipPath = await (await downloadEvent).path()
+    const zipPath = await downloadFullBackup(page)
 
     // The visible button only clicks this hidden input; Playwright sets the file
     // on the input, as receipts.spec.ts does for photos.

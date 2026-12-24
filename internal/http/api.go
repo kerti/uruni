@@ -313,7 +313,9 @@ func (a *api) routes(r chi.Router) {
 		// memory), so they extend the server's read and write deadlines
 		// (extendDeadlines); everything else keeps the short ones.
 		backupTransfer := r.With(extendDeadlines(a.logger, backupTransferTimeout))
-		backupTransfer.Get("/backup", a.downloadBackup)
+		// A POST, not a GET: the current password rides in the body (ADR-057 section 7),
+		// never a URL or a log line.
+		backupTransfer.Post("/backup", a.downloadBackup)
 
 		// The off-site backup settings (ADR-053): one file, never a secret on the
 		// wire. Reading is open to the session; every write is refused in the demo,
@@ -339,7 +341,7 @@ func (a *api) routes(r chi.Router) {
 		// the demo may press it. It waits while the scheduler's tick writes a zip, so it
 		// has the backup transfer deadlines.
 		backupTransfer.Post("/backups", a.createBackup)
-		backupTransfer.Get("/backups/{name}", a.downloadStoredBackup)
+		backupTransfer.Post("/backups/{name}", a.downloadStoredBackup)
 
 		// Restore from an uploaded backup (ADR-012) or one of the server's stored
 		// dumps: inspect/preview, then confirm with a password re-entry. See
@@ -350,6 +352,9 @@ func (a *api) routes(r chi.Router) {
 		// The upload route above also takes an age file with its passphrase.
 		backupTransfer.Post("/restore/inspect-offsite/{name}", a.inspectOffsiteBackup)
 		backupTransfer.Post("/restore/confirm", a.confirmRestore)
+		// Undo the last restore (ADR-057 section 7): the pre_restore dump that restore
+		// wrote, after the current password, while the fund still equals what it loaded.
+		backupTransfer.Post("/restore/undo", a.undoRestore)
 	})
 }
 

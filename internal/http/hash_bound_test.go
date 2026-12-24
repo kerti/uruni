@@ -320,7 +320,7 @@ func TestBusyHasherAnswers503ServerBusyAndIsNotCountedAsAnAttempt(t *testing.T) 
 	}
 	for i := 0; i < loginRateLimitMaxAttempts+2; i++ {
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/api/restore/confirm", bytes.NewReader([]byte(`{"token":"t","password":"not-the-password"}`)))
+		req := httptest.NewRequest(http.MethodPost, "/api/restore/confirm", bytes.NewReader([]byte(`{"token":"t","current_password":"not-the-password"}`)))
 		req.RemoteAddr = net.JoinHostPort(ip, "1234")
 		authed.ServeHTTP(rec, req)
 		assertAPIError(t, rec, http.StatusServiceUnavailable, "server_busy")
@@ -343,15 +343,15 @@ func TestBusyHasherAnswers503ServerBusyAndIsNotCountedAsAnAttempt(t *testing.T) 
 
 	for i := 0; i < loginRateLimitMaxAttempts; i++ {
 		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/api/restore/confirm", bytes.NewReader([]byte(`{"token":"t","password":"not-the-password"}`)))
+		req := httptest.NewRequest(http.MethodPost, "/api/restore/confirm", bytes.NewReader([]byte(`{"token":"t","current_password":"not-the-password"}`)))
 		req.RemoteAddr = net.JoinHostPort(ip, "1234")
 		authed.ServeHTTP(rec, req)
-		if rec.Code != http.StatusUnauthorized {
-			t.Fatalf("restore confirm %d after the busy spell = %d, want %d (body: %s)", i+1, rec.Code, http.StatusUnauthorized, rec.Body.String())
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("restore confirm %d after the busy spell = %d, want %d (body: %s)", i+1, rec.Code, http.StatusForbidden, rec.Body.String())
 		}
 	}
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/restore/confirm", bytes.NewReader([]byte(`{"token":"t","password":"not-the-password"}`)))
+	req := httptest.NewRequest(http.MethodPost, "/api/restore/confirm", bytes.NewReader([]byte(`{"token":"t","current_password":"not-the-password"}`)))
 	req.RemoteAddr = net.JoinHostPort(ip, "1234")
 	authed.ServeHTTP(rec, req)
 	assertAPIError(t, rec, http.StatusTooManyRequests, "too_many_requests")

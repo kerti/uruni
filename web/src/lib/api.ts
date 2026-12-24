@@ -304,12 +304,22 @@ export async function settleUncertainWrite(err: unknown, reload: () => Promise<v
 
 /**
  * Calls a route that answers with a file rather than JSON - the backup zips,
- * the report's PDF - and returns it as a Blob. A failure throws the same
+ * the report's PDF - and returns it as a Blob; `init` is a POST's method and body
+ * (the backup downloads ask the current password). A failure throws the same
  * ApiError apiFetch does.
  */
-export async function fetchBlob(path: string): Promise<{ blob: Blob; res: Response }> {
-  const { res } = await send(path)
-  return { blob: await res.blob(), res }
+export async function fetchBlob(path: string, init?: ApiInit): Promise<{ blob: Blob; res: Response }> {
+  const { res, idem } = await send(path, init)
+  let blob: Blob
+  try {
+    blob = await res.blob()
+  } catch (err) {
+    idem?.keep()
+    throw err
+  }
+  // A POST that asks for a file carries a password; its key (and the body it remembers) goes with the answer.
+  idem?.settle()
+  return { blob, res }
 }
 
 /** How long a saved Blob's object URL outlives the click that opened it. */

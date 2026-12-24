@@ -1,9 +1,9 @@
-// The Cadangan card's calls (ADR-012/013): GET /api/backup (an on-demand zip,
+// The Cadangan card's calls (ADR-012/013): POST /api/backup (an on-demand zip,
 // built fresh every call), GET /api/backups (the server-side dumps ADR-013's
-// scheduler wrote) and GET /api/backups/{name} (downloading one). The two zip
-// downloads answer with a zip, not JSON, so they go through fetchBlob
-// (lib/api.ts), which throws the same ApiError apiFetch does. The list call
-// is plain JSON, so a plain apiFetch.
+// scheduler wrote) and POST /api/backups/{name} (downloading one). Both downloads
+// ask the current password in the body (ADR-057 section 7) and answer with a zip,
+// not JSON, so they go through fetchBlob (lib/api.ts), which throws the same
+// ApiError apiFetch does. The list call is plain JSON, so a plain apiFetch.
 
 import { UPLOAD_TIMEOUT_MS, apiFetch, apiFetchWithStatus, fetchBlob, plainConnectionError, saveBlob } from '@/lib/api'
 import { todayISODate } from '@/lib/dates'
@@ -37,6 +37,15 @@ export interface StoredBackupList {
   items: StoredBackup[]
   offsite_state: 'not_set' | 'set' | 'failing' | 'needs_attention'
   last_backup_at?: string
+  /** Present only while the last restore can still be undone (ADR-057 section 7). */
+  undo?: UndoOffer
+}
+
+/** The offer to bring back the data from just before the last restore: the pre_restore dump the
+ * restore wrote, and when the restore happened (UTC, whole seconds). */
+export interface UndoOffer {
+  name: string
+  restored_at: string
 }
 
 /** One row of Cadangan's merged list: a dump on this server, or one only the bucket holds. */
@@ -93,15 +102,26 @@ export async function createBackup(): Promise<{ created: boolean; backup: Stored
   return { created: status === 201, backup: body }
 }
 
+/** The body both downloads and the undo send: the current password (ADR-057 section 7). */
+function passwordRequest(password: string): { method: 'POST'; headers: Record<string, string>; body: string; timeoutMs: number } {
+  return {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ current_password: password }),
+    // The server builds the zip before it answers, which can take a while.
+    timeoutMs: UPLOAD_TIMEOUT_MS,
+  }
+}
+
 /**
  * Downloads the backup zip and hands it to the browser to save as
  * `uruni-{today}.zip`, dated with the fund's day (ADR-041) so a second download
  * never lands as "uruni(1).zip". Named here, not from Content-Disposition: the
  * server's clock may run in UTC, a day
- * behind WIB before 07:00.
+ * behind WIB before 07:00. Asks the current password first.
  */
-export async function downloadBackup(): Promise<void> {
-  const { blob } = await fetchBlob('/api/backup')
+export async function downloadBackup(password: string): Promise<void> {
+  const { blob } = await fetchBlob('/api/backup', passwordRequest(password)).catch(plainConnectionError)
   saveBlob(blob, `uruni-${todayISODate()}.zip`)
 }
 
@@ -109,9 +129,17 @@ export async function downloadBackup(): Promise<void> {
  * Downloads one already-written server-side dump (a StoredBackup's `name`)
  * and saves it under that exact name: it already carries the fund's date (and a zone
  * token outside WIB, internal/backup/dumps.go), and a different name than
- * the card shows would confuse.
+ * the card shows would confuse. Asks the current password first.
  */
-export async function downloadStoredBackup(name: string): Promise<void> {
-  const { blob } = await fetchBlob(`/api/backups/${encodeURIComponent(name)}`)
+export async function downloadStoredBackup(name: string, password: string): Promise<void> {
+  const { blob } = await fetchBlob(`/api/backups/${encodeURIComponent(name)}`, passwordRequest(password)).catch(plainConnectionError)
   saveBlob(blob, name)
+}
+
+/**
+ * POST /api/restore/undo: restores the pre_restore dump the last restore wrote, after the
+ * current password. Like any restore, a success signs everyone out, this session included.
+ */
+export function undoRestore(password: string): Promise<void> {
+  return apiFetch<void>('/api/restore/undo', passwordRequest(password)).catch(plainConnectionError)
 }
