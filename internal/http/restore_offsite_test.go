@@ -21,7 +21,6 @@ import (
 
 	"github.com/kerti/uruni/internal/backup"
 	"github.com/kerti/uruni/internal/offsite"
-	"github.com/kerti/uruni/internal/tz"
 )
 
 // ADR-053, "Restore from the bucket, inside the app": the bucket's list, the bucket
@@ -207,11 +206,12 @@ func encryptBytes(t *testing.T, plain []byte, passphrase string) []byte {
 }
 
 // put stores data in the bucket under a fresh dump's object name at generation n
-// and returns the key.
+// and returns the object's key (the fake bucket's own handle; inspectOffsite turns it into
+// the dump's plain name, which is what a restore from the bucket is asked for).
 func (f *restoreFixture) put(n int, data []byte) string {
 	f.t.Helper()
 	f.nextAt = f.nextAt.Add(24 * time.Hour)
-	dump := backup.BuildDumpName(f.nextAt, tz.Jakarta, backup.KindDaily, backup.FormatVersion, "0123456789abcdef")
+	dump := backup.BuildDumpName(f.nextAt, backup.KindScheduled, backup.FormatVersion, "0123456789abcdef")
 	key, ok := backup.BuildRemoteName(dump, n)
 	if !ok {
 		f.t.Fatalf("BuildRemoteName(%q, %d) refused", dump, n)
@@ -220,7 +220,19 @@ func (f *restoreFixture) put(n int, data []byte) string {
 	return key
 }
 
-func (f *restoreFixture) inspectOffsite(key string, body any) *httptest.ResponseRecorder {
+// inspectOffsite asks for a restore from the bucket. target is a plain dump name, as the
+// route takes it; an object key put returned is first reduced to the plain name it holds,
+// and anything else is sent as it is.
+func (f *restoreFixture) inspectOffsite(target string, body any) *httptest.ResponseRecorder {
+	f.t.Helper()
+	if dump, _, ok := backup.ParseRemoteName(target); ok {
+		target = dump.Name
+	}
+	return f.inspectOffsiteRaw(target, body)
+}
+
+// inspectOffsiteRaw sends target exactly as given.
+func (f *restoreFixture) inspectOffsiteRaw(target string, body any) *httptest.ResponseRecorder {
 	f.t.Helper()
 	var rd io.Reader
 	if body != nil {
@@ -231,7 +243,7 @@ func (f *restoreFixture) inspectOffsite(key string, body any) *httptest.Response
 		rd = bytes.NewReader(raw)
 	}
 	rec := httptest.NewRecorder()
-	f.h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/restore/inspect-offsite/"+key, rd))
+	f.h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/restore/inspect-offsite/"+target, rd))
 	return rec
 }
 
@@ -356,7 +368,7 @@ func TestOffsiteBackupsListNeedsASession(t *testing.T) {
 	f := newRestoreFixture(t, false)
 	for _, c := range []struct{ method, path string }{
 		{http.MethodGet, "/api/offsite/backups"},
-		{http.MethodPost, "/api/restore/inspect-offsite/uruni-20261002-003000-daily-fv2-0123456789ab.k1.zip.age"},
+		{http.MethodPost, "/api/restore/inspect-offsite/uruni-20261002-003000-daily-fv2-0123456789ab.zip"},
 	} {
 		rec := httptest.NewRecorder()
 		f.router.ServeHTTP(rec, httptest.NewRequest(c.method, c.path, nil))
@@ -366,20 +378,22 @@ func TestOffsiteBackupsListNeedsASession(t *testing.T) {
 	}
 }
 
-func TestOffsiteBackupsListIsOffWhenNothingIsSetUp(t *testing.T) {
+func TestOffsiteBackupsListIsEmptyWhenNothingIsSetUp(t *testing.T) {
 	t.Parallel()
 	f := newRestoreFixture(t, false)
 	rec := httptest.NewRecorder()
 	f.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/offsite/backups", nil))
-	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"status":"off","items":[]}` {
-		t.Fatalf("GET = %d %s, want 200 off with an empty array", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"items":[]}` {
+		t.Fatalf("GET = %d %s, want 200 with an empty array", rec.Code, rec.Body.String())
 	}
 	if f.sized.lists != 0 || len(f.built) != 0 {
 		t.Error("an unconfigured list reached for the bucket")
 	}
 }
 
-func TestOffsiteBackupsListSaysNeedsAttentionForAnUnusableFile(t *testing.T) {
+// An unusable settings file lists nothing and reaches for no bucket; that the setup
+// needs attention is GET /api/backups's offsite_state now (ADR-057 section 6).
+func TestOffsiteBackupsListIsEmptyForAnUnusableFile(t *testing.T) {
 	t.Parallel()
 	f := newRestoreFixture(t, false)
 	if err := os.MkdirAll(f.dir, 0o700); err != nil {
@@ -390,8 +404,11 @@ func TestOffsiteBackupsListSaysNeedsAttentionForAnUnusableFile(t *testing.T) {
 	}
 	rec := httptest.NewRecorder()
 	f.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/offsite/backups", nil))
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"needs_attention"`) || !strings.Contains(rec.Body.String(), `"items":[]`) {
-		t.Fatalf("GET = %d %s, want 200 needs_attention", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"items":[]}` {
+		t.Fatalf("GET = %d %s, want 200 with an empty array", rec.Code, rec.Body.String())
+	}
+	if f.sized.lists != 0 || len(f.built) != 0 {
+		t.Error("an unusable file's list reached for the bucket")
 	}
 }
 
@@ -401,18 +418,20 @@ func TestOffsiteBackupsListSaysNeedsAttentionForAnUnusableFile(t *testing.T) {
 func TestOffsiteBackupsListKeepsTheHighestGenerationAndIgnoresForeignNames(t *testing.T) {
 	t.Parallel()
 	f := newRestoreFixture(t, false)
-	f.configure(2) // the current generation is 2; the list must not care
+	f.configure(2) // the current generation is 2: the list keeps the highest N per dump, and flags which one is current
 	const (
 		oldest = "uruni-20261001-003000-daily-fv2-aaaaaaaaaaaa"
 		mid    = "uruni-20261002-003000-utc8-daily-fv2-bbbbbbbbbbbb"
 		newest = "uruni-20261003-003000-daily-fv1-cccccccccccc"
 		future = "uruni-20261004-003000-daily-fv99-dddddddddddd"
+		utc    = "uruni-20261005-010203-utc-scheduled-fv3-eeeeeeeeeeee" // a name written since ADR-057
 	)
 	for key, size := range map[string]int{
 		oldest + ".k1.zip.age": 10, oldest + ".k3.zip.age": 30, oldest + ".k2.zip.age": 20,
 		mid + ".k2.zip.age":         22,
 		newest + ".k1.zip.age":      11,
 		future + ".k1.zip.age":      12,
+		utc + ".k2.zip.age":         13,
 		"uruni-connection-test.age": 5, "notes.txt": 5, oldest + ".zip": 5, oldest + ".k0.zip.age": 5,
 		"folder/" + mid + ".k9.zip.age": 5,
 	} {
@@ -429,14 +448,17 @@ func TestOffsiteBackupsListKeepsTheHighestGenerationAndIgnoresForeignNames(t *te
 		t.Errorf("listed with prefixes %q, want one listing of %q", f.sized.prefixes, backup.RemoteNamePrefix)
 	}
 	got := decodeInto[offsiteBackupsResponse](t, rec)
-	if got.Status != "ready" {
-		t.Errorf("status = %q, want ready", got.Status)
+	if strings.Contains(rec.Body.String(), `"status"`) {
+		t.Errorf("body carries a status: %s, want items only (ADR-057)", rec.Body.String())
 	}
+	// name is the plain dump name, taken_at the name's instant in UTC, and current_passphrase
+	// says whether the row's generation is the current one (2): only the k2 rows.
 	want := []offsiteBackupItem{
-		{Name: future + ".k1.zip.age", Date: "2026-10-04", At: "2026-10-04T00:30:00+07:00", Kind: "daily", FormatVersion: 99, IsCurrentFormat: false, CanRestore: false, SizeBytes: 12, KeyGeneration: 1},
-		{Name: newest + ".k1.zip.age", Date: "2026-10-03", At: "2026-10-03T00:30:00+07:00", Kind: "daily", FormatVersion: 1, IsCurrentFormat: false, CanRestore: backup.CanUpgradeFormat(1), SizeBytes: 11, KeyGeneration: 1},
-		{Name: mid + ".k2.zip.age", Date: "2026-10-02", At: "2026-10-02T00:30:00+08:00", Kind: "daily", FormatVersion: 2, IsCurrentFormat: backup.FormatVersion == 2, CanRestore: backup.CanUpgradeFormat(2), SizeBytes: 22, KeyGeneration: 2},
-		{Name: oldest + ".k3.zip.age", Date: "2026-10-01", At: "2026-10-01T00:30:00+07:00", Kind: "daily", FormatVersion: 2, IsCurrentFormat: backup.FormatVersion == 2, CanRestore: backup.CanUpgradeFormat(2), SizeBytes: 30, KeyGeneration: 3},
+		{Name: utc + ".zip", Kind: "scheduled", TakenAt: "2026-10-05T01:02:03Z", SizeBytes: 13, CurrentPassphrase: true, IsCurrentFormat: backup.FormatVersion == 3, CanRestore: backup.CanUpgradeFormat(3)},
+		{Name: future + ".zip", Kind: "scheduled", TakenAt: "2026-10-03T17:30:00Z", SizeBytes: 12, CurrentPassphrase: false, IsCurrentFormat: false, CanRestore: false},
+		{Name: newest + ".zip", Kind: "scheduled", TakenAt: "2026-10-02T17:30:00Z", SizeBytes: 11, CurrentPassphrase: false, IsCurrentFormat: false, CanRestore: backup.CanUpgradeFormat(1)},
+		{Name: mid + ".zip", Kind: "scheduled", TakenAt: "2026-10-01T16:30:00Z", SizeBytes: 22, CurrentPassphrase: true, IsCurrentFormat: backup.FormatVersion == 2, CanRestore: backup.CanUpgradeFormat(2)},
+		{Name: oldest + ".zip", Kind: "scheduled", TakenAt: "2026-09-30T17:30:00Z", SizeBytes: 30, CurrentPassphrase: false, IsCurrentFormat: backup.FormatVersion == 2, CanRestore: backup.CanUpgradeFormat(2)},
 	}
 	if len(got.Items) != len(want) {
 		t.Fatalf("items = %+v, want %d rows", got.Items, len(want))
@@ -519,15 +541,15 @@ func TestRestoreFromTheBucketHappyPathLeavesTheSettingsFileAlone(t *testing.T) {
 func TestRestoreFromTheBucketRefusesWhatItCannotUse(t *testing.T) {
 	t.Parallel()
 	f := newRestoreFixture(t, false)
-	const known = "uruni-20261002-003000-daily-fv2-0123456789ab.k1.zip.age"
+	const known = "uruni-20261002-003000-daily-fv2-0123456789ab.zip"
 
 	// Nothing set up: there is no bucket to ask.
 	assertAPIError(t, f.inspectOffsite(known, nil), http.StatusConflict, "offsite_not_configured")
 	f.configure(1)
 
-	// A name that is not an off-site object is never put into a listing or a GET.
-	for _, bad := range []string{"uruni-connection-test.age", "notes.txt", "uruni-20261002-003000-daily-fv2-0123456789ab.zip", "x" + known + "x"} {
-		assertAPIError(t, f.inspectOffsite(bad, nil), http.StatusBadRequest, "invalid_argument")
+	// A name that is not a dump's plain name (an object key included) is never put into a listing or a GET.
+	for _, bad := range []string{"uruni-connection-test.age", "notes.txt", "uruni-20261002-003000-daily-fv2-0123456789ab.k1.zip.age", "x" + known + "x"} {
+		assertAPIError(t, f.inspectOffsiteRaw(bad, nil), http.StatusBadRequest, "invalid_argument")
 	}
 	// Valid and not there (pruned since the list was fetched).
 	assertAPIError(t, f.inspectOffsite(known, nil), http.StatusNotFound, "not_found")
@@ -644,6 +666,30 @@ func TestRestoreFromTheBucketRefusesATruncatedOrTamperedObjectAsDamaged(t *testi
 		}
 	}
 	f.nothingRestored()
+}
+
+// The route is asked for the dump's plain name and picks the generation itself: the highest
+// the bucket holds, here k2 (the stored passphrase opens it) and not k1 (written under an
+// older one, which would have asked for a passphrase). It does so for a name written before
+// ADR-057 too, whose objects keep their old key.
+func TestRestoreFromTheBucketTakesAPlainNameAndPicksTheHighestGeneration(t *testing.T) {
+	t.Parallel()
+	for _, dump := range []string{
+		"uruni-20261002-003000-utc8-daily-fv2-0123456789ab.zip",
+		"uruni-20261224-012345-utc-scheduled-fv3-0123456789ab.zip",
+	} {
+		f := newRestoreFixture(t, false)
+		f.configure(2)
+		k1, _ := backup.BuildRemoteName(dump, 1)
+		k2, _ := backup.BuildRemoteName(dump, 2)
+		f.sized.objects[k1] = encryptBytes(t, f.zip, olderPassphrase)
+		f.sized.objects[k2] = encryptBytes(t, f.zip, ofPassphrase)
+
+		f.wantRestoredThrough(f.inspectOffsiteRaw(dump, nil))
+		if len(f.sized.getKeys) != 1 || f.sized.getKeys[0] != k2 {
+			t.Errorf("%s: fetched %v, want only %s", dump, f.sized.getKeys, k2)
+		}
+	}
 }
 
 // The stored passphrase is tried first; when it does not open the object the answer
@@ -842,8 +888,8 @@ func TestEncryptedRestoreRoutesOutliveTheServersBaseTimeouts(t *testing.T) {
 
 	// The bucket restore: its listing outlasts the base WriteTimeout, and the
 	// handler still answers (the object is not there).
-	const key = "uruni-20261002-003000-daily-fv2-0123456789ab.k1.zip.age"
-	req, err = http.NewRequest(http.MethodPost, srv.URL+"/api/restore/inspect-offsite/"+key, nil)
+	const dumpName = "uruni-20261002-003000-daily-fv2-0123456789ab.zip"
+	req, err = http.NewRequest(http.MethodPost, srv.URL+"/api/restore/inspect-offsite/"+dumpName, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

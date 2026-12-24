@@ -97,23 +97,23 @@ export function runCategoryText(category: string | undefined): string {
   return (known ? (runCategories[category] ?? categories[category]) : undefined) ?? runCategories.other
 }
 
-/** One dump in the bucket, as GET /api/offsite/backups lists it (ADR-053). Same shape as a
- * stored one, plus the key generation it is locked under. */
+/** One dump in the bucket, as GET /api/offsite/backups lists it (ADR-057 section 6). `name` is the
+ * dump's plain file name (the server strips the key generation and picks the highest), and
+ * `current_passphrase` is true when the stored passphrase opens it. is_current_format and
+ * can_restore are Uruni's own: a bucket-only row has no local file to read them from. */
 export interface OffsiteBackup {
   name: string
-  date: string
-  at: string
-  kind: 'daily' | 'manual' | 'pre-restore'
-  format_version: number
+  kind: 'scheduled' | 'manual' | 'pre_restore'
+  taken_at: string
+  size_bytes: number
+  current_passphrase: boolean
   is_current_format: boolean
   can_restore: boolean
-  size_bytes: number
-  key_generation: number
 }
 
 /** GET /api/offsite/backups: newest first, and empty unless the status is `ready`. A bucket that
  * cannot be reached is a 502 `offsite_bucket_unreachable` with a `category`. */
-export function listOffsiteBackups(): Promise<{ status: OffsiteSettings['status']; items: OffsiteBackup[] }> {
+export function listOffsiteBackups(): Promise<{ items: OffsiteBackup[] }> {
   return apiFetch('/api/offsite/backups')
 }
 
@@ -121,11 +121,4 @@ export function listOffsiteBackups(): Promise<{ status: OffsiteSettings['status'
 export function listCategoryText(category: string | undefined): string {
   const { categories } = copy.settings.offsite
   return category !== undefined && category !== 'other' && category in categories ? categories[category] : ''
-}
-
-/** The dump's own file name for a bucket object's key: `uruni-...-fv2-abc.k1.zip.age` -> `uruni-...-fv2-abc.zip`
- * (ADR-053: the key generation is the N between the dump's name and `.zip.age`). A key that does not
- * end that way is returned as it is. */
-export function plainDumpName(key: string): string {
-  return key.replace(/\.k[1-9][0-9]{0,8}\.zip\.age$/, '.zip')
 }

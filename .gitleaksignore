@@ -16,3 +16,7 @@
 # generic-api-key. Not credentials. The current lines carry gitleaks:allow.
 e673ed3beb33939804e42cfef5c507a908f751b1:internal/offsite/client_test.go:generic-api-key:25
 e673ed3beb33939804e42cfef5c507a908f751b1:internal/offsite/client_test.go:generic-api-key:115
+#
+# A plain dump name in a test constant called "key" (#999), read as
+# generic-api-key. Not a credential. The current line names it dumpName.
+b8ed72ae0621085e583f49923aef4c2cc1332f68:internal/http/restore_offsite_test.go:generic-api-key:891

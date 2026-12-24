@@ -7,18 +7,18 @@
 
 import { UPLOAD_TIMEOUT_MS, apiFetch, apiFetchWithStatus, fetchBlob, plainConnectionError, saveBlob } from '@/lib/api'
 import { todayISODate } from '@/lib/dates'
-import { plainDumpName } from '@/lib/offsite'
 import type { OffsiteBackup } from '@/lib/offsite'
 
-/** One dump GET /api/backups lists (backupListItem) - date and format_version
- * are the server's read of the dump's filename, stamped in the fund's zone (ADR-041); the card
- * never parses a name itself. */
+/** A dump's kind on the wire (ADR-057 section 2). */
+export type BackupKind = 'scheduled' | 'manual' | 'pre_restore'
+
+/** One dump GET /api/backups lists (backupListItem) - taken_at and format_version
+ * are the server's read of the dump's filename (ADR-057); the card never parses a name itself. */
 export interface StoredBackup {
   name: string
-  date: string // YYYY-MM-DD, in the zone the dump's name is stamped in
-  /** The name's instant, RFC 3339 (#995): the row and its detail show the time too. */
-  at: string
-  kind: 'daily' | 'manual' | 'pre-restore'
+  /** The name's instant, UTC, whole seconds, `2026-12-24T01:23:45Z`: the card formats it in the fund's zone. */
+  taken_at: string
+  kind: BackupKind
   format_version: number
   /** Written in the format this build writes. An older one is labelled. */
   is_current_format: boolean
@@ -31,14 +31,21 @@ export interface StoredBackup {
   location: 'server' | 'server_and_offsite'
 }
 
+/** GET /api/backups (ADR-057 section 6): the rows, the one word about the off-site destination,
+ * and when the newest scheduled or manual dump was taken (absent when there is none). */
+export interface StoredBackupList {
+  items: StoredBackup[]
+  offsite_state: 'not_set' | 'set' | 'failing' | 'needs_attention'
+  last_backup_at?: string
+}
+
 /** One row of Cadangan's merged list: a dump on this server, or one only the bucket holds. */
 export interface BackupRow {
-  /** The name the restore, and for a server row the download, route is asked for: the dump's
-   * file name, or for a bucket-only row the object's key. */
+  /** The name the restore and, for a server row, the download route is asked for: the dump's
+   * plain file name, the same for a bucket-only row (the server finds the object). */
   name: string
-  date: string
-  at: string
-  kind: StoredBackup['kind']
+  taken_at: string
+  kind: BackupKind
   is_current_format: boolean
   can_restore: boolean
   size_bytes: number
@@ -46,38 +53,33 @@ export interface BackupRow {
 }
 
 /**
- * The one list: every server dump, plus each bucket object whose plain dump name (the key without
- * its `.k<N>.zip.age`) matches none of them, newest first. A dump held under two key generations
- * is one object name in the bucket's own list already (the server keeps the latest), so a name
- * appears once. Ties on the day go by the dump's name, which carries the time.
+ * The one list: every server dump, plus each bucket dump whose plain name matches none of them,
+ * newest first. The server sends a bucket dump once, at its highest key generation, under its plain
+ * name (ADR-057), so a name appears once. Equal instants go by the dump's name, descending. A
+ * `taken_at` is one fixed UTC form, so plain string comparison orders it.
  */
 export function mergeBackups(local: StoredBackup[], bucket: OffsiteBackup[]): BackupRow[] {
   const have = new Set(local.map((item) => item.name))
-  const rows: { row: BackupRow; plain: string }[] = local.map((item) => ({
-    row: { ...item, location: item.location },
-    plain: item.name,
-  }))
+  const rows: BackupRow[] = local.map((item) => ({ ...item }))
   for (const item of bucket) {
-    const plain = plainDumpName(item.name)
-    if (have.has(plain)) continue
-    have.add(plain)
-    rows.push({ row: { ...item, location: 'offsite' }, plain })
+    if (have.has(item.name)) continue
+    have.add(item.name)
+    rows.push({ ...item, location: 'offsite' })
   }
-  rows.sort((a, b) => {
-    const byTime = Date.parse(b.row.at) - Date.parse(a.row.at)
-    return byTime !== 0 ? byTime : b.plain.localeCompare(a.plain)
+  return rows.sort((a, b) => {
+    if (a.taken_at !== b.taken_at) return a.taken_at < b.taken_at ? 1 : -1
+    return a.name < b.name ? 1 : a.name > b.name ? -1 : 0
   })
-  return rows.map((entry) => entry.row)
 }
 
-/** GET /api/backups - every server-side dump, newest first. */
-export function listStoredBackups(): Promise<StoredBackup[]> {
-  return apiFetch<StoredBackup[]>('/api/backups')
+/** GET /api/backups - every server-side dump, newest first, with the off-site state. */
+export function listStoredBackups(): Promise<StoredBackupList> {
+  return apiFetch<StoredBackupList>('/api/backups')
 }
 
 /**
  * POST /api/backups, "Cadangkan sekarang" (ADR-056): the server's scheduler writes a
- * manual dump when the fund changed since the newest daily or manual one. `created` is
+ * manual dump when the fund changed since the newest scheduled or manual one. `created` is
  * true for the 201 (a dump was written) and false for the 200 (nothing had changed, so
  * `backup` is the newest dump). The same with or without off-site storage. It waits
  * while a zip is written, so it gets the long write timeout a file upload does.

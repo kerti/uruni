@@ -7,7 +7,7 @@ package http
 // of ParseUpload.
 //
 //	GET  /api/offsite/backups               the bucket's dumps, one row each
-//	POST /api/restore/inspect-offsite/{name} fetch, decrypt and inspect one object
+//	POST /api/restore/inspect-offsite/{name} fetch, decrypt and inspect one dump (by its plain name)
 //
 // and, on the existing POST /api/restore/inspect, a file that starts with
 // "age-encryption.org/v1" (inspectRestoreUpload).
@@ -26,7 +26,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -34,29 +33,32 @@ import (
 	"github.com/kerti/uruni/internal/offsite"
 )
 
-// offsiteBackupItem is one row of GET /api/offsite/backups: a stored dump's row
-// (backupListItem) plus the object that stands for it. name is the object key, the
-// string POST /api/restore/inspect-offsite/{name} is asked for; size_bytes is the
-// listed (ciphertext) size; key_generation is the N in the key, for the UI to say
-// nothing about unless it wants to.
+// offsiteBackupItem is one row of GET /api/offsite/backups (ADR-057 section 6): one
+// dump, at the highest key generation the bucket holds it under. name is the dump's
+// plain file name, the string POST /api/restore/inspect-offsite/{name} is asked for:
+// the server strips the object key's .k<N>.zip.age and, on the way back, picks the
+// generation itself. size_bytes is the listed (ciphertext) size. CurrentPassphrase is
+// true when that generation is the current one, that is, the stored passphrase opens
+// it; false means a restore will ask for the older passphrase.
+//
+// is_current_format and can_restore are Uruni's own (ADR-057 lets an app add fields):
+// a bucket-only row has no local file to read them from, and the card labels an older
+// format and withholds Pulihkan from one the importer cannot read.
 type offsiteBackupItem struct {
-	Name            string `json:"name"`
-	Date            string `json:"date"`
-	At              string `json:"at"` // as backupListItem.At
-	Kind            string `json:"kind"`
-	FormatVersion   int64  `json:"format_version"`
-	IsCurrentFormat bool   `json:"is_current_format"`
-	CanRestore      bool   `json:"can_restore"`
-	SizeBytes       int64  `json:"size_bytes"`
-	KeyGeneration   int    `json:"key_generation"`
+	Name              string `json:"name"`
+	Kind              string `json:"kind"`
+	TakenAt           string `json:"taken_at"`
+	SizeBytes         int64  `json:"size_bytes"`
+	CurrentPassphrase bool   `json:"current_passphrase"`
+	IsCurrentFormat   bool   `json:"is_current_format"`
+	CanRestore        bool   `json:"can_restore"`
 }
 
-// offsiteBackupsResponse is GET /api/offsite/backups's body. status is the
-// settings' own (offsiteOff, offsiteReady, offsiteNeedsAttention); items is always
-// an array and empty unless status is ready.
+// offsiteBackupsResponse is GET /api/offsite/backups's body (ADR-057 section 6):
+// items only, always an array, empty unless off-site backups are set up and usable.
+// Where the setup stands is GET /api/backups's offsite_state.
 type offsiteBackupsResponse struct {
-	Status string              `json:"status"`
-	Items  []offsiteBackupItem `json:"items"`
+	Items []offsiteBackupItem `json:"items"`
 }
 
 // offsiteRestoreRequest is POST /api/restore/inspect-offsite/{name}'s optional
@@ -86,7 +88,7 @@ func (a *api) openOffsiteStore(r *http.Request) (store offsite.Store, s offsite.
 // the continuation tokens, in pages, up to its own object cap); a name that does not
 // parse is ignored.
 func (a *api) listOffsiteBackups(w http.ResponseWriter, r *http.Request) {
-	store, _, status, err := a.openOffsiteStore(r)
+	store, settings, _, err := a.openOffsiteStore(r)
 	if err != nil {
 		// The file passed Validate on load, so New refusing it is a disagreement
 		// between the two, not the treasurer's input.
@@ -95,7 +97,7 @@ func (a *api) listOffsiteBackups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if store == nil {
-		writeJSON(w, http.StatusOK, offsiteBackupsResponse{Status: status, Items: []offsiteBackupItem{}})
+		writeJSON(w, http.StatusOK, offsiteBackupsResponse{Items: []offsiteBackupItem{}})
 		return
 	}
 
@@ -110,18 +112,16 @@ func (a *api) listOffsiteBackups(w http.ResponseWriter, r *http.Request) {
 	items := make([]offsiteBackupItem, 0, len(rows))
 	for _, d := range rows {
 		items = append(items, offsiteBackupItem{
-			Name:            d.Key,
-			Date:            d.Dump.When.Format("2006-01-02"), // the name's own date, in the zone it names
-			At:              d.Dump.When.Format(time.RFC3339),
-			Kind:            string(d.Dump.Kind),
-			FormatVersion:   d.Dump.FormatVersion,
-			IsCurrentFormat: d.Dump.FormatVersion == backup.FormatVersion,
-			CanRestore:      backup.CanUpgradeFormat(d.Dump.FormatVersion),
-			SizeBytes:       d.Size,
-			KeyGeneration:   d.KeyGeneration,
+			Name:              d.Dump.Name,
+			Kind:              string(d.Dump.Kind),
+			TakenAt:           wireTime(d.Dump.When),
+			SizeBytes:         d.Size,
+			CurrentPassphrase: d.KeyGeneration == settings.KeyGeneration,
+			IsCurrentFormat:   d.Dump.FormatVersion == backup.FormatVersion,
+			CanRestore:        backup.CanUpgradeFormat(d.Dump.FormatVersion),
 		})
 	}
-	writeJSON(w, http.StatusOK, offsiteBackupsResponse{Status: offsiteReady, Items: items})
+	writeJSON(w, http.StatusOK, offsiteBackupsResponse{Items: items})
 }
 
 // readOptionalPassphrase reads the typed passphrase from an optional JSON body:
@@ -156,8 +156,10 @@ func readOptionalPassphrase(w http.ResponseWriter, r *http.Request) (string, boo
 // does (a token and the preview), after which POST /api/restore/confirm is the one
 // route that changes anything.
 //
-// name is an object key as GET /api/offsite/backups gave it; it must parse as an
-// off-site name (ParseRemoteName) and is never a path. The object's size comes
+// name is a dump's plain name as GET /api/offsite/backups gave it; it must parse as
+// a dump name and is never a path. The server finds the object itself: the one with
+// the highest key generation the bucket holds that dump under (the rule the list
+// shows), so the client never sees or builds an object key. The object's size comes
 // from a listing narrowed to that dump's own prefix, and is checked against the
 // ciphertext cap before the GET, so an oversized object is never fetched; both
 // caps are enforced again while reading (backup.ParseEncryptedUpload).
@@ -169,8 +171,7 @@ func readOptionalPassphrase(w http.ResponseWriter, r *http.Request) (string, boo
 // {"passphrase": "..."}; a typed one that does not open it is
 // restore_wrong_passphrase. The typed passphrase is used for this call only.
 func (a *api) inspectOffsiteBackup(w http.ResponseWriter, r *http.Request) {
-	key := chi.URLParam(r, "name")
-	prefix, ok := backup.RemoteListPrefix(key)
+	prefix, ok := backup.RemoteListPrefix(chi.URLParam(r, "name"))
 	if !ok {
 		writeAPIError(w, http.StatusBadRequest, "invalid_argument", "That is not a valid backup name.")
 		return
@@ -199,17 +200,12 @@ func (a *api) inspectOffsiteBackup(w http.ResponseWriter, r *http.Request) {
 		a.answerBucketUnreachable(w, r, err)
 		return
 	}
-	var listed *offsite.ObjectInfo
-	for i := range objects {
-		if objects[i].Key == key {
-			listed = &objects[i]
-			break
-		}
-	}
-	if listed == nil {
+	listed, found := backup.RemoteDumpNamed(objects, chi.URLParam(r, "name"))
+	if !found {
 		writeAPIError(w, http.StatusNotFound, "not_found", "The requested resource was not found.")
 		return
 	}
+	key := listed.Key
 	limit := offsite.CiphertextLimit(backup.MaxUploadBytes)
 	if listed.Size > limit {
 		writeRestoreTooLarge(w)

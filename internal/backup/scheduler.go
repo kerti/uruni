@@ -73,9 +73,9 @@ type TickResult struct {
 	// a consumer matches the id against the latest arming rather than trusting Press alone.
 	Press   bool
 	PressID int
-	// WroteDump is true when the tick wrote a dump (a daily one, or for a press a manual one).
+	// WroteDump is true when the tick wrote a dump (a scheduled one, or for a press a manual one).
 	WroteDump bool
-	// Dump is the dump the tick wrote; for a press that wrote nothing, the newest daily
+	// Dump is the dump the tick wrote; for a press that wrote nothing, the newest scheduled
 	// or manual dump. The zero value when there is none, and for an ordinary tick that wrote nothing.
 	Dump DumpInfo
 	// Err is why the tick could not do its work: the dump write or its integrity
@@ -99,7 +99,7 @@ func RunSchedulerWithHooks(ctx context.Context, sqlDB *sql.DB, uploadsDir, backu
 		if press {
 			dump, written, err = writeManualIfChanged(ctx, sqlDB, uploadsDir, backupDir, time.Now(), logger)
 		} else {
-			dump, written, err = writeKind(ctx, sqlDB, uploadsDir, backupDir, time.Now(), KindDaily, logger)
+			dump, written, err = writeKind(ctx, sqlDB, uploadsDir, backupDir, time.Now(), KindScheduled, logger)
 		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) {

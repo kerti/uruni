@@ -98,7 +98,9 @@ test.describe('off-site backups', () => {
     s3.refusePuts(/\.k2\./)
     // A dump only the bucket holds: the list shows a bucket object only when no dump on the server
     // has its name, so a copy of a real one under another hash is the row to restore from.
-    s3.copy(dumps()[0], dumps()[0].replace(/-[0-9a-f]{12}\.k1\.zip\.age$/, '-ffffffffffff.k1.zip.age'))
+    // The scheduled one (the boot dump), whose row the click below looks for by its kind.
+    const scheduled = dumps().find((key) => key.includes('-scheduled-'))!
+    s3.copy(scheduled, scheduled.replace(/-[0-9a-f]{12}\.k1\.zip\.age$/, '-ffffffffffff.k1.zip.age'))
 
     await logIn(page)
     await page.goto('/')
@@ -114,7 +116,7 @@ test.describe('off-site backups', () => {
 
     await openSettingsPage(page, 'backup')
     const backups = copy.settings.backup
-    await cardButton(page, backups.rowVerb, backups.rowMeta([backups.kindDaily, backups.rowWhere.offsite])).click()
+    await cardButton(page, backups.rowVerb, backups.rowMeta([backups.kindScheduled, backups.rowWhere.offsite])).click()
     await page.getByRole('dialog', { name: backups.detailTitle }).getByRole('button', { name: backups.detailRestore, exact: true }).click()
 
     const dialog = page.getByRole('dialog', { name: copy.restoreConfirm.heading })

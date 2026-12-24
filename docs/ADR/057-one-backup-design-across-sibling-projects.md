@@ -20,11 +20,11 @@ The design below is written for the **multi-tenant case**. Uruni is the case wit
 ### 1. The file
 - **One backup holds one tenant:** a logical export, not a database file. It is **gzipped JSON** (`.json.gz`), or a **zip** when the app has attachments (Uruni). The file carries a totals block that restore proves its numbers against before it commits.
 - **`format_version`** is one integer. It stays **frozen and is edited in place while no real data exists**. From the first release that holds real data, every change adds an N to N+1 upgrade step with a golden fixture. A file newer than the build is refused. (Uruni is at 3 with a chain; Balances is at 6 with a chain; Afloat is at 1, frozen until v1.0. All three follow this rule.)
-- **Name:** `<app>-[<tenant_id>-]<YYYYMMDD>-<HHMMSS>-<kind>-fv<N>-<hash12>.<ext>`, stamped in **UTC**. The tenant segment is left out with one tenant. Old names stay readable.
+- **Name:** `<app>-[<tenant_id>-]<YYYYMMDD>-<HHMMSS>-<kind>-fv<N>-<hash12>.<ext>`, stamped in **UTC**. The tenant segment is left out with one tenant. Old names stay readable. Uruni adds a `utc` zone token after the time, because there a name without a token has always meant WIB (ADR-041).
 
 ### 2. Kinds and slots
 - `scheduled` keeps 7, `manual` keeps 3, `pre_restore` keeps 3. Each kind is rotated on its own, per tenant.
-- On the wire and in names the kind is written as `scheduled`, `manual` or `pre_restore` (Uruni's `daily` and `pre-restore` are renamed; old names stay readable).
+- On the wire the kind is `scheduled`, `manual` or `pre_restore`. In file names it is `scheduled`, `manual` or `pre-restore` (hyphenated, as Afloat writes it). Uruni's old `daily` names stay readable and count as `scheduled`.
 - Separately, a pre-upgrade database copy (`VACUUM INTO`, newest 3, with a boot marker) is not a backup kind and never uploads.
 
 ### 3. The scheduler

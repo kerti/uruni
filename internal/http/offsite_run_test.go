@@ -131,13 +131,14 @@ func TestOffsiteStatusReportsTheRunAndItsResult(t *testing.T) {
 	if !got.Running || !got.Pending {
 		t.Errorf("running/pending = %v/%v", got.Running, got.Pending)
 	}
-	if got.LastOffsiteAt == nil || !got.LastOffsiteAt.Equal(sent) {
-		t.Errorf("last_offsite_at = %v, want %v", got.LastOffsiteAt, sent)
+	// Every time is the wire's one form, UTC to the second (ADR-057 section 6).
+	if got.LastOffsiteAt == nil || *got.LastOffsiteAt != wireTime(sent) {
+		t.Errorf("last_offsite_at = %v, want %v", got.LastOffsiteAt, wireTime(sent))
 	}
-	if got.Button == nil || got.Button.Result != "uploaded_fresh" || got.Button.Category != "" || !got.Button.At.Equal(pressed) {
+	if got.Button == nil || got.Button.Result != "uploaded_fresh" || got.Button.Category != "" || got.Button.At != wireTime(pressed) {
 		t.Errorf("button = %+v", got.Button)
 	}
-	if got.Failure == nil || got.Failure.Category != "cannot_connect" || !got.Failure.Since.Equal(since) || !got.Failure.At.Equal(pressed) {
+	if got.Failure == nil || got.Failure.Category != "cannot_connect" || got.Failure.Since != wireTime(since) || got.Failure.At != wireTime(pressed) {
 		t.Errorf("failure = %+v", got.Failure)
 	}
 
@@ -169,7 +170,7 @@ func healthBody(t *testing.T, h http.Handler) (int, map[string]any) {
 
 func writeDailyDump(t *testing.T, dir string, when time.Time, kind backup.Kind) {
 	t.Helper()
-	name := backup.BuildDumpName(when, "Asia/Jakarta", kind, 3, "0123456789abcdef")
+	name := backup.BuildDumpName(when, kind, 3, "0123456789abcdef")
 	if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -182,8 +183,8 @@ func TestHealthzOffsiteFieldsAppearOnlyWhenSetUp(t *testing.T) {
 	t.Parallel()
 	f := newOffsiteFixture(t, false)
 	daily := time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC)
-	writeDailyDump(t, f.backupDir, daily.Add(-24*time.Hour), backup.KindDaily)
-	writeDailyDump(t, f.backupDir, daily, backup.KindDaily)
+	writeDailyDump(t, f.backupDir, daily.Add(-24*time.Hour), backup.KindScheduled)
+	writeDailyDump(t, f.backupDir, daily, backup.KindScheduled)
 	writeDailyDump(t, f.backupDir, daily.Add(6*time.Hour), backup.KindPreRestore)
 	sent := daily.Add(-24 * time.Hour)
 	f.runner.status = backup.OffsiteStatus{LastOffsiteAt: sent}
@@ -265,7 +266,7 @@ func TestHealthzOffsiteFieldsNeverChangeStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	backupDir := t.TempDir()
-	writeDailyDump(t, backupDir, time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC), backup.KindDaily)
+	writeDailyDump(t, backupDir, time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC), backup.KindScheduled)
 	failing := func(context.Context) error { return context.DeadlineExceeded }
 
 	// The newest dump is not off-site, the uploader is failing, and the store is down.
@@ -338,7 +339,7 @@ func TestSavingAndRemovingTellTheUploader(t *testing.T) {
 func TestHealthzOffsiteNeedsAttentionWhenTheFileIsBroken(t *testing.T) {
 	t.Parallel()
 	f := newOffsiteFixture(t, false)
-	writeDailyDump(t, f.backupDir, time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC), backup.KindDaily)
+	writeDailyDump(t, f.backupDir, time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC), backup.KindScheduled)
 	if err := os.MkdirAll(f.dir, 0o700); err != nil {
 		t.Fatal(err)
 	}

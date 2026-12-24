@@ -67,7 +67,7 @@ type OffsiteStatus struct {
 	Pending bool
 	// Button is how the last button run ended, nil when none has since the start.
 	Button *ButtonResult
-	// LastOffsiteAt is the instant of the newest daily or manual dump the bucket is
+	// LastOffsiteAt is the instant of the newest scheduled or manual dump the bucket is
 	// known to hold under the current key generation, uploaded by a run or found in
 	// its listing, read from the dump's name and never from LastModified. A name dated
 	// later than the app's clock is ignored. The zero time when none is known.
@@ -97,7 +97,7 @@ type UploaderConfig struct {
 	Now func() time.Time
 }
 
-// Uploader copies every daily and manual dump the bucket lacks to the bucket,
+// Uploader copies every scheduled and manual dump the bucket lacks to the bucket,
 // encrypted. Run is its goroutine; AfterTick is what it hangs on the scheduler;
 // PressRequested and Status are the HTTP layer's.
 type Uploader struct {
@@ -359,7 +359,7 @@ type runResult struct {
 	off         bool // no usable settings: nothing was done
 	interrupted bool // ctx ended the run
 	generation  int
-	// known is the newest daily or manual dump the bucket is known to hold under the
+	// known is the newest scheduled or manual dump the bucket is known to hold under the
 	// current generation, by name and no later than now (the zero time when it holds
 	// none); listed is false when the listing never succeeded, which leaves what was
 	// known before as it was.
@@ -457,7 +457,7 @@ func (u *Uploader) record(res runResult, answer bool, tickWrote bool, tickErr er
 	}
 }
 
-// catchUp is the run: settings, the listing, an upload for every local daily or
+// catchUp is the run: settings, the listing, an upload for every local scheduled or
 // manual dump the bucket lacks under the current generation, newest first, and then
 // the refresh of the newest copy if the bucket's has gone stale. The first
 // failure of the network or the provider ends it (one failed object is almost never
@@ -582,10 +582,10 @@ func (r *runResult) noteKnown(when, now time.Time) {
 }
 
 // uploadsOffsite reports whether dumps of this kind go to the bucket (ADR-053, ADR-056):
-// the daily dump (the boot dump included) and the manual one. A pre-restore dump is a
+// the scheduled dump (the boot dump included) and the manual one. A pre-restore dump is a
 // short-lived undo point and a pre-upgrade snapshot is not a dump at all; neither
 // belongs in a bucket kept for history.
-func uploadsOffsite(k Kind) bool { return k == KindDaily || k == KindManual }
+func uploadsOffsite(k Kind) bool { return k == KindScheduled || k == KindManual }
 
 // fail ends a run with err, outside the cases that a context decides.
 func (u *Uploader) fail(res runResult, err error) runResult {
@@ -667,7 +667,7 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// localUploadableDumps is every dump of a kind that uploads (daily and manual) in
+// localUploadableDumps is every dump of a kind that uploads (scheduled and manual) in
 // dir, newest first.
 func localUploadableDumps(dir string) ([]DumpInfo, error) {
 	all, err := ListDumps(dir)
@@ -683,7 +683,7 @@ func localUploadableDumps(dir string) ([]DumpInfo, error) {
 	return out, nil
 }
 
-// NewestUploadableDump is the instant of the newest local daily or manual dump, for
+// NewestUploadableDump is the instant of the newest local scheduled or manual dump, for
 // /healthz: the same set of dumps LastOffsiteAt is about, so that when the two are
 // equal the newest dump is off-site.
 func NewestUploadableDump(dir string) (time.Time, bool) {

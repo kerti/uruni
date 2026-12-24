@@ -229,15 +229,15 @@ type health struct {
 	// HEALTHCHECK and Caddy read this route as liveness (ADR-019) and a missed
 	// dump is no reason to stop serving. Absent when there is no dump or the
 	// directory can't be read.
-	LastDumpAt *time.Time `json:"last_dump_at,omitempty"`
+	LastDumpAt *string `json:"last_dump_at,omitempty"` // wireTime (ADR-057), like every time below
 	// LastOffsiteAt and LastDailyDumpAt are the two off-site fields (ADR-053,
 	// "Status is a line and two /healthz fields"), present only when off-site
 	// backups are set up and never touching Status, like LastDumpAt. The first is
 	// the instant of the newest daily dump the bucket is known to hold under the
 	// current key generation; the second the newest local daily dump. When they are
 	// equal the newest daily dump is off-site, and that is all it proves.
-	LastOffsiteAt   *time.Time `json:"last_offsite_at,omitempty"`
-	LastDailyDumpAt *time.Time `json:"last_daily_dump_at,omitempty"`
+	LastOffsiteAt   *string `json:"last_offsite_at,omitempty"`
+	LastDailyDumpAt *string `json:"last_daily_dump_at,omitempty"`
 	// Offsite is "needs_attention" when the off-site settings file is there and
 	// cannot be read or used, and absent otherwise. Without it a broken file looks
 	// exactly like off-site never set up (both fields above vanish), so a monitor
@@ -295,13 +295,15 @@ func offsiteHealth(settingsDir, backupDir string, runner OffsiteRunner) func(*he
 		if s.IsEmpty() {
 			return
 		}
-		if at, ok := backup.NewestUploadableDump(backupDir); ok {
+		if when, ok := backup.NewestUploadableDump(backupDir); ok {
+			at := wireTime(when)
 			h.LastDailyDumpAt = &at
 		}
 		if runner == nil {
 			return
 		}
-		if at := runner.Status().LastOffsiteAt; !at.IsZero() {
+		if when := runner.Status().LastOffsiteAt; !when.IsZero() {
+			at := wireTime(when)
 			h.LastOffsiteAt = &at
 		}
 	}
@@ -356,7 +358,8 @@ func healthz(build Build, dbFileCheck func() error, ping func(context.Context) e
 			}
 		}
 		if lastDump != nil {
-			if at, ok := lastDump(); ok {
+			if when, ok := lastDump(); ok {
+				at := wireTime(when)
 				body.LastDumpAt = &at
 			}
 		}
