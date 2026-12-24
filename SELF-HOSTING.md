@@ -10,7 +10,7 @@ Uruni is one small Go binary (API + public report + the embedded web app) behind
 
 **Disk.** Budget the database plus about **12 times the receipt photos**, and 256 MB on top:
 
-- the live photos, and a copy of every one inside each of the 7 daily, 3 manual and 3 pre-restore backups the app keeps (see [Data & backups](#data--backups));
+- the live photos, and a copy of every one inside each of the 7 scheduled, 3 manual and 3 pre-restore backups the app keeps (see [Data & backups](#data--backups));
 - one more backup's worth while a backup is being written or downloaded: each zip is built in a temporary file in `uruni-backups` and removed once it is renamed or sent;
 - up to 256 MB while a restore upload waits for its confirmation (it is removed after 10 minutes if nobody confirms);
 - one more backup's worth while an off-site upload runs: the encrypted copy is written to a temporary file in `uruni-backups` and removed once it is sent.
@@ -101,14 +101,14 @@ Your data lives on three Docker volumes: `uruni-data` (the database), `uruni-upl
 
 | File | When | Kept |
 |---|---|---|
-| `uruni-<date>-<time>-daily-...zip` | Once a day (in the fund's time zone, WIB unless the treasurer chose WITA or WIT), only if something changed since the last one, and once at boot when no dump in the current format exists | the newest 7 |
-| `uruni-<date>-<time>-manual-...zip` | When the treasurer presses *Cadangkan sekarang* on the Cadangan card, and only if something changed since the newest daily or manual dump | the newest 3 |
+| `uruni-<date>-<time>-utc-scheduled-...zip` | At most once in any 24 hours, only if something changed since the last one, and once at boot when no dump in the current format exists | the newest 7 |
+| `uruni-<date>-<time>-manual-...zip` | When the treasurer presses *Cadangkan sekarang* on the Cadangan card, and only if something changed since the newest scheduled or manual dump | the newest 3 |
 | `uruni-<date>-<time>-pre-restore-...zip` | Just before a restore (or `migrate down`) changes anything | the newest 3 |
 | `uruni-pre-upgrade-<date>-<time>_from-<v>_to-<v>.sqlite` | The first time a new version starts, before it migrates: a raw copy of the database the previous version can open (stamped in WIB, whatever the fund's zone: no fund can be read that early) | the newest 3 |
 
-A dump's name is stamped in the fund's time zone. A fund in WITA or WIT has `utc8` or `utc9` after the time (`uruni-20261002-003000-utc8-daily-...zip`); a name with no such token is Asia/Jakarta, so every name a WIB instance wrote keeps its meaning and its shape. The same token is why changing the zone never re-dates an older file.
+A dump's name is stamped in UTC, after the date and time: `uruni-20261224-012345-utc-scheduled-...zip`. Older names stay readable and keep the meaning they had: `daily` is the old word for `scheduled`, a name with no token is Asia/Jakarta, and `utc8` or `utc9` is WITA or WIT. They count in the same slots, and an off-site object uploaded under an old name is still recognised, so nothing is uploaded again for the rename.
 
-*Cadangkan sekarang* is on the Cadangan card and works with or without off-site storage: it writes a `manual` dump when the fund has changed and says plainly when it has not. A manual dump has its own three slots, so pressing it often never pushes out the week of daily dumps.
+*Cadangkan sekarang* is on the Cadangan card and works with or without off-site storage: it writes a `manual` dump when the fund has changed and says plainly when it has not. A manual dump has its own three slots, so pressing it often never pushes out the week of scheduled dumps.
 
 The dump list in Pengaturan > Cadangan shows the zips; download one there, and **restore happens in the app** from the same screen. The pre-upgrade copies are for rolling an upgrade back (see [Upgrading](#upgrading)) and do not appear in the app.
 

@@ -21,7 +21,7 @@ type RemoteDump struct {
 // current one: on a fresh host, or just after a passphrase change, nothing exists
 // under the current N yet, and the highest N is the newest passphrase that dump
 // was ever written under), newest first by the name's instant (ADR-041 keeps that
-// exact across a zone change), a name's own text breaking a tie as ListDumps does.
+// exact across a zone change), ties broken as ListDumps does (newerDump).
 // A key that does not parse as an off-site name is ignored: the connection-test
 // object, a foreign file, a name a future version shapes differently.
 func LatestRemoteDumps(objects []offsite.ObjectInfo) []RemoteDump {
@@ -40,23 +40,34 @@ func LatestRemoteDumps(objects []offsite.ObjectInfo) []RemoteDump {
 	for _, d := range best {
 		out = append(out, d)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if !out[i].Dump.When.Equal(out[j].Dump.When) {
-			return out[i].Dump.When.After(out[j].Dump.When)
-		}
-		return out[i].Dump.Name > out[j].Dump.Name
-	})
+	sort.Slice(out, func(i, j int) bool { return newerDump(out[i].Dump, out[j].Dump) })
 	return out
 }
 
-// RemoteListPrefix is the listing prefix that finds every generation of the dump
-// an off-site key holds, and nothing else, so a restore need not list a whole
-// bucket to learn one object's size. ok is false for a key that is not an
-// off-site name.
-func RemoteListPrefix(key string) (prefix string, ok bool) {
-	dump, _, ok := ParseRemoteName(key)
-	if !ok {
+// RemoteListPrefix is the listing prefix that finds every generation of one dump, and
+// nothing else, so a restore need not list a whole bucket to learn one object's size.
+// name is the dump's plain file name (what Cadangan lists and a restore is asked for);
+// ok is false for anything that is not one. An old "daily" name is a dump name too, so
+// the objects an earlier version uploaded are found by the name they were stored under.
+func RemoteListPrefix(name string) (prefix string, ok bool) {
+	if _, ok := parseDumpName(name); !ok {
 		return "", false
 	}
-	return strings.TrimSuffix(dump.Name, ".zip") + ".k", true
+	return strings.TrimSuffix(name, ".zip") + ".k", true
+}
+
+// RemoteDumpNamed picks, from a listing, the object that stands for the dump called name:
+// the one with the highest key generation present (as LatestRemoteDumps does for every
+// dump). ok is false when the listing holds no object for it.
+func RemoteDumpNamed(objects []offsite.ObjectInfo, name string) (RemoteDump, bool) {
+	var best RemoteDump
+	found := false
+	for _, o := range objects {
+		dump, n, ok := ParseRemoteName(o.Key)
+		if !ok || dump.Name != name || (found && best.KeyGeneration >= n) {
+			continue
+		}
+		best, found = RemoteDump{Key: o.Key, Dump: dump, KeyGeneration: n, Size: o.Size}, true
+	}
+	return best, found
 }

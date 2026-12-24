@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,63 +48,81 @@ func touch(t *testing.T, dir, name string) {
 
 // --- the dump name grammar ---------------------------------------------------
 
-func TestDumpNameCarriesAZoneTokenOutsideWIB(t *testing.T) {
+// ADR-057 section 1: a name written now is stamped in UTC with the "utc" token and the
+// kind word "scheduled", whatever zone the instant arrives in and whatever the fund's
+// zone is. "pre-restore" keeps its hyphen in a file name; the underscore is the wire's.
+func TestBuildDumpNameIsStampedInUTC(t *testing.T) {
 	t.Parallel()
-	instant := zoneTime(jakarta, 2026, 10, 1, 22, 30, 5) // 23:30:05 WITA, 00:30:05 WIT on 2 October
 	hash := "3f9a2c8e10b4deadbeef"
+	inst := time.Date(2026, 12, 24, 1, 23, 45, 0, time.UTC)
+	for _, loc := range []*time.Location{time.UTC, jakarta, makassar, jayapura} {
+		for kind, want := range map[Kind]string{
+			KindScheduled:  "uruni-20261224-012345-utc-scheduled-fv3-3f9a2c8e10b4.zip",
+			KindManual:     "uruni-20261224-012345-utc-manual-fv3-3f9a2c8e10b4.zip",
+			KindPreRestore: "uruni-20261224-012345-utc-pre-restore-fv3-3f9a2c8e10b4.zip",
+		} {
+			name := BuildDumpName(inst.In(loc), kind, 3, hash)
+			if name != want {
+				t.Errorf("BuildDumpName(%s, %s) = %q, want %q", loc, kind, name, want)
+			}
+			if !ValidDumpName(name) {
+				t.Errorf("ValidDumpName(%q) = false", name)
+			}
+			info, ok := parseDumpName(name)
+			if !ok || !info.When.Equal(inst) || info.Zone != zoneUTC || info.Kind != kind || info.FormatVersion != 3 || info.Hash != hash[:12] {
+				t.Errorf("parseDumpName(%q) = %+v, %v, want UTC at %v, kind %s", name, info, ok, inst, kind)
+			}
+		}
+	}
+}
+
+// Every form a dump name has ever had still parses, to the instant it always meant
+// (ADR-041: no token is Asia/Jakarta whatever its date; utc8 and utc9 are WITA and WIT)
+// and, since ADR-057, the old "daily" word reads as the scheduled kind.
+func TestParseDumpNameReadsEveryOldAndNewForm(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
-		zone, want string
+		name string
+		kind Kind
+		zone string
+		at   time.Time
 	}{
-		{tz.Jakarta, "uruni-20261001-223005-daily-fv2-3f9a2c8e10b4.zip"},
-		{tz.Makassar, "uruni-20261001-233005-utc8-daily-fv2-3f9a2c8e10b4.zip"},
-		{tz.Jayapura, "uruni-20261002-003005-utc9-daily-fv2-3f9a2c8e10b4.zip"},
+		{"uruni-20260930-233000-daily-fv1-3f9a2c8e10b4.zip", KindScheduled, tz.Jakarta, time.Date(2026, 9, 30, 16, 30, 0, 0, time.UTC)},
+		{"uruni-20261001-233000-utc8-daily-fv2-3f9a2c8e10b4.zip", KindScheduled, tz.Makassar, time.Date(2026, 10, 1, 15, 30, 0, 0, time.UTC)},
+		{"uruni-20261002-003000-utc9-daily-fv2-3f9a2c8e10b4.zip", KindScheduled, tz.Jayapura, time.Date(2026, 10, 1, 15, 30, 0, 0, time.UTC)},
+		{"uruni-20261002-003000-manual-fv2-3f9a2c8e10b4.zip", KindManual, tz.Jakarta, time.Date(2026, 10, 1, 17, 30, 0, 0, time.UTC)},
+		{"uruni-20261002-003000-utc8-manual-fv2-3f9a2c8e10b4.zip", KindManual, tz.Makassar, time.Date(2026, 10, 1, 16, 30, 0, 0, time.UTC)},
+		{"uruni-20261002-003000-pre-restore-fv2-3f9a2c8e10b4.zip", KindPreRestore, tz.Jakarta, time.Date(2026, 10, 1, 17, 30, 0, 0, time.UTC)},
+		{"uruni-20261002-003000-utc9-pre-restore-fv2-3f9a2c8e10b4.zip", KindPreRestore, tz.Jayapura, time.Date(2026, 10, 1, 15, 30, 0, 0, time.UTC)},
+		{"uruni-20261224-012345-utc-scheduled-fv3-3f9a2c8e10b4.zip", KindScheduled, zoneUTC, time.Date(2026, 12, 24, 1, 23, 45, 0, time.UTC)},
+		{"uruni-20261224-012345-utc-manual-fv3-3f9a2c8e10b4.zip", KindManual, zoneUTC, time.Date(2026, 12, 24, 1, 23, 45, 0, time.UTC)},
+		{"uruni-20261224-012345-utc-pre-restore-fv3-3f9a2c8e10b4.zip", KindPreRestore, zoneUTC, time.Date(2026, 12, 24, 1, 23, 45, 0, time.UTC)},
 	}
 	for _, tc := range cases {
-		name := BuildDumpName(instant, tc.zone, KindDaily, 2, hash)
-		if name != tc.want {
-			t.Errorf("BuildDumpName(%s) = %q, want %q", tc.zone, name, tc.want)
+		info, ok := parseDumpName(tc.name)
+		if !ok || !ValidDumpName(tc.name) {
+			t.Errorf("parseDumpName(%q) ok = %v, want it read", tc.name, ok)
+			continue
 		}
-		if !ValidDumpName(name) {
-			t.Errorf("ValidDumpName(%q) = false", name)
+		if info.Kind != tc.kind || info.Zone != tc.zone || !info.When.Equal(tc.at) || info.Name != tc.name {
+			t.Errorf("parseDumpName(%q) = %+v, want %s in %s at %v", tc.name, info, tc.kind, tc.zone, tc.at)
 		}
-		info, ok := parseDumpName(name)
-		if !ok {
-			t.Fatalf("parseDumpName(%q) ok = false", name)
-		}
-		// The parse reads the stamp in its own zone, so the instant is exact.
-		if !info.When.Equal(instant) || info.Zone != tc.zone || info.Kind != KindDaily || info.FormatVersion != 2 {
-			t.Errorf("parseDumpName(%q) = %+v, want zone %s at the instant %v", name, info, tc.zone, instant)
-		}
-	}
-
-	// The pre-restore kind carries the token too.
-	if got := BuildDumpName(instant, tz.Jayapura, KindPreRestore, 2, hash); got != "uruni-20261002-003005-utc9-pre-restore-fv2-3f9a2c8e10b4.zip" {
-		t.Errorf("BuildDumpName(pre-restore, WIT) = %q", got)
 	}
 }
 
-// A name with no token is Asia/Jakarta, whenever it was written: every dump a
-// WIB instance wrote before this change keeps its meaning.
-func TestADumpNameWithNoTokenIsJakarta(t *testing.T) {
-	t.Parallel()
-	info, ok := parseDumpName("uruni-20260930-233000-daily-fv1-3f9a2c8e10b4.zip")
-	if !ok {
-		t.Fatal("parseDumpName(old WIB name) ok = false")
-	}
-	if info.Zone != tz.Jakarta || !info.When.Equal(time.Date(2026, 9, 30, 16, 30, 0, 0, time.UTC)) {
-		t.Errorf("old name parsed as %+v, want Asia/Jakarta, 16:30Z", info)
-	}
-}
-
-func TestOnlyUTC8AndUTC9AreZoneTokens(t *testing.T) {
+func TestOnlyKnownZoneTokensAndKindWordsParse(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{
 		"uruni-20261001-223005-utc7-daily-fv2-3f9a2c8e10b4.zip",  // WIB is the absence of a token
 		"uruni-20261001-223005-utc10-daily-fv2-3f9a2c8e10b4.zip", // not an Indonesian zone
 		"uruni-20261001-223005-UTC8-daily-fv2-3f9a2c8e10b4.zip",
+		"uruni-20261001-223005-UTC-scheduled-fv3-3f9a2c8e10b4.zip",
 		"uruni-20261001-223005-wita-daily-fv2-3f9a2c8e10b4.zip", // a file name is not copy
 		"uruni-20261001-223005-daily-utc8-fv2-3f9a2c8e10b4.zip", // the token sits after the time
 		"uruni-20261001-223005-utc8-utc9-daily-fv2-3f9a2c8e10b4.zip",
+		"uruni-20261001-223005-utc-utc-scheduled-fv3-3f9a2c8e10b4.zip",
+		"uruni-20261001-223005-utc-pre_restore-fv3-3f9a2c8e10b4.zip", // the underscore is the wire's alone
+		"uruni-20261001-223005-utc-weekly-fv3-3f9a2c8e10b4.zip",
 	} {
 		if _, ok := parseDumpName(name); ok || ValidDumpName(name) {
 			t.Errorf("%q parses/validates, want it refused", name)
@@ -111,60 +130,116 @@ func TestOnlyUTC8AndUTC9AreZoneTokens(t *testing.T) {
 	}
 }
 
-func TestBuildDumpNamePanicsOnAZoneOutsideTheThree(t *testing.T) {
-	t.Parallel()
-	defer func() {
-		if recover() == nil {
-			t.Fatal("BuildDumpName(UTC) did not panic")
-		}
-	}()
-	BuildDumpName(time.Now(), "UTC", KindDaily, 2, "abc")
-}
-
-// A zone change never re-dates an old file: a WIT instance that goes back to WIB
-// keeps two stamps in two zones, and "newest first" follows the instants, not the
-// wall clocks. Read in one zone, the WIT dump's 00:30 on 1 October would sort
-// after the WIB dump's 23:00 on 30 September, though it was taken half an hour
-// earlier.
-func TestTheNewestOrderFollowsInstantsAcrossAZoneChange(t *testing.T) {
+// Old and new names sort together by instant, newest first, whatever zone and kind word
+// each carries: a WIT-stamped "daily" of 00:30 on 1 October (15:30Z on the 30th) is older than
+// a WIB-stamped one of 23:00 on the 30th (16:00Z), and both are older than the UTC "scheduled"
+// taken after them. Equal instants break on the name's text, descending.
+func TestOldAndNewNamesSortNewestFirstByInstant(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	earlier := BuildDumpName(zoneTime(jakarta, 2026, 9, 30, 22, 30, 0), tz.Jayapura, KindDaily, 2, "aaaaaaaaaaaaaaaa") // utc9, 20261001-003000
-	later := BuildDumpName(zoneTime(jakarta, 2026, 9, 30, 23, 0, 0), tz.Jakarta, KindDaily, 2, "bbbbbbbbbbbbbbbb")     // no token, 20260930-230000
-	touch(t, dir, earlier)
-	touch(t, dir, later)
+	oldestWIT := legacyDumpName(zoneTime(jakarta, 2026, 9, 30, 22, 30, 0), tz.Jayapura, "daily", 2, "aaaaaaaaaaaa") // utc9, 20261001-003000
+	middleWIB := legacyDumpName(zoneTime(jakarta, 2026, 9, 30, 23, 0, 0), tz.Jakarta, "daily", 2, "bbbbbbbbbbbb")   // no token, 20260930-230000
+	newestUTC := BuildDumpName(time.Date(2026, 10, 1, 16, 30, 0, 0, time.UTC), KindScheduled, 3, "cccccccccccc")
+	tieOld := legacyDumpName(time.Date(2026, 10, 1, 18, 0, 0, 0, time.UTC), tz.Jakarta, "manual", 3, "dddddddddddd")
+	tieNew := BuildDumpName(time.Date(2026, 10, 1, 18, 0, 0, 0, time.UTC), KindManual, 3, "dddddddddddd")
+	for _, n := range []string{oldestWIT, middleWIB, newestUTC, tieOld, tieNew} {
+		touch(t, dir, n)
+	}
 
 	dumps, err := ListDumps(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(dumps) != 2 || dumps[0].Name != later || dumps[1].Name != earlier {
-		t.Errorf("ListDumps() = %v, want the 23:00 WIB dump first", dumps)
+	var got []string
+	for _, d := range dumps {
+		got = append(got, d.Name)
 	}
-
-	// Retention keeps the newest by the same order: with a quota of one, the
-	// older instant goes whatever its wall clock says.
-	if err := applyRetention(dir, 1, 1, 1); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, later)); err != nil {
-		t.Errorf("retention removed the newest dump: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, earlier)); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("retention kept the older dump, stat err = %v", err)
+	// tieOld's wall clock is 01:00 on the 2nd, so as text it is greater than tieNew's.
+	want := []string{tieOld, tieNew, newestUTC, middleWIB, oldestWIT}
+	if !slices.Equal(got, want) {
+		t.Errorf("ListDumps() = %v, want %v", got, want)
 	}
 }
 
-// --- writing dumps in the fund's zone ----------------------------------------
+// Old "daily" and new "scheduled" dumps are one kind with one quota of seven, each
+// by instant; the manual and pre-restore quotas are their own, whichever words they use.
+func TestRetentionCountsOldAndNewScheduledNamesInOneQuota(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	day := func(n int) time.Time { return time.Date(2026, 12, n, 3, 0, 0, 0, time.UTC) }
+	var olds, news []string
+	for n := 1; n <= 5; n++ { // five old dailies, Dec 1-5, in each zone in turn
+		zone := []string{tz.Jakarta, tz.Makassar, tz.Jayapura}[n%3]
+		olds = append(olds, legacyDumpName(day(n), zone, "daily", 2, fmt.Sprintf("%012d", n)))
+	}
+	for n := 6; n <= 9; n++ { // four new scheduled, Dec 6-9
+		news = append(news, BuildDumpName(day(n), KindScheduled, 3, fmt.Sprintf("%012d", n)))
+	}
+	var manuals, pres []string
+	for n := 1; n <= 4; n++ {
+		manuals = append(manuals, BuildDumpName(day(n), KindManual, 3, fmt.Sprintf("%012d", 100+n)))
+		pres = append(pres, legacyDumpName(day(n), tz.Jakarta, "pre-restore", 2, fmt.Sprintf("%012d", 200+n)))
+	}
+	for _, n := range slices.Concat(olds, news, manuals, pres) {
+		touch(t, dir, n)
+	}
 
-func TestWriteDumpIsStampedInTheFundsZone(t *testing.T) {
+	if err := applyRetention(dir, ScheduledRetention, ManualRetention, PreRestoreRetention); err != nil {
+		t.Fatal(err)
+	}
+	remaining := map[string]bool{}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		remaining[e.Name()] = true
+	}
+	// Nine scheduled-kind dumps, quota seven: the two oldest (the first two old names) go.
+	for i, n := range slices.Concat(olds, news) {
+		if want := i >= 2; remaining[n] != want {
+			t.Errorf("scheduled-kind dump #%d %q kept = %v, want %v", i, n, remaining[n], want)
+		}
+	}
+	// Four manual, quota three: the oldest goes. Four pre-restore, quota three: the oldest goes.
+	for i, n := range manuals {
+		if want := i >= 1; remaining[n] != want {
+			t.Errorf("manual dump #%d kept = %v, want %v", i, remaining[n], want)
+		}
+	}
+	for i, n := range pres {
+		if want := i >= 1; remaining[n] != want {
+			t.Errorf("pre-restore dump #%d kept = %v, want %v", i, remaining[n], want)
+		}
+	}
+}
+
+// The boot check reads the newest dump's format version off an old name as it does a new one.
+func TestNeedsFormatVersionDumpReadsOldNamesToo(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{
+		legacyDumpName(time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC), tz.Jakarta, "daily", FormatVersion, "aaaaaaaaaaaa"),
+		legacyDumpName(time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC), tz.Makassar, "daily", FormatVersion, "aaaaaaaaaaaa"),
+		BuildDumpName(time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC), KindScheduled, FormatVersion, "aaaaaaaaaaaa"),
+	} {
+		dir := t.TempDir()
+		touch(t, dir, name)
+		if needed, err := needsFormatVersionDump(dir); err != nil || needed {
+			t.Errorf("needsFormatVersionDump with %q = %v, %v, want false", name, needed, err)
+		}
+	}
+	dir := t.TempDir()
+	touch(t, dir, legacyDumpName(time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC), tz.Jakarta, "daily", FormatVersion-1, "aaaaaaaaaaaa"))
+	if needed, err := needsFormatVersionDump(dir); err != nil || !needed {
+		t.Errorf("needsFormatVersionDump with an old-format old name = %v, %v, want true", needed, err)
+	}
+}
+
+// --- writing dumps ------------------------------------------------------------
+
+// A dump written now is stamped in UTC with the "utc" token and the "scheduled" word, in
+// every fund zone: the fund's zone no longer reaches the name (ADR-057 section 1).
+func TestWriteDumpIsStampedInUTCWhateverTheFundsZone(t *testing.T) {
 	t.Parallel()
 	instant := time.Date(2026, 9, 29, 17, 0, 0, 0, time.UTC) // 00:00 WIB, 01:00 WITA, 02:00 WIT on 30 September
-	for zone, wantPrefix := range map[string]string{
-		tz.Jakarta:  "uruni-20260930-000000-daily-",
-		tz.Makassar: "uruni-20260930-010000-utc8-daily-",
-		tz.Jayapura: "uruni-20260930-020000-utc9-daily-",
-	} {
+	for _, zone := range tz.Names() {
 		t.Run(zone, func(t *testing.T) {
 			t.Parallel()
 			sqlDB := newTestDB(t)
@@ -174,32 +249,31 @@ func TestWriteDumpIsStampedInTheFundsZone(t *testing.T) {
 			if err != nil || !written {
 				t.Fatalf("writeDailyIfNeeded() = %q, %v, %v", name, written, err)
 			}
-			if !strings.HasPrefix(name, wantPrefix) {
-				t.Errorf("dump name = %q, want prefix %q", name, wantPrefix)
+			if want := "uruni-20260929-170000-utc-scheduled-"; !strings.HasPrefix(name, want) {
+				t.Errorf("dump name = %q, want prefix %q", name, want)
 			}
 			wd, err := WriteDump(context.Background(), sqlDB, t.TempDir(), t.TempDir(), KindPreRestore, instant)
-			if err != nil || !strings.HasPrefix(wd, strings.Replace(wantPrefix, "daily", "pre-restore", 1)) {
-				t.Errorf("WriteDump(pre-restore) = %q, %v", wd, err)
+			if want := "uruni-20260929-170000-utc-pre-restore-"; err != nil || !strings.HasPrefix(wd, want) {
+				t.Errorf("WriteDump(pre_restore) = %q, %v, want prefix %q", wd, err, want)
 			}
 		})
 	}
 }
 
-// Before any fund exists (the boot dump on a fresh instance) there is no zone to
-// read, and the name is WIB's: no token.
-func TestTheBootDumpBeforeSetupIsStampedInWIB(t *testing.T) {
+// Before any fund exists (the boot dump on a fresh instance) the name is the same UTC one.
+func TestTheBootDumpBeforeSetupIsStampedInUTC(t *testing.T) {
 	t.Parallel()
 	sqlDB := newTestDB(t)
 	zone, err := InstanceZone(context.Background(), store.New(sqlDB))
 	if err != nil || zone != tz.Default {
 		t.Fatalf("InstanceZone(no fund) = %q, %v, want %q", zone, err, tz.Default)
 	}
-	name, err := WriteDump(context.Background(), sqlDB, t.TempDir(), t.TempDir(), KindDaily, zoneTime(jakarta, 2026, 9, 30, 10, 0, 0))
+	name, err := WriteDump(context.Background(), sqlDB, t.TempDir(), t.TempDir(), KindScheduled, zoneTime(jakarta, 2026, 9, 30, 10, 0, 0))
 	if err != nil {
 		t.Fatalf("WriteDump() = %v", err)
 	}
-	if strings.Contains(name, "utc") || !strings.HasPrefix(name, fmt.Sprintf("uruni-20260930-100000-daily-fv%d-", FormatVersion)) {
-		t.Errorf("boot dump name = %q, want a token-less WIB name", name)
+	if !strings.HasPrefix(name, fmt.Sprintf("uruni-20260930-030000-utc-scheduled-fv%d-", FormatVersion)) {
+		t.Errorf("boot dump name = %q, want a UTC name", name)
 	}
 }
 
@@ -213,26 +287,31 @@ func TestInstanceZoneIsTheFirstFundsAndRefusesABrokenOne(t *testing.T) {
 	}
 }
 
-// The scheduled window is a rolling 24h from the newest daily dump (ADR-057
+// The scheduled window is a rolling 24h from the newest scheduled dump (ADR-057
 // section 3), not a calendar day: neither the fund's zone nor the zone the dump
-// was stamped in moves it. A dump dated in the future (a clock set back) never
-// holds the window.
-func TestTheScheduledWindowIsARolling24hInAnyZone(t *testing.T) {
+// was stamped in, nor the word its name uses ("daily" before ADR-057), moves it.
+// A dump dated in the future (a clock set back) never holds the window.
+func TestTheScheduledWindowIsARolling24hWhateverTheOldOrNewName(t *testing.T) {
 	t.Parallel()
 	taken := zoneTime(jakarta, 2026, 9, 30, 22, 30, 0)
+	legacy := func(zone string) func(time.Time) string {
+		return func(at time.Time) string { return legacyDumpName(at, zone, "daily", FormatVersion, "ffffffffffff") }
+	}
+	current := func(at time.Time) string { return BuildDumpName(at, KindScheduled, FormatVersion, "ffffffffffff") }
 	cases := []struct {
 		name        string
-		zone        string
-		existing    string // the dump on disk, by the zone it was stamped in
+		existing    func(time.Time) string // the dump on disk
 		now         time.Time
 		wantWritten bool
 	}{
-		{"WIB fund, after WIB midnight but inside 24h", tz.Jakarta, tz.Jakarta, zoneTime(jakarta, 2026, 10, 1, 0, 10, 0), false},
-		{"WIB fund, a minute short of 24h", tz.Jakarta, tz.Jakarta, taken.Add(ScheduledWindow - time.Minute), false},
-		{"WIB fund, exactly 24h", tz.Jakarta, tz.Jakarta, taken.Add(ScheduledWindow), true},
-		{"WIT fund, WIB-stamped dump, inside 24h", tz.Jayapura, tz.Jakarta, zoneTime(jakarta, 2026, 10, 1, 12, 0, 0), false},
-		{"WITA fund, WITA-stamped dump, past 24h", tz.Makassar, tz.Makassar, taken.Add(25 * time.Hour), true},
-		{"a dump dated in the future does not hold the window", tz.Jakarta, tz.Jakarta, taken.Add(-time.Hour), true},
+		{"old WIB daily, after WIB midnight but inside 24h", legacy(tz.Jakarta), zoneTime(jakarta, 2026, 10, 1, 0, 10, 0), false},
+		{"old WIB daily, a minute short of 24h", legacy(tz.Jakarta), taken.Add(ScheduledWindow - time.Minute), false},
+		{"old WIB daily, exactly 24h", legacy(tz.Jakarta), taken.Add(ScheduledWindow), true},
+		{"old WITA daily, past 24h", legacy(tz.Makassar), taken.Add(25 * time.Hour), true},
+		{"old WIT daily, inside 24h", legacy(tz.Jayapura), zoneTime(jakarta, 2026, 10, 1, 12, 0, 0), false},
+		{"new UTC scheduled, a minute short of 24h", current, taken.Add(ScheduledWindow - time.Minute), false},
+		{"new UTC scheduled, exactly 24h", current, taken.Add(ScheduledWindow), true},
+		{"a dump dated in the future does not hold the window", legacy(tz.Jakarta), taken.Add(-time.Hour), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -240,11 +319,11 @@ func TestTheScheduledWindowIsARolling24hInAnyZone(t *testing.T) {
 			sqlDB := newTestDB(t)
 			buildFixture(t, sqlDB, t.TempDir())
 			dir := t.TempDir()
-			touch(t, dir, BuildDumpName(taken, tc.existing, KindDaily, FormatVersion, "ffffffffffffffff"))
+			touch(t, dir, tc.existing(taken))
 
 			// The fund's own hash differs from the placeholder, so the change check
 			// never hides the window.
-			_, written, err := writeDailyIfNeededWith(context.Background(), readDocumentFrom(sqlDB), assembleZip, nil, t.TempDir(), dir, tc.zone, tc.now)
+			_, written, err := writeDailyIfNeededWith(context.Background(), readDocumentFrom(sqlDB), assembleZip, nil, t.TempDir(), dir, tc.now)
 			if err != nil {
 				t.Fatalf("writeDailyIfNeededWith() = %v", err)
 			}
@@ -255,15 +334,24 @@ func TestTheScheduledWindowIsARolling24hInAnyZone(t *testing.T) {
 	}
 }
 
-func TestWriteDailyIfNeededRefusesAZoneOutsideTheThree(t *testing.T) {
+// An old "daily" dump is the change baseline as a new scheduled one is: a fund that
+// has not changed since it writes nothing, a pre-restore dump never stands in for it.
+func TestAnOldDailyDumpIsTheChangeBaseline(t *testing.T) {
 	t.Parallel()
 	sqlDB := newTestDB(t)
 	buildFixture(t, sqlDB, t.TempDir())
-	if _, _, err := writeDailyIfNeededWith(context.Background(), readDocumentFrom(sqlDB), assembleZip, nil, t.TempDir(), t.TempDir(), "UTC", time.Now()); err == nil {
-		t.Error("writeDailyIfNeededWith(zone=UTC) = nil error, want a refusal")
+	read := readDocumentFrom(sqlDB)
+	plan, err := planDump(context.Background(), read, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := writeDump(context.Background(), readDocumentFrom(sqlDB), assembleZip, t.TempDir(), t.TempDir(), "", KindDaily, time.Now()); err == nil {
-		t.Error("writeDump(zone=\"\") = nil error, want a refusal")
+	dir := t.TempDir()
+	touch(t, dir, legacyDumpName(time.Date(2026, 9, 1, 3, 0, 0, 0, time.UTC), tz.Makassar, "daily", plan.doc.FormatVersion, shortHash(plan.hash)))
+	// A newer pre-restore dump with a different hash must not hide it.
+	touch(t, dir, BuildDumpName(time.Date(2026, 9, 2, 3, 0, 0, 0, time.UTC), KindPreRestore, plan.doc.FormatVersion, "000000000000"))
+	_, written, err := writeDailyIfNeededWith(context.Background(), read, assembleZip, nil, t.TempDir(), dir, time.Date(2026, 9, 30, 3, 0, 0, 0, time.UTC))
+	if err != nil || written {
+		t.Errorf("writeDailyIfNeededWith() = written %v, %v, want nothing written for an unchanged fund", written, err)
 	}
 }
 

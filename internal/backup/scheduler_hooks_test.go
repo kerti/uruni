@@ -65,7 +65,7 @@ func TestManualPressWritesOnlyWhenTheFundChanged(t *testing.T) {
 	noon := morning.Add(9 * time.Hour)
 	// Unchanged fund: nothing written, and the answer is the newest dump.
 	got, written, err := writeManualIfChanged(ctx, sqlDB, uploadsDir, backupDir, noon, log)
-	if err != nil || written || got.Name != first || got.Kind != KindDaily {
+	if err != nil || written || got.Name != first || got.Kind != KindScheduled {
 		t.Fatalf("press on an unchanged fund = (%+v, %v, %v), want nothing written and the daily dump %s", got, written, err, first)
 	}
 
@@ -95,7 +95,7 @@ func TestManualPressWritesOnlyWhenTheFundChanged(t *testing.T) {
 	if name, written, err := writeDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, noon.Add(24*time.Hour), log); err != nil || written {
 		t.Fatalf("scheduled tick after a press that dumped the current state = (%q, %v, %v), want nothing", name, written, err)
 	}
-	if n := len(dumpsOfKind(t, backupDir, KindDaily)); n != 1 {
+	if n := len(dumpsOfKind(t, backupDir, KindScheduled)); n != 1 {
 		t.Errorf("daily dumps = %d, want just the morning's", n)
 	}
 }
@@ -126,7 +126,7 @@ func TestTheDailyWindowIgnoresManualDumps(t *testing.T) {
 	if err != nil || !written {
 		t.Fatalf("daily tick the same day as a manual dump = (%q, %v, %v), want written", name, written, err)
 	}
-	if d, m := len(dumpsOfKind(t, backupDir, KindDaily)), len(dumpsOfKind(t, backupDir, KindManual)); d != 1 || m != 1 {
+	if d, m := len(dumpsOfKind(t, backupDir, KindScheduled)), len(dumpsOfKind(t, backupDir, KindManual)); d != 1 || m != 1 {
 		t.Errorf("daily %d manual %d, want 1 and 1", d, m)
 	}
 }
@@ -143,13 +143,13 @@ func TestManualDumpsKeepTheirOwnQuotaAndNeverEvictDailyOnes(t *testing.T) {
 	log := testDiscardLogger()
 
 	start := jakartaTime(2026, 9, 30, 3, 0, 0)
-	for day := range DailyRetention { // a full week of daily history
+	for day := range ScheduledRetention { // a full week of daily history
 		if _, written, err := writeDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, start.AddDate(0, 0, day), log); err != nil || !written {
 			t.Fatalf("daily %d: written=%v err=%v", day, written, err)
 		}
 		addTransaction(t, sqlDB, int64(100+day))
 	}
-	before := dumpsOfKind(t, backupDir, KindDaily)
+	before := dumpsOfKind(t, backupDir, KindScheduled)
 
 	var pressed []DumpInfo
 	for i := range ManualRetention + 2 {
@@ -161,7 +161,7 @@ func TestManualDumpsKeepTheirOwnQuotaAndNeverEvictDailyOnes(t *testing.T) {
 		pressed = append(pressed, d)
 	}
 
-	if after := dumpsOfKind(t, backupDir, KindDaily); len(after) != len(before) || after[0].Name != before[0].Name || after[len(after)-1].Name != before[len(before)-1].Name {
+	if after := dumpsOfKind(t, backupDir, KindScheduled); len(after) != len(before) || after[0].Name != before[0].Name || after[len(after)-1].Name != before[len(before)-1].Name {
 		t.Errorf("daily dumps changed under presses: before %v after %v", before, after)
 	}
 	manual := dumpsOfKind(t, backupDir, KindManual)

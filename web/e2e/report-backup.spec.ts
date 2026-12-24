@@ -363,8 +363,8 @@ test.describe('report and backup', () => {
     await openSettings(page, 'backup')
 
     // The boot dump (EnsureBootDump): a fresh instance has no dump in the
-    // current format, so starting the server wrote one of kind daily.
-    const row: Locator = cardButton(page, backupText.rowVerb, backupText.rowMeta([backupText.kindDaily, backupText.rowWhere.server]))
+    // current format, so starting the server wrote one of kind scheduled.
+    const row: Locator = cardButton(page, backupText.rowVerb, backupText.rowMeta([backupText.kindScheduled, backupText.rowWhere.server]))
     await expect(row.first()).toBeVisible()
 
     // A tap opens the detail dialog; Unduh is in it.
@@ -376,7 +376,7 @@ test.describe('report and backup', () => {
       .click()
     const download = await downloadEvent
 
-    expect(download.suggestedFilename()).toMatch(/^uruni-\d{8}-\d{6}-daily-fv\d+-[0-9a-f]{12}\.zip$/)
+    expect(download.suggestedFilename()).toMatch(/^uruni-\d{8}-\d{6}-utc-scheduled-fv\d+-[0-9a-f]{12}\.zip$/)
     expect((await fileHead(download, 2)).toString('latin1')).toBe('PK')
     expect(readFileSync(await download.path()).length).toBeGreaterThan(100)
   })

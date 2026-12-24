@@ -17,7 +17,6 @@ import (
 	"github.com/kerti/uruni/internal/backup"
 	"github.com/kerti/uruni/internal/ledger"
 	"github.com/kerti/uruni/internal/store"
-	"github.com/kerti/uruni/internal/tz"
 )
 
 func getBackup(t *testing.T, r http.Handler) *httptest.ResponseRecorder {
@@ -166,25 +165,27 @@ func TestListBackupsIsEmptyWithNoDumpsYet(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/backups = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body.String())
 	}
-	if body := strings.TrimSpace(rec.Body.String()); body != "[]" {
-		t.Errorf("GET /api/backups body = %q, want []", body)
+	// The wrapper (ADR-057 section 6): an empty array, never null; off-site is not set up; and
+	// no last_backup_at at all, not even a null.
+	if body := strings.TrimSpace(rec.Body.String()); body != `{"items":[],"offsite_state":"not_set"}` {
+		t.Errorf("GET /api/backups body = %q, want the empty wrapper", body)
 	}
 }
 
 // TestListBackupsReturnsEveryDumpNewestFirstWithFormatFlag lists current- and
-// older-format dumps and checks every field the Cadangan card reads: date,
+// older-format dumps and checks every field the Cadangan card reads: taken_at,
 // kind, format_version, is_current_format, can_restore and size, newest first.
 func TestListBackupsReturnsEveryDumpNewestFirstWithFormatFlag(t *testing.T) {
 	t.Parallel()
 	r, backupDir := authedRouterWithBackupDir(t)
 
-	oldName := backup.BuildDumpName(time.Date(2026, 9, 28, 1, 0, 0, 0, time.UTC), tz.Jakarta, backup.KindDaily, backup.FormatVersion-1, "aaaaaaaaaaaaaaaa")
-	newName := backup.BuildDumpName(time.Date(2026, 9, 30, 1, 0, 0, 0, time.UTC), tz.Jakarta, backup.KindPreRestore, backup.FormatVersion, "bbbbbbbbbbbbbbbb")
+	oldName := backup.BuildDumpName(time.Date(2026, 9, 28, 1, 0, 0, 0, time.UTC), backup.KindScheduled, backup.FormatVersion-1, "aaaaaaaaaaaaaaaa")
+	newName := backup.BuildDumpName(time.Date(2026, 9, 30, 1, 0, 0, 0, time.UTC), backup.KindPreRestore, backup.FormatVersion, "bbbbbbbbbbbbbbbb")
 	writeTestDumpFile(t, backupDir, oldName, []byte("older format stub"))
 	writeTestDumpFile(t, backupDir, newName, []byte("current format stub, a bit longer"))
 	// A format no step reads (older than the oldest the importer upgrades): listed
 	// and downloadable, never offered for restore.
-	unreadable := backup.BuildDumpName(time.Date(2026, 9, 27, 1, 0, 0, 0, time.UTC), tz.Jakarta, backup.KindDaily, 0, "cccccccccccccccc")
+	unreadable := backup.BuildDumpName(time.Date(2026, 9, 27, 1, 0, 0, 0, time.UTC), backup.KindScheduled, 0, "cccccccccccccccc")
 	writeTestDumpFile(t, backupDir, unreadable, []byte("a format nobody reads"))
 
 	rec := getBackups(t, r)
@@ -192,10 +193,11 @@ func TestListBackupsReturnsEveryDumpNewestFirstWithFormatFlag(t *testing.T) {
 		t.Fatalf("GET /api/backups = %d, want %d (body: %s)", rec.Code, http.StatusOK, rec.Body.String())
 	}
 
-	var items []backupListItem
-	if err := json.NewDecoder(rec.Body).Decode(&items); err != nil {
+	var list backupListResponse
+	if err := json.NewDecoder(rec.Body).Decode(&list); err != nil {
 		t.Fatalf("decoding response: %v", err)
 	}
+	items := list.Items
 	if len(items) != 3 {
 		t.Fatalf("len(items) = %d, want 3", len(items))
 	}
@@ -207,8 +209,12 @@ func TestListBackupsReturnsEveryDumpNewestFirstWithFormatFlag(t *testing.T) {
 	if newest.Kind != string(backup.KindPreRestore) {
 		t.Errorf("items[0].Kind = %q, want %q", newest.Kind, backup.KindPreRestore)
 	}
-	if newest.Date != "2026-09-30" {
-		t.Errorf("items[0].Date = %q, want 2026-09-30", newest.Date)
+	if newest.TakenAt != "2026-09-30T01:00:00Z" {
+		t.Errorf("items[0].TakenAt = %q, want 2026-09-30T01:00:00Z", newest.TakenAt)
+	}
+	// The newest scheduled or manual dump, never the (newer) pre-restore one.
+	if list.LastBackupAt != "2026-09-28T01:00:00Z" {
+		t.Errorf("last_backup_at = %q, want the scheduled dump's taken_at, not the pre-restore one's", list.LastBackupAt)
 	}
 	if !newest.IsCurrentFormat || !newest.CanRestore {
 		t.Errorf("items[0] IsCurrentFormat, CanRestore = %v, %v, want true, true", newest.IsCurrentFormat, newest.CanRestore)
@@ -227,8 +233,8 @@ func TestListBackupsReturnsEveryDumpNewestFirstWithFormatFlag(t *testing.T) {
 	if !previous.CanRestore {
 		t.Error("items[1].CanRestore = false, want true - the importer upgrades the previous format (ADR-040)")
 	}
-	if previous.Kind != string(backup.KindDaily) {
-		t.Errorf("items[1].Kind = %q, want %q", previous.Kind, backup.KindDaily)
+	if previous.Kind != string(backup.KindScheduled) {
+		t.Errorf("items[1].Kind = %q, want %q", previous.Kind, backup.KindScheduled)
 	}
 
 	if last := items[2]; last.Name != unreadable || last.IsCurrentFormat || last.CanRestore {
@@ -241,7 +247,7 @@ func TestListBackupsReturnsEveryDumpNewestFirstWithFormatFlag(t *testing.T) {
 func TestDownloadStoredBackupServesExactBytesUnderItsOwnName(t *testing.T) {
 	t.Parallel()
 	r, backupDir := authedRouterWithBackupDir(t)
-	name := backup.BuildDumpName(time.Date(2026, 9, 30, 1, 0, 0, 0, time.UTC), tz.Jakarta, backup.KindDaily, backup.FormatVersion, "cccccccccccccccc")
+	name := backup.BuildDumpName(time.Date(2026, 9, 30, 1, 0, 0, 0, time.UTC), backup.KindScheduled, backup.FormatVersion, "cccccccccccccccc")
 	want := []byte("a fixture zip's stub bytes")
 	writeTestDumpFile(t, backupDir, name, want)
 
@@ -266,7 +272,7 @@ func TestDownloadStoredBackupServesExactBytesUnderItsOwnName(t *testing.T) {
 func TestDownloadStoredBackupRejectsUnknownName(t *testing.T) {
 	t.Parallel()
 	r, _ := authedRouterWithBackupDir(t)
-	name := backup.BuildDumpName(time.Date(2026, 9, 30, 1, 0, 0, 0, time.UTC), tz.Jakarta, backup.KindDaily, backup.FormatVersion, "dddddddddddddddd")
+	name := backup.BuildDumpName(time.Date(2026, 9, 30, 1, 0, 0, 0, time.UTC), backup.KindScheduled, backup.FormatVersion, "dddddddddddddddd")
 
 	rec := getStoredBackup(t, r, name)
 	if rec.Code != http.StatusNotFound {

@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"github.com/kerti/uruni/internal/auth"
 	"github.com/kerti/uruni/internal/backup"
 	"github.com/kerti/uruni/internal/ledger"
+	"github.com/kerti/uruni/internal/offsite"
 	"github.com/kerti/uruni/internal/store"
 )
 
@@ -51,7 +53,7 @@ func (p *fakePresser) snapshot() (calls int, armHook bool) {
 
 func writeDumpFileOf(t *testing.T, dir string, when time.Time, kind backup.Kind, hash string) backup.DumpInfo {
 	t.Helper()
-	name := backup.BuildDumpName(when, "Asia/Jakarta", kind, backup.FormatVersion, hash)
+	name := backup.BuildDumpName(when, kind, backup.FormatVersion, hash)
 	if err := os.WriteFile(filepath.Join(dir, name), []byte("zip bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +73,7 @@ func writeDumpFileOf(t *testing.T, dir string, when time.Time, kind backup.Kind,
 func TestPressAnswers201WithTheNewDumpAnd200WithTheNewestOne(t *testing.T) {
 	t.Parallel()
 	f := newOffsiteFixture(t, false)
-	daily := writeDumpFileOf(t, f.backupDir, time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC), backup.KindDaily, "aaaaaaaaaaaa")
+	daily := writeDumpFileOf(t, f.backupDir, time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC), backup.KindScheduled, "aaaaaaaaaaaa")
 
 	// Nothing changed: 200 with the newest dump's entry, in the list's own shape.
 	f.presser.out = backup.PressOutcome{Dump: daily}
@@ -80,7 +82,7 @@ func TestPressAnswers201WithTheNewDumpAnd200WithTheNewestOne(t *testing.T) {
 		t.Fatalf("POST on an unchanged fund = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 	got := decodeInto[backupListItem](t, rec)
-	if got.Name != daily.Name || got.Kind != "daily" || !got.IsCurrentFormat || !got.CanRestore || got.SizeBytes != int64(len("zip bytes")) {
+	if got.Name != daily.Name || got.Kind != "scheduled" || !got.IsCurrentFormat || !got.CanRestore || got.SizeBytes != int64(len("zip bytes")) {
 		t.Errorf("200 entry = %+v, want the newest dump", got)
 	}
 
@@ -92,12 +94,12 @@ func TestPressAnswers201WithTheNewDumpAnd200WithTheNewestOne(t *testing.T) {
 		t.Fatalf("POST on a changed fund = %d %s, want 201", rec.Code, rec.Body.String())
 	}
 	got = decodeInto[backupListItem](t, rec)
-	if got.Name != manual.Name || got.Kind != "manual" || got.Date != "2026-12-15" {
+	if got.Name != manual.Name || got.Kind != "manual" || got.TakenAt != "2026-12-15T09:00:00Z" {
 		t.Errorf("201 entry = %+v, want the manual dump", got)
 	}
 
 	// The entry is the one GET /api/backups lists for that dump, field for field.
-	list := decodeInto[[]backupListItem](t, f.do(http.MethodGet, "/api/backups", nil))
+	list := decodeInto[backupListResponse](t, f.do(http.MethodGet, "/api/backups", nil)).Items
 	var listed *backupListItem
 	for i := range list {
 		if list[i].Name == manual.Name {
@@ -114,7 +116,7 @@ func TestPressAnswers201WithTheNewDumpAnd200WithTheNewestOne(t *testing.T) {
 func TestPressMarksItselfPendingOnlyWhenOffsiteIsSetUp(t *testing.T) {
 	t.Parallel()
 	f := newOffsiteFixture(t, false)
-	dump := writeDumpFileOf(t, f.backupDir, time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC), backup.KindDaily, "aaaaaaaaaaaa")
+	dump := writeDumpFileOf(t, f.backupDir, time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC), backup.KindScheduled, "aaaaaaaaaaaa")
 	f.presser.out = backup.PressOutcome{Dump: dump}
 
 	without := f.do(http.MethodPost, "/api/backups", nil)
@@ -272,8 +274,8 @@ func TestTheDemoAllowsThePressAndItWritesALocalManualDump(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/backups in the demo on an unchanged fund = %d %s, want 200", rec.Code, rec.Body.String())
 	}
-	if got := decodeInto[backupListItem](t, rec); got.Kind != "daily" {
-		t.Errorf("answered with %+v, want the daily dump", got)
+	if got := decodeInto[backupListItem](t, rec); got.Kind != "scheduled" {
+		t.Errorf("answered with %+v, want the scheduled dump", got)
 	}
 
 	setUpFund(t, r)
@@ -469,7 +471,7 @@ func TestAPressDuringARunningPressTickGetsATickOfItsOwn(t *testing.T) {
 func TestBackupListLocation(t *testing.T) {
 	t.Parallel()
 	f := newOffsiteFixture(t, false)
-	held := writeDumpFileOf(t, f.backupDir, time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC), backup.KindDaily, "aaaaaaaaaaaa")
+	held := writeDumpFileOf(t, f.backupDir, time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC), backup.KindScheduled, "aaaaaaaaaaaa")
 	notHeld := writeDumpFileOf(t, f.backupDir, time.Date(2026, 12, 16, 3, 0, 0, 0, time.UTC), backup.KindManual, "bbbbbbbbbbbb")
 	pre := writeDumpFileOf(t, f.backupDir, time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC), backup.KindPreRestore, "cccccccccccc")
 	// The uploader's set is empty for a dump held only under an older generation, and
@@ -478,7 +480,7 @@ func TestBackupListLocation(t *testing.T) {
 
 	locations := func() map[string]string {
 		out := map[string]string{}
-		for _, it := range decodeInto[[]backupListItem](t, f.do(http.MethodGet, "/api/backups", nil)) {
+		for _, it := range decodeInto[backupListResponse](t, f.do(http.MethodGet, "/api/backups", nil)).Items {
 			out[it.Name] = it.Location
 		}
 		return out
@@ -509,5 +511,124 @@ func TestBackupListLocation(t *testing.T) {
 	f.runner.mu.Unlock()
 	if got := locations(); got[held.Name] != "server" {
 		t.Errorf("after the set was dropped location = %q, want server", got[held.Name])
+	}
+}
+
+// GET /api/backups' offsite_state (ADR-057 section 6): needs_attention when the settings
+// file cannot be used, not_set with none, failing when the uploader's status for the
+// current destination holds a failure, otherwise set. Before any run, and right after a
+// settings change, the status is blank, so it is set.
+func TestBackupListOffsiteState(t *testing.T) {
+	t.Parallel()
+	f := newOffsiteFixture(t, false)
+	state := func() string {
+		rec := f.do(http.MethodGet, "/api/backups", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/backups = %d %s", rec.Code, rec.Body.String())
+		}
+		return decodeInto[backupListResponse](t, rec).OffsiteState
+	}
+
+	if got := state(); got != "not_set" {
+		t.Errorf("nothing saved: offsite_state = %q, want not_set", got)
+	}
+
+	f.save(nil)
+	if got := state(); got != "set" {
+		t.Errorf("saved, no run yet: offsite_state = %q, want set", got)
+	}
+
+	at := time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC)
+	f.runner.mu.Lock()
+	f.runner.status = backup.OffsiteStatus{Failure: &backup.OffsiteFailure{Category: "cannot_connect", Since: at, At: at}}
+	f.runner.mu.Unlock()
+	if got := state(); got != "failing" {
+		t.Errorf("a failure on the current destination: offsite_state = %q, want failing", got)
+	}
+
+	// A settings file that cannot be read says needs_attention, failure or not.
+	path := filepath.Join(f.dir, offsite.SettingsFileName)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(path, 0o700); err != nil { // a directory where the file belongs: EISDIR
+		t.Fatal(err)
+	}
+	if got := state(); got != "needs_attention" {
+		t.Errorf("an unreadable settings file: offsite_state = %q, want needs_attention", got)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := state(); got != "needs_attention" {
+		t.Errorf("an unusable settings file: offsite_state = %q, want needs_attention", got)
+	}
+}
+
+// last_backup_at is the taken_at of the newest scheduled or manual dump, never a pre-restore
+// one, and absent (not null) when there is none. Every taken_at is UTC with whole seconds.
+func TestBackupListLastBackupAt(t *testing.T) {
+	t.Parallel()
+	f := newOffsiteFixture(t, false)
+	raw := func() map[string]any {
+		var m map[string]any
+		rec := f.do(http.MethodGet, "/api/backups", nil)
+		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+			t.Fatalf("decoding %s: %v", rec.Body.String(), err)
+		}
+		return m
+	}
+
+	if _, ok := raw()["last_backup_at"]; ok {
+		t.Error("no dumps: last_backup_at is present, want it left out")
+	}
+	// Only a pre-restore dump: still none.
+	writeDumpFileOf(t, f.backupDir, time.Date(2026, 12, 17, 3, 0, 0, 0, time.UTC), backup.KindPreRestore, "cccccccccccc")
+	if _, ok := raw()["last_backup_at"]; ok {
+		t.Error("only a pre-restore dump: last_backup_at is present, want it left out")
+	}
+	writeDumpFileOf(t, f.backupDir, time.Date(2026, 12, 15, 3, 0, 0, 0, time.UTC), backup.KindScheduled, "aaaaaaaaaaaa")
+	writeDumpFileOf(t, f.backupDir, time.Date(2026, 12, 16, 9, 30, 15, 0, time.UTC), backup.KindManual, "bbbbbbbbbbbb")
+	if got := raw()["last_backup_at"]; got != "2026-12-16T09:30:15Z" {
+		t.Errorf("last_backup_at = %v, want the manual dump's taken_at, newer than the scheduled one and older than the pre-restore", got)
+	}
+}
+
+// Every taken_at has the one fixed form, whatever zone the name was stamped in: UTC, whole
+// seconds, a literal Z. An old name's instant is read in its own zone first.
+func TestWireTimeIsUTCWholeSecondsWithZ(t *testing.T) {
+	t.Parallel()
+	wib := time.FixedZone("WIB", 7*3600)
+	for _, tc := range []struct {
+		in   time.Time
+		want string
+	}{
+		{time.Date(2026, 12, 24, 1, 2, 3, 0, time.UTC), "2026-12-24T01:02:03Z"},
+		{time.Date(2026, 12, 24, 8, 2, 3, 0, wib), "2026-12-24T01:02:03Z"},
+		{time.Date(2026, 12, 24, 1, 2, 3, 999_999_999, time.UTC), "2026-12-24T01:02:03Z"},
+		{time.Date(2026, 12, 24, 0, 30, 0, 0, wib), "2026-12-23T17:30:00Z"},
+	} {
+		if got := wireTime(tc.in); got != tc.want {
+			t.Errorf("wireTime(%v) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+// A list row for an old name (a WITA-stamped "daily" from before ADR-057) says the kind the
+// wire now uses and its instant in UTC; nothing of the old shape (date, at) is left.
+func TestBackupListReadsAnOldNameAsTheNewWireShape(t *testing.T) {
+	t.Parallel()
+	f := newOffsiteFixture(t, false)
+	const old = "uruni-20261001-233000-utc8-daily-fv3-aaaaaaaaaaaa.zip"
+	if err := os.WriteFile(filepath.Join(f.backupDir, old), []byte("zip bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	body := f.do(http.MethodGet, "/api/backups", nil).Body.String()
+	want := `{"items":[{"name":"` + old + `","kind":"scheduled","taken_at":"2026-10-01T15:30:00Z","format_version":3,"size_bytes":9,"location":"server","is_current_format":true,"can_restore":true}],"offsite_state":"not_set","last_backup_at":"2026-10-01T15:30:00Z"}`
+	if strings.TrimSpace(body) != want {
+		t.Errorf("GET /api/backups =\n%s\nwant\n%s", strings.TrimSpace(body), want)
 	}
 }

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/kerti/uruni/internal/store"
-	"github.com/kerti/uruni/internal/tz"
 )
 
 // jakartaTime constructs a time.Time directly in Asia/Jakarta, so a test about
@@ -32,9 +31,9 @@ func TestBuildDumpNameAndParseDumpNameRoundTrip(t *testing.T) {
 	t.Parallel()
 	when := jakartaTime(2026, 9, 30, 14, 5, 1)
 	hash := "3f9a2c8e10b4deadbeef"
-	name := BuildDumpName(when, tz.Jakarta, KindDaily, 1, hash)
+	name := BuildDumpName(when, KindScheduled, 1, hash)
 
-	want := "uruni-20260930-140501-daily-fv1-3f9a2c8e10b4.zip"
+	want := "uruni-20260930-070501-utc-scheduled-fv1-3f9a2c8e10b4.zip" // 14:05:01 WIB is 07:05:01 UTC
 	if name != want {
 		t.Fatalf("BuildDumpName() = %q, want %q", name, want)
 	}
@@ -43,8 +42,8 @@ func TestBuildDumpNameAndParseDumpNameRoundTrip(t *testing.T) {
 	if !ok {
 		t.Fatalf("parseDumpName(%q) ok = false, want true", name)
 	}
-	if info.Kind != KindDaily {
-		t.Errorf("Kind = %q, want %q", info.Kind, KindDaily)
+	if info.Kind != KindScheduled {
+		t.Errorf("Kind = %q, want %q", info.Kind, KindScheduled)
 	}
 	if info.FormatVersion != 1 {
 		t.Errorf("FormatVersion = %d, want 1", info.FormatVersion)
@@ -275,7 +274,7 @@ func TestNeedsFormatVersionDumpWhenNoDumpsExistYet(t *testing.T) {
 func TestNeedsFormatVersionDumpWhenNewestMatchesCurrentVersion(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	writeDumpFile(t, dir, BuildDumpName(jakartaTime(2026, 9, 30, 1, 0, 0), tz.Jakarta, KindDaily, FormatVersion, "aaaaaaaaaaaaaaaa"))
+	writeDumpFile(t, dir, BuildDumpName(jakartaTime(2026, 9, 30, 1, 0, 0), KindScheduled, FormatVersion, "aaaaaaaaaaaaaaaa"))
 
 	needed, err := needsFormatVersionDump(dir)
 	if err != nil {
@@ -289,8 +288,8 @@ func TestNeedsFormatVersionDumpWhenNewestMatchesCurrentVersion(t *testing.T) {
 func TestNeedsFormatVersionDumpWhenNewestIsAnOlderFormat(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	writeDumpFile(t, dir, BuildDumpName(jakartaTime(2026, 9, 29, 1, 0, 0), tz.Jakarta, KindDaily, FormatVersion, "aaaaaaaaaaaaaaaa"))
-	writeDumpFile(t, dir, BuildDumpName(jakartaTime(2026, 9, 30, 1, 0, 0), tz.Jakarta, KindDaily, FormatVersion-1, "bbbbbbbbbbbbbbbb"))
+	writeDumpFile(t, dir, BuildDumpName(jakartaTime(2026, 9, 29, 1, 0, 0), KindScheduled, FormatVersion, "aaaaaaaaaaaaaaaa"))
+	writeDumpFile(t, dir, BuildDumpName(jakartaTime(2026, 9, 30, 1, 0, 0), KindScheduled, FormatVersion-1, "bbbbbbbbbbbbbbbb"))
 
 	needed, err := needsFormatVersionDump(dir)
 	if err != nil {
@@ -312,7 +311,7 @@ func TestWriteDumpWritesThenRenamesLeavingNoTempFile(t *testing.T) {
 	backupDir := t.TempDir()
 	ctx := context.Background()
 
-	name, err := WriteDump(ctx, sqlDB, uploadsDir, backupDir, KindDaily, jakartaTime(2026, 9, 30, 10, 0, 0))
+	name, err := WriteDump(ctx, sqlDB, uploadsDir, backupDir, KindScheduled, jakartaTime(2026, 9, 30, 10, 0, 0))
 	if err != nil {
 		t.Fatalf("WriteDump() = %v, want no error", err)
 	}
@@ -344,7 +343,7 @@ func TestWriteDailyIfNeededSkipsWhenTodaysDumpAlreadyExists(t *testing.T) {
 	// A dump already exists for today, earlier, with a hash not matching the
 	// current fund: the "today already has one" check short-circuits before the
 	// hash is compared.
-	writeDumpFile(t, backupDir, BuildDumpName(jakartaTime(2026, 9, 30, 1, 0, 0), tz.Jakarta, KindDaily, FormatVersion, "0000000000000000"))
+	writeDumpFile(t, backupDir, BuildDumpName(jakartaTime(2026, 9, 30, 1, 0, 0), KindScheduled, FormatVersion, "0000000000000000"))
 
 	name, written, err := writeDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, now, testDiscardLogger())
 	if err != nil {
@@ -657,7 +656,7 @@ func TestEnsureBootDumpWritesAgainWhenFormatVersionChanged(t *testing.T) {
 	ctx := context.Background()
 	logger := testDiscardLogger()
 
-	writeDumpFile(t, backupDir, BuildDumpName(jakartaTime(2026, 9, 29, 0, 0, 0), tz.Jakarta, KindDaily, FormatVersion-1, "aaaaaaaaaaaaaaaa"))
+	writeDumpFile(t, backupDir, BuildDumpName(jakartaTime(2026, 9, 29, 0, 0, 0), KindScheduled, FormatVersion-1, "aaaaaaaaaaaaaaaa"))
 
 	if err := EnsureBootDump(ctx, sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 30, 0, 5, 0), logger); err != nil {
 		t.Fatalf("EnsureBootDump() = %v, want no error", err)
@@ -695,12 +694,13 @@ func TestDumpNameEdgeCases(t *testing.T) {
 		t.Errorf("shortHash(%q) = %q, want it unchanged", "abc", got)
 	}
 
-	// Two dumps in one second (a daily and a pre-restore can collide) sort
-	// deterministically by name; a subdirectory is never a dump.
+	// Two dumps in one second (a scheduled and a pre-restore can collide) sort
+	// deterministically, the kind written later first (newerDump), then by name; a
+	// subdirectory is never a dump.
 	dir := t.TempDir()
 	when := time.Date(2026, 9, 30, 14, 5, 1, 0, time.UTC)
-	a := BuildDumpName(when, tz.Jakarta, KindDaily, FormatVersion, "aaaaaaaaaaaa")
-	b := BuildDumpName(when, tz.Jakarta, KindPreRestore, FormatVersion, "bbbbbbbbbbbb")
+	a := BuildDumpName(when, KindScheduled, FormatVersion, "aaaaaaaaaaaa")
+	b := BuildDumpName(when, KindPreRestore, FormatVersion, "bbbbbbbbbbbb")
 	for _, name := range []string{a, b} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
 			t.Fatalf("writing %s: %v", name, err)
@@ -713,8 +713,19 @@ func TestDumpNameEdgeCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListDumps() = %v, want no error", err)
 	}
-	if len(dumps) != 2 || dumps[0].Name != max(a, b) || dumps[1].Name != min(a, b) {
-		t.Errorf("ListDumps() = %v, want [%s %s]", dumps, max(a, b), min(a, b))
+	if len(dumps) != 2 || dumps[0].Name != b || dumps[1].Name != a {
+		t.Errorf("ListDumps() = %v, want [%s %s]", dumps, b, a)
+	}
+
+	// The same instant: a press's manual dump reads as newer than the scheduled one before
+	// it, so the change check compares against the press (the demo press test relies on it).
+	m := BuildDumpName(when, KindManual, FormatVersion, "dddddddddddd")
+	if err := os.WriteFile(filepath.Join(dir, m), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dumps, err = ListDumps(dir)
+	if err != nil || len(dumps) != 3 || dumps[0].Name != b || dumps[1].Name != m || dumps[2].Name != a {
+		t.Errorf("ListDumps() = %v, %v, want [pre-restore manual scheduled]", dumps, err)
 	}
 }
 
@@ -730,7 +741,7 @@ func TestWritePreRestoreDumpReusesTheNewestWhenTheFundIsUnchanged(t *testing.T) 
 	backupDir := t.TempDir()
 	ctx := context.Background()
 
-	if _, err := WriteDump(ctx, sqlDB, uploadsDir, backupDir, KindDaily, jakartaTime(2026, 9, 19, 12, 0, 0)); err != nil {
+	if _, err := WriteDump(ctx, sqlDB, uploadsDir, backupDir, KindScheduled, jakartaTime(2026, 9, 19, 12, 0, 0)); err != nil {
 		t.Fatalf("WriteDump(daily) = %v", err)
 	}
 	first, err := WritePreRestoreDump(ctx, sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 20, 12, 0, 0), testDiscardLogger())

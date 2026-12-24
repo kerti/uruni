@@ -8,7 +8,7 @@ import { copy } from '@/copy/id'
 import { listAccounts } from '@/lib/accounts'
 import { getUser } from '@/lib/auth'
 import { listStoredBackups } from '@/lib/backup'
-import { formatIsoDate } from '@/lib/dates'
+import { formatUnixSeconds } from '@/lib/dates'
 import { listDuesTiers } from '@/lib/duesTiers'
 import { getOffsite } from '@/lib/offsite'
 import { listPurposes } from '@/lib/purposes'
@@ -107,7 +107,7 @@ export default function Settings({ fund }: { fund: Fund }) {
 
   const activeLocations = accounts.data?.filter((a) => a.inactive_on === null).length
   const passThrough = purposes.data?.filter((p) => p.kind === 'pass_through').length
-  const newestDump = dumps.data?.[0]
+  const newestDump = dumps.data?.items[0]
   const offsiteStatus = offsite.data?.status
 
   return (
@@ -145,7 +145,7 @@ export default function Settings({ fund }: { fund: Fund }) {
         <IndexRow
           to="/settings/backup"
           label={copy.settings.backup.heading}
-          state={newestDump ? formatIsoDate(newestDump.date) : undefined}
+          state={newestDump ? formatUnixSeconds(Date.parse(newestDump.taken_at) / 1000) : undefined}
         />
         <IndexRow
           to="/settings/offsite"

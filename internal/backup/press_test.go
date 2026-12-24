@@ -132,7 +132,7 @@ func TestAPressIsAnsweredWithHowItsTickEnded(t *testing.T) {
 func TestAPressOnAnUnchangedFundAnswersWithTheNewestDump(t *testing.T) {
 	t.Parallel()
 	g := startGatedLoop(t)
-	newest := DumpInfo{Name: "uruni-20261001-030000-daily-fv2-bbbbbbbbbbbb.zip", Kind: KindDaily}
+	newest := DumpInfo{Name: "uruni-20261001-030000-daily-fv2-bbbbbbbbbbbb.zip", Kind: KindScheduled}
 	g.outcome = func(int) TickResult { return TickResult{Dump: newest} }
 
 	ans := g.press(context.Background(), nil)
@@ -229,7 +229,7 @@ func TestPressesBeforeTheTickStartsJoinOneTick(t *testing.T) {
 func TestAPressDuringARunningPressTickIsNotJoined(t *testing.T) {
 	t.Parallel()
 	g := startGatedLoop(t)
-	unchanged := DumpInfo{Name: "uruni-20261001-030000-daily-fv2-bbbbbbbbbbbb.zip", Kind: KindDaily}
+	unchanged := DumpInfo{Name: "uruni-20261001-030000-daily-fv2-bbbbbbbbbbbb.zip", Kind: KindScheduled}
 	written := DumpInfo{Name: "uruni-20261001-120000-manual-fv2-aaaaaaaaaaaa.zip", Kind: KindManual}
 	g.outcome = func(n int) TickResult {
 		if n == 1 {

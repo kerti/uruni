@@ -25,7 +25,7 @@ import (
 // directory: day is a September 2026 day (older than every "now" these tests
 // use), n is the hash's only distinguishing digit.
 func stubDumpName(kind Kind, day int, formatVersion int64, n int) string {
-	return fmt.Sprintf("uruni-202609%02d-120000-%s-fv%d-%012d.zip", day, kind, formatVersion, n)
+	return fmt.Sprintf("uruni-202609%02d-120000-%s-fv%d-%012d.zip", day, kind.fileWord(), formatVersion, n)
 }
 
 // seedStubDumps writes count stub dumps of kind on September days 1..count and
@@ -147,7 +147,7 @@ func TestWriteDailyIfNeededSucceedsWhenAnOldDumpCannotBePruned(t *testing.T) {
 	uploadsDir := t.TempDir()
 	buildFixture(t, sqlDB, uploadsDir)
 	backupDir := t.TempDir()
-	old := seedStubDumps(t, backupDir, KindDaily, DailyRetention, FormatVersion)
+	old := seedStubDumps(t, backupDir, KindScheduled, ScheduledRetention, FormatVersion)
 	failRemovingOnly(t, old[0])
 	logger, logs := capturedLogger()
 
@@ -166,7 +166,7 @@ func TestEnsureBootDumpSucceedsWhenAnOldDumpCannotBePruned(t *testing.T) {
 	buildFixture(t, sqlDB, uploadsDir)
 	backupDir := t.TempDir()
 	// A newer format on disk makes needsFormatVersionDump true.
-	old := seedStubDumps(t, backupDir, KindDaily, DailyRetention, FormatVersion+1)
+	old := seedStubDumps(t, backupDir, KindScheduled, ScheduledRetention, FormatVersion+1)
 	failRemovingOnly(t, old[0])
 	logger, logs := capturedLogger()
 
@@ -177,8 +177,8 @@ func TestEnsureBootDumpSucceedsWhenAnOldDumpCannotBePruned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(dumps) != DailyRetention+1 || dumps[0].FormatVersion != FormatVersion {
-		t.Errorf("dumps = %+v, want the new boot dump first and the %d old ones kept", dumps, DailyRetention)
+	if len(dumps) != ScheduledRetention+1 || dumps[0].FormatVersion != FormatVersion {
+		t.Errorf("dumps = %+v, want the new boot dump first and the %d old ones kept", dumps, ScheduledRetention)
 	}
 	assertExists(t, backupDir, old[0], true)
 	assertPruneWarning(t, logs.String(), backupDir)
@@ -197,7 +197,7 @@ func TestWriteDailyIfNeededPrunesAfterItsWrite(t *testing.T) {
 	uploadsDir := t.TempDir()
 	buildFixture(t, sqlDB, uploadsDir)
 	backupDir := t.TempDir()
-	old := seedStubDumps(t, backupDir, KindDaily, DailyRetention, FormatVersion)
+	old := seedStubDumps(t, backupDir, KindScheduled, ScheduledRetention, FormatVersion)
 	preRestore := seedStubDumps(t, backupDir, KindPreRestore, PreRestoreRetention, FormatVersion)
 	logger, logs := capturedLogger()
 
@@ -222,7 +222,7 @@ func TestEnsureBootDumpPrunesAfterItsWrite(t *testing.T) {
 	uploadsDir := t.TempDir()
 	buildFixture(t, sqlDB, uploadsDir)
 	backupDir := t.TempDir()
-	old := seedStubDumps(t, backupDir, KindDaily, DailyRetention, FormatVersion+1)
+	old := seedStubDumps(t, backupDir, KindScheduled, ScheduledRetention, FormatVersion+1)
 	logger, _ := capturedLogger()
 
 	if err := EnsureBootDump(context.Background(), sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 30, 12, 0, 0), logger); err != nil {
@@ -233,8 +233,8 @@ func TestEnsureBootDumpPrunesAfterItsWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(dumps) != DailyRetention {
-		t.Errorf("len(dumps) = %d, want %d", len(dumps), DailyRetention)
+	if len(dumps) != ScheduledRetention {
+		t.Errorf("len(dumps) = %d, want %d", len(dumps), ScheduledRetention)
 	}
 }
 
@@ -265,8 +265,8 @@ func TestWriteDumpDoesNotPrune(t *testing.T) {
 	uploadsDir := t.TempDir()
 	buildFixture(t, sqlDB, uploadsDir)
 	backupDir := t.TempDir()
-	old := seedStubDumps(t, backupDir, KindDaily, DailyRetention, FormatVersion)
-	if _, err := WriteDump(context.Background(), sqlDB, uploadsDir, backupDir, KindDaily, jakartaTime(2026, 9, 30, 12, 0, 0)); err != nil {
+	old := seedStubDumps(t, backupDir, KindScheduled, ScheduledRetention, FormatVersion)
+	if _, err := WriteDump(context.Background(), sqlDB, uploadsDir, backupDir, KindScheduled, jakartaTime(2026, 9, 30, 12, 0, 0)); err != nil {
 		t.Fatalf("WriteDump() = %v", err)
 	}
 	assertExists(t, backupDir, old[0], true)

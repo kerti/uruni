@@ -7,10 +7,10 @@ import { DemoMode } from '@/lib/demoMode'
 import Backup from '@/screens/Settings/Backup'
 import { copy } from '@/copy/id'
 import { cardName } from '@/test/card'
-import { formatIsoDate } from '@/lib/dates'
+import { formatIsoDate, resetFundTimeZone, setFundTimeZone } from '@/lib/dates'
 import { formatOffsiteTime } from '@/lib/offsite'
 import { todayISODate } from '@/lib/dates'
-import type { StoredBackup } from '@/lib/backup'
+import type { StoredBackup, StoredBackupList } from '@/lib/backup'
 import type { OffsiteBackup } from '@/lib/offsite'
 import type { OffsiteStatus } from '@/lib/offsite'
 import type { RestoreInspectResult } from '@/lib/restore'
@@ -20,7 +20,7 @@ const common = copy.common
 
 /** The row's whole-row button, found by its sr-only verb and its date. */
 // A fixture's instant, and how a row and its detail show it: the date and the time (#995).
-const atOf = (date: string) => `${date}T01:00:00+07:00`
+const atOf = (date: string) => `${date}T01:00:00Z`
 const shown = (date: string) => formatOffsiteTime(atOf(date))
 const rowButton = (date: string) => screen.findByRole('button', { name: cardName(text.rowVerb, shown(date)) })
 const detailDialog = () => screen.findByRole('dialog', { name: text.detailTitle })
@@ -57,8 +57,11 @@ function jsonResponse(body: unknown, status = 200) {
 
 const blankStatus: OffsiteStatus = { running: false, pending: false, button: null, last_offsite_at: null, failure: null }
 
+/** GET /api/backups' wrapper (ADR-057): the rows, and the off-site word the card does not read. */
+const listBody = (items: StoredBackup[]): StoredBackupList => ({ items, offsite_state: 'not_set' })
+
 function emptyListResponse() {
-  return jsonResponse([])
+  return jsonResponse(listBody([]))
 }
 
 function requestURL(input: RequestInfo | URL): string {
@@ -188,20 +191,20 @@ describe('Settings backup card', () => {
 })
 
 describe('Settings backup card - the one list', () => {
-  const dailyName = 'uruni-20260930-010000-daily-fv1-aaaaaaaaaaaa.zip'
-  const local = (over: Partial<StoredBackup> = {}): StoredBackup => ({
+  const dailyName = 'uruni-20260930-010000-utc-scheduled-fv1-aaaaaaaaaaaa.zip'
+  // `date` is a fixture shorthand for the instant (taken_at), not a field of the wire.
+  const local = ({ date = '2026-09-30', ...over }: Partial<StoredBackup> & { date?: string } = {}): StoredBackup => ({
     name: dailyName,
-    date: '2026-09-30',
-    kind: 'daily',
+    taken_at: atOf(date),
+    kind: 'scheduled',
     format_version: 1,
     is_current_format: true,
     can_restore: true,
     size_bytes: 51200,
     location: 'server',
-    at: atOf(over.date ?? '2026-09-30'),
     ...over,
   })
-  const listOf = (items: StoredBackup[]) => () => jsonResponse(items)
+  const listOf = (items: StoredBackup[]) => () => jsonResponse(listBody(items))
 
   it('shows the empty state when the server has no dumps yet', async () => {
     stubFetch({ list: emptyListResponse })
@@ -214,7 +217,7 @@ describe('Settings backup card - the one list', () => {
   it('lists dumps newest first: the date, then "<kind> - <where>", with no inline action buttons', async () => {
     stubFetch({
       list: listOf([
-        local({ name: 'uruni-20260929-010000-pre-restore-fv1-bbbbbbbbbbbb.zip', date: '2026-09-29', kind: 'pre-restore' }),
+        local({ name: 'uruni-20260929-010000-utc-pre-restore-fv1-bbbbbbbbbbbb.zip', date: '2026-09-29', kind: 'pre_restore' }),
         local(),
       ]),
     })
@@ -224,7 +227,7 @@ describe('Settings backup card - the one list', () => {
     expect(rows).toHaveLength(2)
     // The server's order is not trusted: the newest day leads.
     expect(within(rows[0]).getByText(shown('2026-09-30'))).toBeInTheDocument()
-    expect(within(rows[0]).getByText(text.rowMeta([text.kindDaily, text.rowWhere.server]))).toBeInTheDocument()
+    expect(within(rows[0]).getByText(text.rowMeta([text.kindScheduled, text.rowWhere.server]))).toBeInTheDocument()
     expect(within(rows[1]).getByText(shown('2026-09-29'))).toBeInTheDocument()
     expect(within(rows[1]).getByText(text.rowMeta([text.kindPreRestore, text.rowWhere.server]))).toBeInTheDocument()
     // One button per row, the whole row: no restore or download icons beside it.
@@ -241,18 +244,18 @@ describe('Settings backup card - the one list', () => {
     // The verb leads, then the date and the second line (jsdom has no layout, so no space is
     // inserted between blocks: the pieces are checked, not their joint).
     const name = button.textContent ?? ''
-    expect(name).toBe(`${text.rowVerb} ${shown('2026-09-30')}${text.rowMeta([text.kindDaily, text.rowWhere.server])}`)
+    expect(name).toBe(`${text.rowVerb} ${shown('2026-09-30')}${text.rowMeta([text.kindScheduled, text.rowWhere.server])}`)
     expect(button).toHaveAccessibleName(new RegExp(`^${text.rowVerb} ${shown('2026-09-30')}`))
     expect(button.className).toContain('min-h-11')
   })
 
   it('draws the location icon per row, hidden from the accessibility tree', async () => {
-    const bucketName = 'uruni-20260928-010000-daily-fv1-cccccccccccc.k1.zip.age'
+    const bucketName = 'uruni-20260928-010000-utc-scheduled-fv1-cccccccccccc.zip'
     stubFetch({
       offsite: () => jsonResponse({ status: 'ready' }),
       list: listOf([
         local({ location: 'server_and_offsite' }),
-        local({ name: 'uruni-20260929-010000-manual-fv1-bbbbbbbbbbbb.zip', date: '2026-09-29', kind: 'manual' }),
+        local({ name: 'uruni-20260929-010000-utc-manual-fv1-bbbbbbbbbbbb.zip', date: '2026-09-29', kind: 'manual' }),
       ]),
       offsiteBackups: () =>
         jsonResponse({
@@ -260,14 +263,12 @@ describe('Settings backup card - the one list', () => {
           items: [
             {
               name: bucketName,
-              date: '2026-09-28',
-              at: atOf('2026-09-28'),
-              kind: 'daily',
-              format_version: 1,
+              taken_at: atOf('2026-09-28'),
+              kind: 'scheduled',
+              size_bytes: 9,
+              current_passphrase: true,
               is_current_format: true,
               can_restore: true,
-              size_bytes: 9,
-              key_generation: 1,
             },
           ],
         }),
@@ -289,8 +290,25 @@ describe('Settings backup card - the one list', () => {
       expect(svg).toHaveClass('text-muted-foreground')
       expect(svg.getAttribute('weight')).toBeNull()
     }
-    expect(within(both).getByText(text.rowMeta([text.kindDaily, text.rowWhere.server_and_offsite]))).toBeInTheDocument()
-    expect(within(bucket).getByText(text.rowMeta([text.kindDaily, text.rowWhere.offsite]))).toBeInTheDocument()
+    expect(within(both).getByText(text.rowMeta([text.kindScheduled, text.rowWhere.server_and_offsite]))).toBeInTheDocument()
+    expect(within(bucket).getByText(text.rowMeta([text.kindScheduled, text.rowWhere.offsite]))).toBeInTheDocument()
+  })
+
+  it('shows a row and its detail in the fund zone, whatever zone the server stamped the name in', async () => {
+    setFundTimeZone('Asia/Jayapura')
+    try {
+      // 01:00 UTC is 10.00 WIT; the wire carries no offset and no zone name.
+      stubFetch({ list: listOf([local({ taken_at: '2026-09-30T01:00:00Z' })]) })
+      const user = userEvent.setup()
+      render(<Backup />)
+
+      const row = await screen.findByRole('button', { name: new RegExp(`^${text.rowVerb} 30 September 2026 pukul 10\\.00 WIT`) })
+      await user.click(row)
+      const dialog = await detailDialog()
+      expect(within(dialog).getByText(text.detailDate).nextSibling).toHaveTextContent('30 September 2026 pukul 10.00 WIT')
+    } finally {
+      resetFundTimeZone()
+    }
   })
 
   it('shows the icon even when off-site is not set up', async () => {
@@ -310,7 +328,7 @@ describe('Settings backup card - the one list', () => {
 
     const dialog = await detailDialog()
     expect(within(dialog).getByText(text.detailDate).nextSibling).toHaveTextContent(shown('2026-09-30'))
-    expect(within(dialog).getByText(text.detailKind).nextSibling).toHaveTextContent(text.kindDaily)
+    expect(within(dialog).getByText(text.detailKind).nextSibling).toHaveTextContent(text.kindScheduled)
     expect(within(dialog).getByText(text.detailSize).nextSibling).toHaveTextContent('50 KB')
     expect(within(dialog).getByText(text.detailStored).nextSibling).toHaveTextContent(text.detailWhere.server)
     expect(within(dialog).getByRole('button', { name: text.detailRestore })).toBeInTheDocument()
@@ -470,17 +488,17 @@ describe('Settings backup card - off-site line', () => {
 
 describe('Settings backup card - the bucket list', () => {
   const ready = () => jsonResponse({ status: 'ready' })
-  const name = 'uruni-20260930-010000-daily-fv1-aaaaaaaaaaaa.k1.zip.age'
-  const item = (over: Partial<OffsiteBackup> = {}): OffsiteBackup => ({
+  // The server sends the plain dump name, once, at the highest key generation (ADR-057).
+  const name = 'uruni-20260930-010000-utc-scheduled-fv1-aaaaaaaaaaaa.zip'
+  // `date` is a fixture shorthand for the instant (taken_at), not a field of the wire.
+  const item = ({ date = '2026-09-30', ...over }: Partial<OffsiteBackup> & { date?: string } = {}): OffsiteBackup => ({
     name,
-    date: '2026-09-30',
-    kind: 'daily',
-    format_version: 1,
+    taken_at: atOf(date),
+    kind: 'scheduled',
+    size_bytes: 2048,
+    current_passphrase: true,
     is_current_format: true,
     can_restore: true,
-    size_bytes: 2048,
-    key_generation: 1,
-    at: atOf(over.date ?? '2026-09-30'),
     ...over,
   })
   const list = (items: OffsiteBackup[]) => () => jsonResponse({ status: 'ready', items })
@@ -522,38 +540,43 @@ describe('Settings backup card - the bucket list', () => {
   })
 
   it('merges: a bucket object whose plain name matches a server dump adds no row, the others are "di luar server", newest first', async () => {
-    const onServer = 'uruni-20260930-010000-daily-fv1-aaaaaaaaaaaa.zip'
+    const onServer = 'uruni-20260930-010000-utc-scheduled-fv1-aaaaaaaaaaaa.zip'
     stubFetch({
       offsite: ready,
       list: () =>
-        jsonResponse([
-          {
-            name: onServer,
-            date: '2026-09-30',
-            at: atOf('2026-09-30'),
-            kind: 'daily',
-            format_version: 1,
-            is_current_format: true,
-            can_restore: true,
-            size_bytes: 1024,
-            location: 'server_and_offsite',
-          },
-          {
-            name: 'uruni-20260920-010000-daily-fv1-eeeeeeeeeeee.zip',
-            date: '2026-09-20',
-            at: atOf('2026-09-20'),
-            kind: 'daily',
-            format_version: 1,
-            is_current_format: true,
-            can_restore: true,
-            size_bytes: 1024,
-            location: 'server',
-          },
-        ] satisfies StoredBackup[]),
+        jsonResponse(
+          listBody([
+            {
+              name: onServer,
+              taken_at: atOf('2026-09-30'),
+              kind: 'scheduled',
+              format_version: 1,
+              is_current_format: true,
+              can_restore: true,
+              size_bytes: 1024,
+              location: 'server_and_offsite',
+            },
+            {
+              name: 'uruni-20260920-010000-utc-scheduled-fv1-eeeeeeeeeeee.zip',
+              taken_at: atOf('2026-09-20'),
+              kind: 'scheduled',
+              format_version: 1,
+              is_current_format: true,
+              can_restore: true,
+              size_bytes: 1024,
+              location: 'server',
+            },
+          ]),
+        ),
       offsiteBackups: list([
-        item(), // the same dump as onServer, under k1
-        item({ name: 'uruni-20261001-010000-manual-fv1-ffffffffffff.k2.zip.age', date: '2026-10-01', kind: 'manual', key_generation: 2 }),
-        item({ name: 'uruni-20260925-010000-daily-fv1-gggggggggggg.k1.zip.age', date: '2026-09-25' }),
+        item({ name: onServer }), // the same dump as onServer: one row, the server's
+        item({
+          name: 'uruni-20261001-010000-utc-manual-fv1-ffffffffffff.zip',
+          date: '2026-10-01',
+          kind: 'manual',
+          current_passphrase: false,
+        }),
+        item({ name: 'uruni-20260925-010000-utc-scheduled-fv1-gggggggggggg.zip', date: '2026-09-25' }),
       ]),
     })
     render(<Backup />)
@@ -564,9 +587,9 @@ describe('Settings backup card - the bucket list', () => {
       ['2026-10-01', '2026-09-30', '2026-09-25', '2026-09-20'].map(shown),
     )
     expect(within(rows[0]).getByText(text.rowMeta([text.kindManual, text.rowWhere.offsite]))).toBeInTheDocument()
-    expect(within(rows[1]).getByText(text.rowMeta([text.kindDaily, text.rowWhere.server_and_offsite]))).toBeInTheDocument()
-    expect(within(rows[2]).getByText(text.rowMeta([text.kindDaily, text.rowWhere.offsite]))).toBeInTheDocument()
-    expect(within(rows[3]).getByText(text.rowMeta([text.kindDaily, text.rowWhere.server]))).toBeInTheDocument()
+    expect(within(rows[1]).getByText(text.rowMeta([text.kindScheduled, text.rowWhere.server_and_offsite]))).toBeInTheDocument()
+    expect(within(rows[2]).getByText(text.rowMeta([text.kindScheduled, text.rowWhere.offsite]))).toBeInTheDocument()
+    expect(within(rows[3]).getByText(text.rowMeta([text.kindScheduled, text.rowWhere.server]))).toBeInTheDocument()
   })
 
   it('opens a bucket-only row with Pulihkan where can_restore and no Unduh, and labels an older format', async () => {
@@ -575,7 +598,7 @@ describe('Settings backup card - the bucket list', () => {
       offsiteBackups: list([
         item(),
         item({
-          name: 'uruni-20260929-010000-daily-fv0-hhhhhhhhhhhh.k1.zip.age',
+          name: 'uruni-20260929-010000-utc-scheduled-fv0-hhhhhhhhhhhh.zip',
           date: '2026-09-29',
           can_restore: false,
           is_current_format: false,
@@ -668,11 +691,10 @@ describe('Settings backup card - the bucket list', () => {
 
 describe('Settings backup card - Cadangkan sekarang', () => {
   const ready = () => jsonResponse({ status: 'ready' })
-  const manualName = 'uruni-20261001-120000-manual-fv1-dddddddddddd.zip'
+  const manualName = 'uruni-20261001-120000-utc-manual-fv1-dddddddddddd.zip'
   const manualEntry = {
     name: manualName,
-    date: '2026-10-01',
-    at: atOf('2026-10-01'),
+    taken_at: atOf('2026-10-01'),
     kind: 'manual',
     format_version: 1,
     is_current_format: true,
@@ -680,7 +702,11 @@ describe('Settings backup card - Cadangkan sekarang', () => {
     size_bytes: 4096,
     location: 'server',
   } satisfies StoredBackup
-  const dailyEntry = { ...manualEntry, name: 'uruni-20261001-030000-daily-fv1-eeeeeeeeeeee.zip', kind: 'daily' } satisfies StoredBackup
+  const dailyEntry = {
+    ...manualEntry,
+    name: 'uruni-20261001-030000-utc-scheduled-fv1-eeeeeeeeeeee.zip',
+    kind: 'scheduled',
+  } satisfies StoredBackup
   const press = async () => userEvent.click(await screen.findByRole('button', { name: text.backupNow }))
   const calls = (fetchMock: ReturnType<typeof stubFetch>, path: string, method = 'GET') =>
     fetchMock.mock.calls.filter(([input, init]) => requestURL(input) === path && (init?.method ?? 'GET') === method)
@@ -699,10 +725,10 @@ describe('Settings backup card - Cadangkan sekarang', () => {
         made = true
         return jsonResponse(manualEntry, 201)
       },
-      list: () => jsonResponse(made ? [manualEntry, dailyEntry] : [dailyEntry]),
+      list: () => jsonResponse(listBody(made ? [manualEntry, dailyEntry] : [dailyEntry])),
     })
     render(<Backup />)
-    await screen.findByText(new RegExp(text.kindDaily))
+    await screen.findByText(new RegExp(text.kindScheduled))
 
     await press()
 
@@ -716,7 +742,7 @@ describe('Settings backup card - Cadangkan sekarang', () => {
   })
 
   it('without off-site, a 200 says nothing changed', async () => {
-    stubFetch({ createBackup: () => jsonResponse(dailyEntry, 200), list: () => jsonResponse([dailyEntry]) })
+    stubFetch({ createBackup: () => jsonResponse(dailyEntry, 200), list: () => jsonResponse(listBody([dailyEntry])) })
     render(<Backup />)
     await press()
     expect(await screen.findByText(text.backupNowUnchanged)).toBeInTheDocument()
@@ -741,7 +767,7 @@ describe('Settings backup card - Cadangkan sekarang', () => {
   })
 
   it('is open in the demo: the press is allowed there', async () => {
-    stubFetch({ createBackup: () => jsonResponse(manualEntry, 201), list: () => jsonResponse([manualEntry]) })
+    stubFetch({ createBackup: () => jsonResponse(manualEntry, 201), list: () => jsonResponse(listBody([manualEntry])) })
     render(
       <DemoMode.Provider value={true}>
         <Backup />
@@ -892,15 +918,13 @@ describe('Settings backup card - the manual kind in the bucket list', () => {
           status: 'ready',
           items: [
             {
-              name: 'uruni-20261001-120000-manual-fv1-dddddddddddd.zip',
-              date: '2026-10-01',
-              at: atOf('2026-10-01'),
+              name: 'uruni-20261001-120000-utc-manual-fv1-dddddddddddd.zip',
+              taken_at: atOf('2026-10-01'),
               kind: 'manual',
-              format_version: 1,
+              size_bytes: 2048,
+              current_passphrase: true,
               is_current_format: true,
               can_restore: true,
-              size_bytes: 2048,
-              key_generation: 1,
             },
           ] satisfies OffsiteBackup[],
         }),

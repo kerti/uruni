@@ -18,7 +18,7 @@ var ErrSchedulerStopped = errors.New("backup: the scheduler has stopped")
 // PressOutcome is how the tick a press asked for ended.
 type PressOutcome struct {
 	// Dump is the manual dump the tick wrote, or when the fund was unchanged the
-	// newest daily or manual dump. The zero value only alongside an Err.
+	// newest scheduled or manual dump. The zero value only alongside an Err.
 	Dump DumpInfo
 	// Wrote is true when the tick wrote Dump.
 	Wrote bool
