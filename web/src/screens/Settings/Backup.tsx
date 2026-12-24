@@ -27,10 +27,16 @@ import { useApi } from '@/lib/useApi'
 import BackupNow from '@/screens/Settings/BackupNow'
 import RestoreDialog from '@/screens/Settings/RestoreDialog'
 import type { RestoreDialogHandle } from '@/screens/Settings/RestoreDialog'
-import type { BackupRow, StoredBackup } from '@/lib/backup'
+import type { BackupKind, BackupRow, StoredBackup } from '@/lib/backup'
 import { tappableCard } from '@/components/cardClasses'
 
 const text = copy.settings.backup
+
+/** The rows of GET /api/backups: the card reads the list; the off-site word the wrapper also carries
+ * is read from GET /api/offsite and /api/offsite/status here (the card's redesign is #1001). */
+async function listStoredItems(): Promise<StoredBackup[]> {
+  return (await listStoredBackups()).items
+}
 
 /**
  * The Cadangan card: download now (ADR-012), back up now (ADR-056) and one list of
@@ -117,7 +123,7 @@ function BackupList({ onRestore, refreshKey }: { onRestore: (row: BackupRow) => 
 
   useEffect(() => {
     // After a press the list is read again in place, so the rows do not blink to "Memuat".
-    void localRun(listStoredBackups, { silent: refreshKey > 0 || ended > 0 })
+    void localRun(listStoredItems, { silent: refreshKey > 0 || ended > 0 })
   }, [localRun, refreshKey, ended])
 
   useEffect(() => {
@@ -206,7 +212,7 @@ function BackupList({ onRestore, refreshKey }: { onRestore: (row: BackupRow) => 
       {localState.status === 'idle' || localState.status === 'loading' ? (
         <Loading />
       ) : localState.status === 'error' || !localState.data ? (
-        localState.error && <ErrorState error={localState.error} onRetry={() => void localRun(listStoredBackups)} />
+        localState.error && <ErrorState error={localState.error} onRetry={() => void localRun(listStoredItems)} />
       ) : rows.length === 0 ? (
         !bucketLoading && <p className="text-muted-foreground">{text.empty}</p>
       ) : (
@@ -215,7 +221,7 @@ function BackupList({ onRestore, refreshKey }: { onRestore: (row: BackupRow) => 
             <li key={`${row.location === 'offsite' ? 'bucket' : 'server'}:${row.name}`}>
               <button type="button" onClick={() => setDetail(row)} className={`flex items-center justify-between gap-3 ${tappableCard}`}>
                 <span className="flex min-w-0 flex-col gap-0.5">
-                  <span className="sr-only">{text.rowVerb}</span> <span>{formatOffsiteTime(row.at)}</span>
+                  <span className="sr-only">{text.rowVerb}</span> <span>{formatOffsiteTime(row.taken_at)}</span>
                   <span className="text-sm text-muted-foreground">
                     {text.rowMeta([kindLabel(row.kind), text.rowWhere[row.location], ...(row.is_current_format ? [] : [text.olderFormat])])}
                   </span>
@@ -268,14 +274,14 @@ function formatBytes(bytes: number): string {
   return `${Math.round(bytes / (1024 * 1024))} MB`
 }
 
-function kindLabel(kind: StoredBackup['kind']): string {
+function kindLabel(kind: BackupKind): string {
   switch (kind) {
-    case 'pre-restore':
+    case 'pre_restore':
       return text.kindPreRestore
     case 'manual':
       return text.kindManual
     default:
-      return text.kindDaily
+      return text.kindScheduled
   }
 }
 
@@ -330,7 +336,7 @@ function BackupDetailDialog({
           <div className="flex flex-col gap-4">
             <RecordSummary
               items={[
-                { label: text.detailDate, value: formatOffsiteTime(row.at) },
+                { label: text.detailDate, value: formatOffsiteTime(row.taken_at) },
                 { label: text.detailKind, value: kindLabel(row.kind) },
                 { label: text.detailSize, value: formatBytes(row.size_bytes) },
                 { label: text.detailStored, value: text.detailWhere[row.location] },

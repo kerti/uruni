@@ -20,6 +20,8 @@ func TestParseRemoteName(t *testing.T) {
 		{dump + ".k999999999.zip.age", 999999999, true},
 		{"uruni-20261002-003000-pre-restore-fv2-0123456789ab.k2.zip.age", 2, true},
 		{"uruni-20261002-003000-daily-fv2-0123456789ab.k1.zip.age", 1, true}, // WIB carries no token
+		{"uruni-20261002-003000-utc-scheduled-fv3-0123456789ab.k2.zip.age", 2, true},
+		{"uruni-20261002-003000-utc-pre-restore-fv3-0123456789ab.k2.zip.age", 2, true},
 
 		// Everything below is ignored everywhere (ADR-053).
 		{"uruni-connection-test.age", 0, false},
@@ -33,6 +35,7 @@ func TestParseRemoteName(t *testing.T) {
 		{dump + ".k1.zip.age.bak", 0, false},
 		{"x/" + dump + ".k1.zip.age", 0, false},
 		{"uruni-20261002-003000-utc8-weekly-fv2-0123456789ab.k1.zip.age", 0, false},
+		{"uruni-20261002-003000-utc-pre_restore-fv3-0123456789ab.k1.zip.age", 0, false}, // the underscore is the wire's alone
 		{"uruni-20261002-003000-utc8-daily-fv2-0123456789AB.k1.zip.age", 0, false},
 		{"uruni-20261002-003000-utc8-daily-fv2-short.k1.zip.age", 0, false},
 		{"notes.txt", 0, false},
@@ -55,7 +58,7 @@ func TestParseRemoteNameReadsTheDumpItHolds(t *testing.T) {
 	if !ok || gen != 7 {
 		t.Fatalf("ok = %v, gen = %d", ok, gen)
 	}
-	if info.Name != "uruni-20261002-003000-utc8-daily-fv2-0123456789ab.zip" || info.Kind != KindDaily || info.FormatVersion != 2 || info.Hash != "0123456789ab" {
+	if info.Name != "uruni-20261002-003000-utc8-daily-fv2-0123456789ab.zip" || info.Kind != KindScheduled || info.FormatVersion != 2 || info.Hash != "0123456789ab" {
 		t.Errorf("dump = %+v", info)
 	}
 }
@@ -63,18 +66,26 @@ func TestParseRemoteNameReadsTheDumpItHolds(t *testing.T) {
 func TestBuildRemoteNameRoundTripsThroughParseRemoteName(t *testing.T) {
 	t.Parallel()
 	when := jakartaTime(2026, 10, 2, 0, 30, 0)
+	// A new name, and one written before ADR-057 in each of the three zones with the old
+	// "daily" word: both survive the trip.
+	locals := map[string]Kind{
+		BuildDumpName(when, KindScheduled, 2, "0123456789abcdef"):  KindScheduled,
+		BuildDumpName(when, KindManual, 2, "0123456789abcdef"):     KindManual,
+		BuildDumpName(when, KindPreRestore, 2, "0123456789abcdef"): KindPreRestore,
+	}
 	for _, zone := range []string{"Asia/Jakarta", "Asia/Makassar", "Asia/Jayapura"} {
-		for _, kind := range []Kind{KindDaily, KindPreRestore} {
-			for _, n := range []int{1, 2, 42, 999999999} {
-				local := BuildDumpName(when, zone, kind, 2, "0123456789abcdef")
-				key, ok := BuildRemoteName(local, n)
-				if !ok {
-					t.Fatalf("BuildRemoteName(%q, %d) refused a good name", local, n)
-				}
-				dump, gen, ok := ParseRemoteName(key)
-				if !ok || gen != n || dump.Name != local || !dump.When.Equal(when) || dump.Kind != kind {
-					t.Errorf("ParseRemoteName(%q) = %+v, %d, %v; want the dump %q at N=%d", key, dump, gen, ok, local, n)
-				}
+		locals[legacyDumpName(when, zone, "daily", 2, "0123456789ab")] = KindScheduled
+		locals[legacyDumpName(when, zone, "pre-restore", 2, "0123456789ab")] = KindPreRestore
+	}
+	for local, kind := range locals {
+		for _, n := range []int{1, 2, 42, 999999999} {
+			key, ok := BuildRemoteName(local, n)
+			if !ok {
+				t.Fatalf("BuildRemoteName(%q, %d) refused a good name", local, n)
+			}
+			dump, gen, ok := ParseRemoteName(key)
+			if !ok || gen != n || dump.Name != local || !dump.When.Equal(when) || dump.Kind != kind {
+				t.Errorf("ParseRemoteName(%q) = %+v, %d, %v; want the dump %q at N=%d", key, dump, gen, ok, local, n)
 			}
 		}
 	}
@@ -102,7 +113,7 @@ func TestBuildRemoteNameRefusesWhatParseRemoteNameWouldIgnore(t *testing.T) {
 // listing would miss it and the catch-up would upload it again forever (#976).
 func TestBuildRemoteNameStartsWithTheListingPrefix(t *testing.T) {
 	t.Parallel()
-	name := BuildDumpName(time.Date(2026, 10, 2, 0, 30, 0, 0, time.UTC), "Asia/Makassar", KindDaily, 2, "0123456789abcdef")
+	name := BuildDumpName(time.Date(2026, 10, 2, 0, 30, 0, 0, time.UTC), KindScheduled, 2, "0123456789abcdef")
 	key, ok := BuildRemoteName(name, 1)
 	if !ok || !strings.HasPrefix(key, RemoteNamePrefix) {
 		t.Fatalf("BuildRemoteName(%q, 1) = %q, %v; want a key starting with %q", name, key, ok, RemoteNamePrefix)

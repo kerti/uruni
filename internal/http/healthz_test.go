@@ -102,7 +102,7 @@ func TestHealthzReportsTheLastDumpWithoutChangingStatus(t *testing.T) {
 		t.Fatalf("GET /healthz with no dumps = %d %s, want 200 ok and no last_dump_at", code, raw)
 	}
 
-	name, err := backup.WriteDump(context.Background(), sqlDB, t.TempDir(), backupDir, backup.KindDaily, time.Date(2026, 10, 1, 2, 0, 0, 0, time.UTC))
+	name, err := backup.WriteDump(context.Background(), sqlDB, t.TempDir(), backupDir, backup.KindScheduled, time.Date(2026, 10, 1, 2, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("WriteDump: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestHealthzReportsTheLastDumpWithoutChangingStatus(t *testing.T) {
 	if code != http.StatusOK || got.Status != "ok" || got.LastDumpAt == nil {
 		t.Fatalf("GET /healthz after dump %s = %d %+v, want 200 ok with last_dump_at", name, code, got)
 	}
-	if !got.LastDumpAt.Equal(time.Date(2026, 10, 1, 2, 0, 0, 0, time.UTC)) {
+	if got.LastDumpAt == nil || *got.LastDumpAt != "2026-10-01T02:00:00Z" {
 		t.Errorf("last_dump_at = %v, want the dump's time", got.LastDumpAt)
 	}
 

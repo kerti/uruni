@@ -1477,9 +1477,9 @@ export const copy = {
       backupNowFailed: 'Cadangan belum terkirim.',
       backupNowRetry: 'Uruni akan mencoba lagi sendiri.',
       // Every dump's kind (internal/http/backup.go's backupListItem) - "harian"
-      // for the daily scheduled copy, "manual" for one Cadangkan sekarang wrote,
+      // for the scheduled copy, "manual" for one Cadangkan sekarang wrote,
       // "sebelum pemulihan" for the safety net taken right before a restore.
-      kindDaily: 'Harian',
+      kindScheduled: 'Harian',
       kindManual: 'Manual',
       kindPreRestore: 'Sebelum pemulihan',
       // An older-format dump (ADR-012's compatibility rule): listed and

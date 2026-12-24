@@ -22,7 +22,6 @@ import (
 
 	"github.com/kerti/uruni/internal/offsite"
 	"github.com/kerti/uruni/internal/store"
-	"github.com/kerti/uruni/internal/tz"
 )
 
 // The off-site uploader (ADR-053, "What uploads" and "Catch-up, not fire-once"),
@@ -190,7 +189,7 @@ func (f *upFixture) set(edit func(s *offsite.Settings)) {
 // are the name, so each dump's plaintext is its own.
 func (f *upFixture) dump(when time.Time, kind Kind, hash string) string {
 	f.t.Helper()
-	name := BuildDumpName(when, tz.Jakarta, kind, FormatVersion, hash)
+	name := BuildDumpName(when, kind, FormatVersion, hash)
 	if err := os.WriteFile(filepath.Join(f.dir, name), []byte("plain "+name), 0o600); err != nil {
 		f.t.Fatal(err)
 	}
@@ -198,7 +197,7 @@ func (f *upFixture) dump(when time.Time, kind Kind, hash string) string {
 }
 
 func (f *upFixture) daily(day int, hash string) string {
-	return f.dump(jakartaTime(2026, 10, day, 3, 0, 0), KindDaily, hash)
+	return f.dump(jakartaTime(2026, 10, day, 3, 0, 0), KindScheduled, hash)
 }
 
 // inBucket marks name as already uploaded under generation n.
@@ -748,7 +747,7 @@ func TestButtonResultUploadedFresh(t *testing.T) {
 	f.inBucket(f.daily(1, "aaaaaaaaaaaa"), 1)
 
 	f.press()
-	fresh := f.dump(jakartaTime(2026, 10, 1, 15, 0, 0), KindDaily, "bbbbbbbbbbbb") // the lifted tick wrote it
+	fresh := f.dump(jakartaTime(2026, 10, 1, 15, 0, 0), KindScheduled, "bbbbbbbbbbbb") // the lifted tick wrote it
 	f.pressTickEnded(TickResult{WroteDump: true})
 	f.run()
 
@@ -934,7 +933,7 @@ func TestSchedulerAndUploaderTogetherServeTheButton(t *testing.T) {
 	}
 
 	out, err := presses.Press(ctx, f.u.PressRequested)
-	if err != nil || out.Wrote || out.Dump.Kind != KindDaily {
+	if err != nil || out.Wrote || out.Dump.Kind != KindScheduled {
 		t.Fatalf("press on an unchanged fund = %+v, %v, want nothing written and the daily dump", out, err)
 	}
 	waitFor(t, func() bool { st := f.u.Status(); return !st.Pending && st.Button != nil }, "the first answer")
@@ -1109,7 +1108,7 @@ func TestAFreshDumpThatDidNotLandAnswersFailed(t *testing.T) {
 	f.remote.putFn = func(context.Context, string, io.ReaderAt, int64) error { return accessDenied() }
 
 	f.press()
-	f.dump(jakartaTime(2026, 10, 1, 15, 0, 0), KindDaily, "bbbbbbbbbbbb")
+	f.dump(jakartaTime(2026, 10, 1, 15, 0, 0), KindScheduled, "bbbbbbbbbbbb")
 	f.pressTickEnded(TickResult{WroteDump: true})
 	f.run()
 
@@ -1468,7 +1467,7 @@ func TestAFutureDatedNameNeverMovesLastOffsiteAtPastNow(t *testing.T) {
 	f.clockAt(now)
 	sane := f.daily(1, "aaaaaaaaaaaa")
 	f.inBucket(sane, 1)
-	futureLocal := f.dump(jakartaTime(2026, 10, 20, 3, 0, 0), KindDaily, "bbbbbbbbbbbb")
+	futureLocal := f.dump(jakartaTime(2026, 10, 20, 3, 0, 0), KindScheduled, "bbbbbbbbbbbb")
 	futureRemote := f.dump(jakartaTime(2026, 11, 1, 3, 0, 0), KindManual, "cccccccccccc")
 	f.inBucket(futureRemote, 1)
 
@@ -1726,4 +1725,96 @@ func TestHeldIsFalseWithOffsiteOff(t *testing.T) {
 	if f.u.Held(name) {
 		t.Error("Held = true with off-site backups switched off")
 	}
+}
+
+// ADR-057 renamed the scheduled kind's file word and moved new names to UTC. What a live
+// bucket holds, and what a live server's backup directory holds, still carries the old
+// words and zone tokens, and nothing may be uploaded again because of the rename: a local
+// dump matches its remote object by its own file name, whichever form that name has.
+func TestAnOldNamedRemoteObjectIsHeldAndNotUploadedAgain(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	// The literal names an earlier version wrote: a WIB "daily" (no token), a WITA one, a
+	// pre-restore (which never uploads) and a manual one.
+	wib := writeLegacy(t, f, "uruni-20260930-233000-daily-fv2-aaaaaaaaaaaa.zip")
+	wita := writeLegacy(t, f, "uruni-20261001-233000-utc8-daily-fv2-bbbbbbbbbbbb.zip")
+	manual := writeLegacy(t, f, "uruni-20261002-003000-utc9-manual-fv2-cccccccccccc.zip")
+	pre := writeLegacy(t, f, "uruni-20261002-010000-pre-restore-fv2-dddddddddddd.zip")
+	fresh := f.dump(time.Date(2026, 10, 3, 5, 0, 0, 0, time.UTC), KindScheduled, "eeeeeeeeeeee") // a new UTC "scheduled" name
+
+	// The bucket holds the first two under their old keys, spelled out in full.
+	f.remote.mu.Lock()
+	f.remote.keys = append(f.remote.keys,
+		"uruni-20260930-233000-daily-fv2-aaaaaaaaaaaa.k1.zip.age",
+		"uruni-20261001-233000-utc8-daily-fv2-bbbbbbbbbbbb.k1.zip.age",
+	)
+	f.remote.mu.Unlock()
+
+	if f.u.Held(wib) {
+		t.Fatal("Held before the first listing = true, want false")
+	}
+	f.run()
+
+	// Only what the bucket lacks goes: the manual dump and the new name, newest first, each
+	// under the key its own name builds.
+	want := []string{f.key(fresh, 1), f.key(manual, 1)}
+	if got := f.remote.putKeys(); !slices.Equal(got, want) {
+		t.Errorf("Put = %v, want %v (nothing re-uploaded for the rename)", got, want)
+	}
+	for _, name := range []string{wib, wita, manual, fresh} {
+		if !f.u.Held(name) {
+			t.Errorf("Held(%s) = false, want true", name)
+		}
+	}
+	if f.u.Held(pre) {
+		t.Errorf("Held(%s) = true for a pre-restore dump, which never uploads", pre)
+	}
+
+	// A second run, the bucket now listing everything, uploads nothing.
+	f.run()
+	if got := f.remote.putKeys(); len(got) != 2 {
+		t.Errorf("a second run uploaded again: %v", got)
+	}
+}
+
+// An old-named dump the bucket lacks is uploaded under the key its own old name builds, so
+// the uploader's remote key and what a later listing parses back agree.
+func TestAnOldNamedLocalDumpUploadsUnderItsOwnNameAndIsHeldAfter(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	old := writeLegacy(t, f, "uruni-20260930-233000-utc8-daily-fv2-aaaaaaaaaaaa.zip")
+	f.run()
+	want := []string{"uruni-20260930-233000-utc8-daily-fv2-aaaaaaaaaaaa.k1.zip.age"}
+	if got := f.remote.putKeys(); !slices.Equal(got, want) {
+		t.Fatalf("Put = %v, want %v", got, want)
+	}
+	if !f.u.Held(old) {
+		t.Errorf("Held(%s) = false after its upload", old)
+	}
+}
+
+// The 7-day refresh is of the newest local dump, an old name included.
+func TestTheRefreshReadsAnOldNamedNewestDump(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+	f.clockAt(now)
+	old := writeLegacy(t, f, "uruni-20261003-100000-daily-fv2-aaaaaaaaaaaa.zip")
+	f.inBucketAt(old, 1, now.Add(-8*24*time.Hour))
+	f.run()
+	if got, want := f.remote.putKeys(), []string{f.key(old, 1)}; !slices.Equal(got, want) {
+		t.Errorf("Put = %v, want the refresh of %v", got, want)
+	}
+}
+
+// writeLegacy writes a local dump under a literal name an earlier version wrote.
+func writeLegacy(t *testing.T, f *upFixture, name string) string {
+	t.Helper()
+	if _, ok := parseDumpName(name); !ok {
+		t.Fatalf("%q does not parse as a dump name", name)
+	}
+	if err := os.WriteFile(filepath.Join(f.dir, name), []byte("plain "+name), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return name
 }

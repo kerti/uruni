@@ -75,11 +75,41 @@ func TestLatestRemoteDumpsOfNothingIsAnEmptyList(t *testing.T) {
 func TestRemoteListPrefixCoversEveryGenerationOfOneDumpOnly(t *testing.T) {
 	t.Parallel()
 	const stem = "uruni-20261001-003000-utc8-daily-fv2-aaaaaaaaaaaa"
-	prefix, ok := RemoteListPrefix(stem + ".k4.zip.age")
+	prefix, ok := RemoteListPrefix(stem + ".zip")
 	if !ok || prefix != stem+".k" {
 		t.Fatalf("RemoteListPrefix = %q, %v, want %q", prefix, ok, stem+".k")
 	}
-	if _, ok := RemoteListPrefix("notes.txt"); ok {
-		t.Error("RemoteListPrefix accepted a name that is not an off-site object")
+	for _, name := range []string{"notes.txt", stem + ".k4.zip.age", stem, "../" + stem + ".zip"} {
+		if _, ok := RemoteListPrefix(name); ok {
+			t.Errorf("RemoteListPrefix(%q) accepted a name that is not a dump's plain name", name)
+		}
+	}
+}
+
+// RemoteDumpNamed picks the highest generation of the one dump asked for, old or new name.
+func TestRemoteDumpNamedPicksTheHighestGenerationOfThatDump(t *testing.T) {
+	t.Parallel()
+	const (
+		old     = "uruni-20261001-003000-utc8-daily-fv2-aaaaaaaaaaaa" // an object an earlier version uploaded
+		current = "uruni-20261224-012345-utc-scheduled-fv3-bbbbbbbbbbbb"
+	)
+	objects := []offsite.ObjectInfo{
+		obj(old+".k1.zip.age", 10), obj(old+".k3.zip.age", 30), obj(old+".k2.zip.age", 20),
+		obj(current+".k2.zip.age", 22), obj("uruni-connection-test.age", 5),
+	}
+	got, ok := RemoteDumpNamed(objects, old+".zip")
+	if !ok || got.Key != old+".k3.zip.age" || got.KeyGeneration != 3 || got.Size != 30 {
+		t.Errorf("RemoteDumpNamed(old) = %+v, %v, want the k3 object", got, ok)
+	}
+	got, ok = RemoteDumpNamed(objects, current+".zip")
+	if !ok || got.Key != current+".k2.zip.age" || got.KeyGeneration != 2 {
+		t.Errorf("RemoteDumpNamed(new) = %+v, %v, want the k2 object", got, ok)
+	}
+	if _, ok := RemoteDumpNamed(objects, "uruni-20261001-003000-utc8-daily-fv2-cccccccccccc.zip"); ok {
+		t.Error("RemoteDumpNamed found a dump the listing does not hold")
+	}
+	// The bare name never matches a key: only a plain dump name asks for an object.
+	if _, ok := RemoteDumpNamed(objects, old+".k3.zip.age"); ok {
+		t.Error("RemoteDumpNamed matched an object key")
 	}
 }

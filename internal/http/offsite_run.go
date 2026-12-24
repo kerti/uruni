@@ -2,7 +2,6 @@ package http
 
 import (
 	"net/http"
-	"time"
 
 	"github.com/kerti/uruni/internal/backup"
 	"github.com/kerti/uruni/internal/offsite"
@@ -33,16 +32,16 @@ type OffsiteRunner interface {
 // nothing_new, uploaded_existing, uploaded_fresh or failed, category (the
 // offsite.Category text) only with failed.
 type offsiteButtonResult struct {
-	Result   string    `json:"result"`
-	Category string    `json:"category,omitempty"`
-	At       time.Time `json:"at"`
+	Result   string `json:"result"`
+	Category string `json:"category,omitempty"`
+	At       string `json:"at"` // wireTime (ADR-057)
 }
 
 // offsiteFailure is the failure streak the status line names.
 type offsiteFailure struct {
-	Category string    `json:"category"`
-	Since    time.Time `json:"since"`
-	At       time.Time `json:"at"`
+	Category string `json:"category"`
+	Since    string `json:"since"` // wireTime (ADR-057)
+	At       string `json:"at"`
 }
 
 // offsiteStatusResponse is GET /api/offsite/status's body. With off-site backups
@@ -52,7 +51,7 @@ type offsiteStatusResponse struct {
 	Running       bool                 `json:"running"`
 	Pending       bool                 `json:"pending"`
 	Button        *offsiteButtonResult `json:"button"`
-	LastOffsiteAt *time.Time           `json:"last_offsite_at"`
+	LastOffsiteAt *string              `json:"last_offsite_at"` // wireTime (ADR-057)
 	Failure       *offsiteFailure      `json:"failure"`
 }
 
@@ -80,14 +79,14 @@ func (a *api) getOffsiteStatus(w http.ResponseWriter, _ *http.Request) {
 	st := a.offsiteRunner.Status()
 	out := offsiteStatusResponse{Running: st.Running, Pending: st.Pending}
 	if st.Button != nil {
-		out.Button = &offsiteButtonResult{Result: st.Button.Kind, Category: st.Button.Category, At: st.Button.At}
+		out.Button = &offsiteButtonResult{Result: st.Button.Kind, Category: st.Button.Category, At: wireTime(st.Button.At)}
 	}
 	if !st.LastOffsiteAt.IsZero() {
-		at := st.LastOffsiteAt
+		at := wireTime(st.LastOffsiteAt)
 		out.LastOffsiteAt = &at
 	}
 	if st.Failure != nil {
-		out.Failure = &offsiteFailure{Category: st.Failure.Category, Since: st.Failure.Since, At: st.Failure.At}
+		out.Failure = &offsiteFailure{Category: st.Failure.Category, Since: wireTime(st.Failure.Since), At: wireTime(st.Failure.At)}
 	}
 	writeJSON(w, http.StatusOK, out)
 }

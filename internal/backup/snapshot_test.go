@@ -13,7 +13,6 @@ import (
 
 	"github.com/kerti/uruni/internal/db"
 	"github.com/kerti/uruni/internal/store"
-	"github.com/kerti/uruni/internal/tz"
 )
 
 // newFileTestDBs opens one migrated, file-backed database through two
@@ -195,7 +194,7 @@ func TestDumpRefusesADocumentWhoseTotalsDisagreeWithItsRows(t *testing.T) {
 	t.Run("WriteDump", func(t *testing.T) {
 		t.Parallel()
 		backupDir := t.TempDir()
-		name, err := writeDump(ctx, read, assembleZip, uploadsDir, backupDir, tz.Jakarta, KindDaily, jakartaTime(2026, 9, 30, 10, 0, 0))
+		name, err := writeDump(ctx, read, assembleZip, uploadsDir, backupDir, KindScheduled, jakartaTime(2026, 9, 30, 10, 0, 0))
 		if !errors.Is(err, ErrTotalsMismatch) {
 			t.Fatalf("writeDump() = (%q, %v), want ErrTotalsMismatch", name, err)
 		}
@@ -204,7 +203,7 @@ func TestDumpRefusesADocumentWhoseTotalsDisagreeWithItsRows(t *testing.T) {
 	t.Run("writeDailyIfNeeded", func(t *testing.T) {
 		t.Parallel()
 		backupDir := t.TempDir()
-		name, written, err := writeDailyIfNeededWith(ctx, read, assembleZip, nil, uploadsDir, backupDir, tz.Jakarta, jakartaTime(2026, 9, 30, 10, 0, 0))
+		name, written, err := writeDailyIfNeededWith(ctx, read, assembleZip, nil, uploadsDir, backupDir, jakartaTime(2026, 9, 30, 10, 0, 0))
 		if !errors.Is(err, ErrTotalsMismatch) || written {
 			t.Fatalf("writeDailyIfNeededWith() = (%q, %v, %v), want (_, false, ErrTotalsMismatch)", name, written, err)
 		}
@@ -227,7 +226,7 @@ func TestDumpOfAConsistentDocumentIsStillWritten(t *testing.T) {
 	buildFixture(t, sqlDB, uploadsDir)
 	backupDir := t.TempDir()
 
-	name, err := WriteDump(context.Background(), sqlDB, uploadsDir, backupDir, KindDaily, jakartaTime(2026, 9, 30, 10, 0, 0))
+	name, err := WriteDump(context.Background(), sqlDB, uploadsDir, backupDir, KindScheduled, jakartaTime(2026, 9, 30, 10, 0, 0))
 	if err != nil {
 		t.Fatalf("WriteDump() = %v, want no error", err)
 	}

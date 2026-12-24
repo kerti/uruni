@@ -8,6 +8,7 @@ import Settings from '@/screens/Settings/index'
 import { copy } from '@/copy/id'
 import type { Account } from '@/lib/accounts'
 import type { AuthUser } from '@/lib/auth'
+import type { StoredBackupList } from '@/lib/backup'
 import type { Fund } from '@/lib/fund'
 import type { Purpose } from '@/lib/purposes'
 
@@ -61,19 +62,22 @@ function stubSettings({
     if (url.includes('/api/dues-tiers')) return Promise.resolve(jsonResponse([]))
     if (url.includes('/api/backups')) {
       return Promise.resolve(
-        jsonResponse([
-          {
-            name: 'a.zip',
-            date: '2026-09-30',
-            at: '2026-09-30T01:00:00+07:00',
-            kind: 'daily',
-            format_version: 1,
-            is_current_format: true,
-            can_restore: true,
-            size_bytes: 10,
-            location: 'server',
-          },
-        ]),
+        jsonResponse({
+          items: [
+            {
+              name: 'a.zip',
+              kind: 'scheduled',
+              taken_at: '2026-09-29T18:00:00Z',
+              format_version: 1,
+              size_bytes: 10,
+              location: 'server',
+              is_current_format: true,
+              can_restore: true,
+            },
+          ],
+          offsite_state: 'not_set',
+          last_backup_at: '2026-09-29T18:00:00Z',
+        } satisfies StoredBackupList),
       )
     }
     if (url.includes('/api/offsite')) return Promise.resolve(jsonResponse(offsiteBody(offsite)))

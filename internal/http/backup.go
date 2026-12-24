@@ -50,26 +50,61 @@ func (a *api) resolveStoredBackupPath(name string) (string, bool) {
 	return full, true
 }
 
+// wireTimeLayout is the one form a backup timestamp travels in (ADR-057 section 6): UTC,
+// whole seconds, a literal Z. The client formats it in the fund's zone.
+const wireTimeLayout = "2006-01-02T15:04:05Z"
+
+// wireTime renders t in wireTimeLayout: converted to UTC and cut to whole seconds, so no
+// offset, no fraction and no zone of the server's ever reaches the client.
+func wireTime(t time.Time) string {
+	return t.UTC().Truncate(time.Second).Format(wireTimeLayout)
+}
+
+// The wire's two location words (ADR-057 section 6): a dump on this server, or on this
+// server and in the bucket too.
+const (
+	locationServer           = "server"
+	locationServerAndOffsite = "server_and_offsite"
+)
+
+// The wire's offsite_state words (ADR-057 section 6) on GET /api/backups.
+const (
+	offsiteStateNotSet         = "not_set"
+	offsiteStateSet            = "set"
+	offsiteStateFailing        = "failing"
+	offsiteStateNeedsAttention = "needs_attention"
+)
+
 // backupListItem is one dump's wire shape (GET /api/backups): enough for the
-// Cadangan card to render a row (date, kind, whether it can be restored) and for
+// Cadangan card to render a row (time, kind, whether it can be restored) and for
 // the download route to be given the name to ask for. All
 // of it is read off DumpInfo, parsed from the file's name
 // (internal/backup/dumps.go); nothing is derived a second way.
 type backupListItem struct {
-	Name            string `json:"name"`
-	Date            string `json:"date"` // YYYY-MM-DD, in the zone the dump's name is stamped in
-	At              string `json:"at"`   // the name's instant, RFC 3339 with its zone's offset (#995: the row shows the time)
-	Kind            string `json:"kind"` // "daily" | "manual" | "pre-restore"
-	FormatVersion   int64  `json:"format_version"`
-	IsCurrentFormat bool   `json:"is_current_format"` // written by this build's format; false for an older one
+	Name          string `json:"name"`
+	Kind          string `json:"kind"`     // "scheduled" | "manual" | "pre_restore"
+	TakenAt       string `json:"taken_at"` // wireTime of the name's instant
+	FormatVersion int64  `json:"format_version"`
+	SizeBytes     int64  `json:"size_bytes"`
+	// Location is "server", or "server_and_offsite" when the uploader knows the
+	// bucket holds this dump under the current key generation (scheduled and manual
+	// dumps only; a pre-restore dump is always "server"). Never omitted.
+	Location string `json:"location"`
+	// Uruni's own fields (ADR-057 section 6 lets an app add some).
+	IsCurrentFormat bool `json:"is_current_format"` // written by this build's format; false for an older one
 	// CanRestore is true for any format the importer can read or upgrade
 	// (ADR-012, ADR-040): the restore button follows this, not is_current_format.
-	CanRestore bool  `json:"can_restore"`
-	SizeBytes  int64 `json:"size_bytes"`
-	// Location is "server", or "server_and_offsite" when the uploader knows the
-	// bucket holds this dump under the current key generation (daily and manual
-	// dumps only; a pre-restore dump is always "server").
-	Location string `json:"location"`
+	CanRestore bool `json:"can_restore"`
+}
+
+// backupListResponse is GET /api/backups's body (ADR-057 section 6).
+type backupListResponse struct {
+	Items []backupListItem `json:"items"`
+	// OffsiteState is always present: not_set, set, failing or needs_attention.
+	OffsiteState string `json:"offsite_state"`
+	// LastBackupAt is the taken_at of the newest scheduled or manual dump, and absent
+	// when there is none. A pre-restore dump never counts.
+	LastBackupAt string `json:"last_backup_at,omitempty"`
 }
 
 // listBackups is GET /api/backups: every dump backup.ListDumps recognises in
@@ -87,18 +122,44 @@ func (a *api) listBackups(w http.ResponseWriter, r *http.Request) {
 
 	// Always an array, never "null", for an instance with no dumps (as
 	// getBalances and backup.buildDocument's slices).
-	items := make([]backupListItem, 0, len(dumps))
-	for _, d := range dumps {
+	out := backupListResponse{Items: make([]backupListItem, 0, len(dumps)), OffsiteState: a.offsiteState()}
+	for _, d := range dumps { // newest first
 		item, err := a.backupItem(d)
 		if err != nil {
 			a.log(r).Error("statting backup", "name", d.Name, "error", err)
 			writeAPIError(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
 			return
 		}
-		items = append(items, item)
+		out.Items = append(out.Items, item)
+		if out.LastBackupAt == "" && (d.Kind == backup.KindScheduled || d.Kind == backup.KindManual) {
+			out.LastBackupAt = item.TakenAt
+		}
 	}
 
-	writeJSON(w, http.StatusOK, items)
+	writeJSON(w, http.StatusOK, out)
+}
+
+// offsiteState is the one word GET /api/backups says about the destination: the
+// settings file cannot be used (needs_attention), nothing is set up (not_set), the
+// uploader's status for the current destination holds a failure (failing), or set.
+// Before any run, and right after a settings change, the status holds no failure, so
+// it is set.
+func (a *api) offsiteState() string {
+	if a.offsiteDir == "" {
+		// No settings directory is wired, so nothing could ever be set up.
+		return offsiteStateNotSet
+	}
+	s, state, _ := a.loadOffsite()
+	switch {
+	case state != offsiteFileOK:
+		return offsiteStateNeedsAttention
+	case s.IsEmpty():
+		return offsiteStateNotSet
+	case a.offsiteRunner != nil && a.offsiteRunner.Status().Failure != nil:
+		return offsiteStateFailing
+	default:
+		return offsiteStateSet
+	}
 }
 
 // backupItem is one dump's wire shape, the one GET /api/backups lists and
@@ -110,24 +171,23 @@ func (a *api) backupItem(d backup.DumpInfo) (backupListItem, error) {
 	}
 	return backupListItem{
 		Name:            d.Name,
-		Date:            d.When.Format("2006-01-02"), // the name's own date, in the zone it names
-		At:              d.When.Format(time.RFC3339),
 		Kind:            string(d.Kind),
+		TakenAt:         wireTime(d.When),
 		FormatVersion:   d.FormatVersion,
-		IsCurrentFormat: d.FormatVersion == backup.FormatVersion,
-		CanRestore:      backup.CanUpgradeFormat(d.FormatVersion),
 		SizeBytes:       info.Size(),
 		Location:        a.backupLocation(d),
+		IsCurrentFormat: d.FormatVersion == backup.FormatVersion,
+		CanRestore:      backup.CanUpgradeFormat(d.FormatVersion),
 	}, nil
 }
 
 // backupLocation is where a local dump also lives: off-site only when the uploader
 // holds it in its set for the current key generation.
 func (a *api) backupLocation(d backup.DumpInfo) string {
-	if a.offsiteRunner != nil && (d.Kind == backup.KindDaily || d.Kind == backup.KindManual) && a.offsiteSetUp() && a.offsiteRunner.Held(d.Name) {
-		return "server_and_offsite"
+	if a.offsiteRunner != nil && (d.Kind == backup.KindScheduled || d.Kind == backup.KindManual) && a.offsiteSetUp() && a.offsiteRunner.Held(d.Name) {
+		return locationServerAndOffsite
 	}
-	return "server"
+	return locationServer
 }
 
 // BackupPresser is what POST /api/backups needs of the scheduler (backup.Presses).
@@ -145,7 +205,7 @@ type BackupPresser interface {
 // it has started gets a tick of its own, since the first may have checked for changes
 // before the newest entry.
 //
-//   - 201 with the new dump's entry: the fund changed since the newest daily or
+//   - 201 with the new dump's entry: the fund changed since the newest scheduled or
 //     manual dump, and a manual dump was written.
 //   - 200 with the newest dump's entry: nothing changed, nothing was written.
 //   - 500 backup_write_failed: the dump could not be written. Logged as a tick
