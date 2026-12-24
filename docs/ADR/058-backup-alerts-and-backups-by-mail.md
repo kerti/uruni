@@ -21,6 +21,7 @@ It never carries reminders or nudges about the data, the dues, or anything else.
   - a `Mailer{Send(ctx, Message)}` interface over stdlib `net/smtp` (STARTTLS when offered, PLAIN auth only with a username, a 30s timeout), with a `NoopMailer` when mail is off;
   - every mail is multipart, an HTML part plus a plain-text part, inside one shared layout with values HTML-escaped;
   - copy comes from per-mail localized catalogs in each app's copy surface, rendered in the recipient's language and time zone (the fund's zone in Uruni).
+  - **No user-typed value goes into a header.** Subjects come from fixed copy; names, notes and any other typed text appear only in the body, escaped. A display name can hold CR or LF, which in a header would let it add headers of its own.
   - Balances' `Message` has no attachments yet. Adding a multipart/mixed attachment to it is the one new piece, built once and copied by the others.
 
 ### 2. Each user chooses for their own mailbox
@@ -30,15 +31,16 @@ It never carries reminders or nudges about the data, the dues, or anything else.
   - **Backup alerts**: on or off (on by default once mail is set up).
   - **Backups by mail**: off (the default), *daily* or *weekly*.
   - **Send a backup now**: always there while mail is set up, whatever the setting above.
+- **Mail state stays out of the backup.** The per-user settings and each user's "last mailed" mark live in a table of their own. That table is not in the backup file and not in the change hash, and writing it touches no row the hash reads (for example a user's `updated_at`). Otherwise every mailed backup would change the data, so the next one would always be due, and switching alerts would count as a change to the fund. After a restore, everyone's mail choices and marks are kept, not rolled back.
 
 ### 3. Alerts
 Short text mails with no attachment. Each is sent once per event, in the user's language:
 - **A restore was done:** by whom, from which backup (date and kind), and when. **It is sent to every member whenever mail is set up, whatever their alerts switch.** A restore replaces the whole tenant, so this is a tamper tripwire, not a preference (Balances' ADR-0036 notice). It is also how [ADR-057](./057-one-backup-design-across-sibling-projects.md) section 9's "members are told" is met. In Uruni it reaches the treasurer, who may learn of a restore someone else did with her credentials.
 - **A restore was undone** (*Undo last restore*). This alert is also always sent, like the one above.
 - **Command-line restores alert too.** A restore run with `<app> restore <file>` sends the same restore alert when mail is set up, best effort, naming the operator at the command line. The tripwire has no back door. With no mail set up, the CLI prints that no one was told.
-- The alerts switch covers the remaining two.
+- The alerts switch covers only the one below and its recovery mail.
 - **Off-site has been failing for 24h:** once per failure streak, naming its category. A second mail says when it recovers. **The streak is kept on disk**, next to the off-site settings and never in the DB: when it started, and whether its alert went out. A restart then neither hides a streak nor alerts twice, and the recovery mail clears it.
-- **A backup was too big to attach** (section 4).
+- **A backup was too big to attach** (section 4). This one is part of backups by mail, not an alert: it goes to everyone who has backups by mail on, whatever their alerts switch, because it stands in for a backup they asked for.
 
 ### 4. Backups by mail
 - **Always encrypted with age**, under the tenant's **backup passphrase**, exactly as an off-site copy is (`.age`, `k<N>`).
