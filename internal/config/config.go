@@ -35,6 +35,10 @@ const (
 	// DefaultBackupDir is the same split for the daily dumps (ADR-012/ADR-013):
 	// a relative dev default, overridden to /backups in compose and the image.
 	DefaultBackupDir = "./backups"
+	// DefaultScheduleMinute is URUNI_SCHEDULE_MINUTE's default: the scheduler's
+	// passes run at :00 of every hour (ADR-057 section 3; Afloat takes :20 and
+	// Balances :40 so one box with one of each is safe unconfigured).
+	DefaultScheduleMinute = 0
 )
 
 // Log output formats. Text is the default: operators read container logs with
@@ -87,6 +91,11 @@ type Config struct {
 	// with it off none of the demo behaviors exist; only the project's own demo
 	// instance sets it.
 	Demo bool
+	// ScheduleMinute is URUNI_SCHEDULE_MINUTE, 0 to 59 (ADR-057 section 3): the
+	// minute of every hour the scheduler's passes run at, aligned to the wall
+	// clock and not to boot. Several instances on one box should differ by at
+	// least 5 minutes (SELF-HOSTING.md).
+	ScheduleMinute int
 }
 
 // Load reads and validates the whole environment table in ADR-019. It returns
@@ -99,6 +108,8 @@ func Load() (Config, error) {
 		UploadsDir: DefaultUploadsDir,
 		BackupDir:  DefaultBackupDir,
 		BaseURL:    strings.TrimRight(strings.TrimSpace(os.Getenv("URUNI_BASE_URL")), "/"),
+
+		ScheduleMinute: DefaultScheduleMinute,
 	}
 
 	if v := strings.TrimSpace(os.Getenv("URUNI_DB")); v != "" {
@@ -128,6 +139,9 @@ func Load() (Config, error) {
 	if err := loadDemo(&cfg); err != nil {
 		return Config{}, err
 	}
+	if err := loadScheduleMinute(&cfg); err != nil {
+		return Config{}, err
+	}
 
 	return cfg, nil
 }
@@ -145,6 +159,23 @@ func loadDemo(cfg *Config) error {
 		return invalidValue("URUNI_DEMO", raw, "want true or false")
 	}
 	cfg.Demo = on
+	return nil
+}
+
+// loadScheduleMinute reads URUNI_SCHEDULE_MINUTE. Unset or empty is the default.
+// A value that is not a whole number from 0 to 59 is refused rather than
+// clamped or read as 0: a typo must not leave two instances believing they are
+// spaced apart when both fell back to :00.
+func loadScheduleMinute(cfg *Config) error {
+	raw := strings.TrimSpace(os.Getenv("URUNI_SCHEDULE_MINUTE"))
+	if raw == "" {
+		return nil
+	}
+	minute, err := strconv.Atoi(raw)
+	if err != nil || minute < 0 || minute > 59 {
+		return invalidValue("URUNI_SCHEDULE_MINUTE", raw, "want a minute of the hour, a whole number from 0 to 59")
+	}
+	cfg.ScheduleMinute = minute
 	return nil
 }
 

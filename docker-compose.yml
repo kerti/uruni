@@ -32,6 +32,9 @@ services:
       - URUNI_DB=/data/uruni.db
       - URUNI_UPLOADS_DIR=/uploads
       - URUNI_BACKUP_DIR=/backups
+      # The minute of every hour the scheduled work runs at (0 to 59). Instances on one
+      # box need minutes at least 5 apart; SELF-HOSTING.md has the reason.
+      - URUNI_SCHEDULE_MINUTE=${URUNI_SCHEDULE_MINUTE:-0}
       # Caddy, on this stack's private network, is the proxy whose
       # X-Forwarded-For names the client. Port 16720 is never published, so
       # nothing else on these ranges can reach the app.

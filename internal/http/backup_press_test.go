@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -185,19 +186,13 @@ func TestPressWhoseCallerLeftWritesNoAnswer(t *testing.T) {
 	}
 }
 
-// waitForDump waits for the scheduler's immediate tick to have written the day's dump,
-// so what a test changes afterwards is a change since a dump that exists.
-func waitForDump(t *testing.T, dir string) {
+// writeDayDump writes the day's scheduled dump before the scheduler starts. A boot writes
+// none (ADR-057 section 3: the first pass comes at the set minute), so what a test
+// changes afterwards is a change since a dump that exists.
+func writeDayDump(t *testing.T, sqlDB *sql.DB, uploadsDir, backupDir string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if dumps, err := backup.ListDumps(dir); err == nil && len(dumps) > 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the scheduler wrote no dump")
-		}
-		time.Sleep(5 * time.Millisecond)
+	if _, err := backup.WriteDump(context.Background(), sqlDB, uploadsDir, backupDir, backup.KindScheduled, time.Now()); err != nil {
+		t.Fatalf("writing the day's dump: %v", err)
 	}
 }
 
@@ -210,7 +205,8 @@ func pressFixture(t *testing.T, demo bool) (r http.Handler, backupDir string) {
 }
 
 // pressFixtureHeld is pressFixture that, when held, keeps the scheduler loop inside the
-// AfterTick of its startup tick until release is called. Presses made meanwhile all
+// AfterTick of a first press tick (a priming press, which writes nothing and is not
+// waited for) until release is called. Presses made meanwhile all
 // arrive before any press tick has started, so they share one. presses lets a test see
 // how many are waiting.
 func pressFixtureHeld(t *testing.T, demo, held bool) (r http.Handler, backupDir string, presses *backup.Presses, release func()) {
@@ -243,11 +239,15 @@ func pressFixtureHeld(t *testing.T, demo, held bool) (r http.Handler, backupDir 
 		t.Fatalf("POST /api/register = %d", reg.Code)
 	}
 
+	writeDayDump(t, sqlDB, uploadsDir, backupDir)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	inGate := make(chan struct{})
 	go func() {
 		backup.RunSchedulerWithHooks(ctx, sqlDB, uploadsDir, backupDir, testLogger(), backup.SchedulerHooks{Presses: presses, AfterTick: func(res backup.TickResult) {
-			if !res.Press && gated.CompareAndSwap(false, true) {
+			if res.Press && gated.CompareAndSwap(false, true) {
+				close(inGate)
 				<-gate
 			}
 		}})
@@ -258,7 +258,26 @@ func pressFixtureHeld(t *testing.T, demo, held bool) (r http.Handler, backupDir 
 		cancel()
 		<-done
 	})
-	waitForDump(t, backupDir)
+	if held {
+		// The priming press: its tick ends inside the gate, so the loop is busy and every press
+		// after it arrives before a press tick has started. Its caller leaves at once (a
+		// cancelled context), so it is not among the presses waiting.
+		primeCtx, leave := context.WithCancel(context.Background())
+		go func() { _, _ = presses.Press(primeCtx, nil) }()
+		select {
+		case <-inGate:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the priming press's tick never ended")
+		}
+		leave()
+		deadline := time.Now().Add(5 * time.Second)
+		for presses.Waiting() != 0 {
+			if time.Now().After(deadline) {
+				t.Fatal("the priming press never left")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
 	return withSessionCookie{Handler: router, token: sessionCookie(reg)}, backupDir, presses, release
 }
 
@@ -380,6 +399,7 @@ func TestAPressDuringARunningPressTickGetsATickOfItsOwn(t *testing.T) {
 	if reg.Code != http.StatusCreated {
 		t.Fatalf("POST /api/register = %d", reg.Code)
 	}
+	writeDayDump(t, sqlDB, uploadsDir, backupDir)
 	r := withSessionCookie{Handler: router, token: sessionCookie(reg)}
 
 	inAfter := make(chan struct{}, 4)
@@ -401,7 +421,6 @@ func TestAPressDuringARunningPressTickGetsATickOfItsOwn(t *testing.T) {
 		cancel()
 		<-done
 	})
-	waitForDump(t, backupDir)
 	setup := setUpFund(t, r) // a change since the day's dump
 
 	type answer struct {

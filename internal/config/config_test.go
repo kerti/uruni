@@ -20,7 +20,7 @@ func env(t *testing.T, overrides map[string]string) {
 	t.Helper()
 	for _, name := range []string{
 		"URUNI_DB", "PORT", "URUNI_BASE_URL", "URUNI_UPLOADS_DIR", "URUNI_BACKUP_DIR",
-		"URUNI_LOG_LEVEL", "URUNI_LOG_FORMAT", "URUNI_TRUSTED_PROXIES", "URUNI_DEMO",
+		"URUNI_LOG_LEVEL", "URUNI_LOG_FORMAT", "URUNI_TRUSTED_PROXIES", "URUNI_DEMO", "URUNI_SCHEDULE_MINUTE",
 	} {
 		t.Setenv(name, "")
 	}
@@ -65,6 +65,9 @@ func TestLoadDefaultsEverythingItCan(t *testing.T) {
 	if cfg.Demo {
 		t.Error("Demo = true, want off by default (ADR-045)")
 	}
+	if cfg.ScheduleMinute != DefaultScheduleMinute || DefaultScheduleMinute != 0 {
+		t.Errorf("ScheduleMinute = %d (default %d), want :00 (ADR-057 section 3)", cfg.ScheduleMinute, DefaultScheduleMinute)
+	}
 }
 
 func TestLoadReadsEveryVariable(t *testing.T) {
@@ -78,6 +81,7 @@ func TestLoadReadsEveryVariable(t *testing.T) {
 		"URUNI_LOG_FORMAT":  "json",
 		// Its parsing has its own tests below; here it only has to arrive.
 		"URUNI_TRUSTED_PROXIES": "10.0.0.0/8",
+		"URUNI_SCHEDULE_MINUTE": "25",
 	})
 
 	cfg, err := Load()
@@ -96,6 +100,7 @@ func TestLoadReadsEveryVariable(t *testing.T) {
 		LogLevel:       slog.LevelDebug,
 		LogFormat:      LogFormatJSON,
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
+		ScheduleMinute: 25,
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load() = %+v, want %+v", cfg, want)
@@ -118,6 +123,10 @@ func TestLoadRejectsBadValues(t *testing.T) {
 		{"log level unknown", map[string]string{"URUNI_LOG_LEVEL": "chatty"}, "URUNI_LOG_LEVEL"},
 		{"log format unknown", map[string]string{"URUNI_LOG_FORMAT": "xml"}, "URUNI_LOG_FORMAT"},
 		{"demo not a boolean", map[string]string{"URUNI_DEMO": "maybe"}, "URUNI_DEMO"},
+		{"schedule minute not a number", map[string]string{"URUNI_SCHEDULE_MINUTE": "quarter past"}, "URUNI_SCHEDULE_MINUTE"},
+		{"schedule minute a fraction", map[string]string{"URUNI_SCHEDULE_MINUTE": "7.5"}, "URUNI_SCHEDULE_MINUTE"},
+		{"schedule minute negative", map[string]string{"URUNI_SCHEDULE_MINUTE": "-1"}, "URUNI_SCHEDULE_MINUTE"},
+		{"schedule minute sixty", map[string]string{"URUNI_SCHEDULE_MINUTE": "60"}, "URUNI_SCHEDULE_MINUTE"},
 	}
 
 	for _, tc := range cases {
@@ -381,6 +390,25 @@ func TestLoadReadsDemo(t *testing.T) {
 		}
 		if cfg.Demo != want {
 			t.Errorf("Demo with URUNI_DEMO=%q = %v, want %v", raw, cfg.Demo, want)
+		}
+	}
+}
+
+// ADR-057 section 3: the minute of every hour the passes run at, 0 to 59, :00
+// when unset, and a value out of range or unparseable refuses the boot (see
+// TestLoadRejectsBadValues) rather than falling back to a minute the operator
+// did not choose.
+func TestLoadReadsScheduleMinute(t *testing.T) {
+	cases := map[string]int{"": 0, "0": 0, "00": 0, "1": 1, "20": 20, " 40 ": 40, "59": 59}
+	for raw, want := range cases {
+		env(t, map[string]string{"URUNI_BASE_URL": testBaseURL, "URUNI_SCHEDULE_MINUTE": raw})
+
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("Load() with URUNI_SCHEDULE_MINUTE=%q = %v, want nil", raw, err)
+		}
+		if cfg.ScheduleMinute != want {
+			t.Errorf("ScheduleMinute with URUNI_SCHEDULE_MINUTE=%q = %d, want %d", raw, cfg.ScheduleMinute, want)
 		}
 	}
 }

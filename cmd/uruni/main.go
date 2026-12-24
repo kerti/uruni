@@ -163,24 +163,34 @@ func serveContext(parent context.Context) error {
 		logger.Info("demo mode: the demo login is shown on the login screen and the server exits after the uptime limit", "uptime_limit", demoMaxUptime.String())
 	}
 
-	// The boot-time dump ADR-012 promises: once serve has booted, a restorable
-	// backup in the running binary's format exists, even the first time this
-	// version runs against an instance whose newest dump is older. Non-fatal
-	// (logged): a backup failing must never keep the treasurer from recording a
-	// transaction (see EnsureBootDump).
-	if err := backup.EnsureBootDump(ctx, sqlDB, cfg.UploadsDir, cfg.BackupDir, time.Now(), logger); err != nil {
-		logger.Error("boot backup dump failed", "error", err)
+	// A boot writes no dump (ADR-057 section 3): the scheduler's passes come at the
+	// set minute of the hour (URUNI_SCHEDULE_MINUTE), and the first one also writes
+	// the format-version dump ADR-012 promises. The pre-upgrade database copy,
+	// taken while the database opened above, covers the wait. All that is done here
+	// is the sweep of temp files a crash left, before anything starts that could
+	// be writing one.
+	backup.SweepStaleTemps(cfg.BackupDir, logger)
+
+	// The one exception (ADR-057 section 3, ADR-045): the public demo writes its
+	// scheduled dump at boot, through the writer a pass uses. It resets at most
+	// every hour and runs alone, with no off-site and no scrypt, so there is no
+	// reboot burst to space out, and its Cadangan list would otherwise be empty for
+	// up to an hour after each reset. A real instance never writes at boot.
+	if cfg.Demo {
+		if _, _, err := backup.EnsureFormatVersionDump(ctx, sqlDB, cfg.UploadsDir, cfg.BackupDir, time.Now(), logger); err != nil {
+			logger.Error("demo backup dump failed", "error", err)
+		}
 	}
 
-	// The daily scheduler (ADR-013): one goroutine, started after the boot dump
-	// has finished (or failed and logged). That ordering, not a lock, keeps the
-	// two from racing on one file (internal/backup/scheduler.go). Stopped by the
-	// same ctx that gracefully shuts the HTTP server, and joined through
-	// schedulerDone before the deferred sqlDB.Close above runs, so a tick never
-	// writes a dump against a closed database.
+	// The scheduler (ADR-013): one goroutine, with a pass at the set minute of every
+	// hour and nothing at boot. Stopped by the same ctx that gracefully shuts the
+	// HTTP server, and joined through schedulerDone before the deferred sqlDB.Close
+	// above runs, so a tick never writes a dump against a closed database.
 	//
 	// The off-site uploader (ADR-053) runs beside it on its own goroutine, so a slow
 	// upload never delays a dump tick. It reads dump files and never the database.
+	// At boot it lists the bucket and uploads nothing (ListAtBoot), so the Cadangan
+	// card and /healthz are right within seconds; uploads wait for the first pass.
 	// Both are joined by the one schedulerDone, concurrently, under the one
 	// schedulerShutdownTimeout: the shutdown budget gains no line, and a PUT in
 	// flight is cancelled by the same ctx.
@@ -190,13 +200,14 @@ func serveContext(parent context.Context) error {
 	uploader := backup.NewUploader(backup.UploaderConfig{
 		BackupDir: cfg.BackupDir, SettingsDir: offsite.DirFor(cfg.DBPath), Logger: logger,
 	})
+	uploader.ListAtBoot()
 	schedulerDone := make(chan struct{})
 	var background sync.WaitGroup
 	background.Add(2)
 	go func() {
 		defer background.Done()
 		backup.RunSchedulerWithHooks(ctx, sqlDB, cfg.UploadsDir, cfg.BackupDir, logger,
-			backup.SchedulerHooks{Presses: presses, AfterTick: uploader.AfterTick})
+			backup.SchedulerHooks{Minute: cfg.ScheduleMinute, Presses: presses, AfterTick: uploader.AfterTick})
 	}()
 	go func() {
 		defer background.Done()

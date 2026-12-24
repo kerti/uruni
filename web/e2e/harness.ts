@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { copyFileSync, mkdirSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,6 +24,9 @@ export function e2eRoot(): string {
   if (!root) throw new Error(`${ROOT_ENV} is not set - the e2e global setup did not run (use \`make e2e\` or \`npx playwright test\`)`)
   return root
 }
+
+// Where global-setup points the seeding commands' URUNI_BACKUP_DIR: the dump seed-e2e writes lands here, and resetFiles copies it into each seeded instance.
+export const templateBackupDir = () => join(e2eRoot(), 'template-backups')
 
 export const binaryPath = () => join(e2eRoot(), 'uruni')
 export const templatePath = (seeded: boolean) => join(e2eRoot(), seeded ? 'template-seeded' : 'template-unseeded', DB_FILE)
@@ -87,6 +90,14 @@ export function resetFiles(p: InstancePaths, template: string) {
   // pointed at a fake S3 that offsite.spec.ts has already closed.
   rmSync(join(dirname(p.db), 'offsite'), { recursive: true, force: true })
   copyFileSync(template, p.db)
+  // A booted server writes no dump (its first pass comes at the set minute), so the
+  // seeded fund brings the one scheduled dump seed-e2e wrote. The unseeded template
+  // has no fund for it to be a dump of.
+  if (template === templatePath(true)) {
+    for (const name of readdirSync(templateBackupDir())) {
+      if (name.endsWith('.zip')) copyFileSync(join(templateBackupDir(), name), join(p.backupDir, name))
+    }
+  }
 }
 
 export type Server = { child: ChildProcess; stop: () => Promise<void> }

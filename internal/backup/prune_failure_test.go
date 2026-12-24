@@ -160,7 +160,7 @@ func TestWriteDailyIfNeededSucceedsWhenAnOldDumpCannotBePruned(t *testing.T) {
 	assertPruneWarning(t, logs.String(), backupDir)
 }
 
-func TestEnsureBootDumpSucceedsWhenAnOldDumpCannotBePruned(t *testing.T) {
+func TestEnsureFormatVersionDumpSucceedsWhenAnOldDumpCannotBePruned(t *testing.T) {
 	sqlDB := newTestDB(t)
 	uploadsDir := t.TempDir()
 	buildFixture(t, sqlDB, uploadsDir)
@@ -170,19 +170,19 @@ func TestEnsureBootDumpSucceedsWhenAnOldDumpCannotBePruned(t *testing.T) {
 	failRemovingOnly(t, old[0])
 	logger, logs := capturedLogger()
 
-	if err := EnsureBootDump(context.Background(), sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 30, 12, 0, 0), logger); err != nil {
-		t.Fatalf("EnsureBootDump() = %v, want no error: the boot dump was written", err)
+	if _, written, err := EnsureFormatVersionDump(context.Background(), sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 30, 12, 0, 0), logger); err != nil || !written {
+		t.Fatalf("EnsureFormatVersionDump() = written %v, %v, want no error: the dump was written", written, err)
 	}
 	dumps, err := ListDumps(backupDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(dumps) != ScheduledRetention+1 || dumps[0].FormatVersion != FormatVersion {
-		t.Errorf("dumps = %+v, want the new boot dump first and the %d old ones kept", dumps, ScheduledRetention)
+		t.Errorf("dumps = %+v, want the new format-version dump first and the %d old ones kept", dumps, ScheduledRetention)
 	}
 	assertExists(t, backupDir, old[0], true)
 	assertPruneWarning(t, logs.String(), backupDir)
-	if strings.Contains(logs.String(), "boot backup dump failed") {
+	if strings.Contains(logs.String(), "dump failed") {
 		t.Errorf("log = %q, want no failure for a dump that was written", logs.String())
 	}
 }
@@ -216,7 +216,7 @@ func TestWriteDailyIfNeededPrunesAfterItsWrite(t *testing.T) {
 	}
 }
 
-func TestEnsureBootDumpPrunesAfterItsWrite(t *testing.T) {
+func TestEnsureFormatVersionDumpPrunesAfterItsWrite(t *testing.T) {
 	t.Parallel()
 	sqlDB := newTestDB(t)
 	uploadsDir := t.TempDir()
@@ -225,8 +225,8 @@ func TestEnsureBootDumpPrunesAfterItsWrite(t *testing.T) {
 	old := seedStubDumps(t, backupDir, KindScheduled, ScheduledRetention, FormatVersion+1)
 	logger, _ := capturedLogger()
 
-	if err := EnsureBootDump(context.Background(), sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 30, 12, 0, 0), logger); err != nil {
-		t.Fatalf("EnsureBootDump() = %v, want no error", err)
+	if _, written, err := EnsureFormatVersionDump(context.Background(), sqlDB, uploadsDir, backupDir, jakartaTime(2026, 9, 30, 12, 0, 0), logger); err != nil || !written {
+		t.Fatalf("EnsureFormatVersionDump() = written %v, %v, want a dump and no error", written, err)
 	}
 	assertExists(t, backupDir, old[0], false)
 	dumps, err := ListDumps(backupDir)

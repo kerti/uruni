@@ -14,30 +14,37 @@ import (
 	"time"
 )
 
-// TestRunSchedulerWritesOnceThenStopsCleanlyOnCancel: the scheduler writes
-// today's dump (the immediate tick, see scheduler.go) and returns promptly,
-// with no leaked goroutine, once ctx is cancelled.
+// TestRunSchedulerWritesNothingAtBootThenOnceAtThePassAndStopsCleanlyOnCancel: a
+// boot writes no dump (ADR-057 section 3); the first pass, at the set minute,
+// writes the day's, and the scheduler returns promptly, with no leaked goroutine,
+// once ctx is cancelled.
 //
 // Serial on purpose, no t.Parallel: it asserts 2s wall-clock deadlines that
 // parallel -race tests competing for the CPU could trip.
-func TestRunSchedulerWritesOnceThenStopsCleanlyOnCancel(t *testing.T) {
+func TestRunSchedulerWritesNothingAtBootThenOnceAtThePassAndStopsCleanlyOnCancel(t *testing.T) {
 	sqlDB := newTestDB(t)
 	uploadsDir := t.TempDir()
 	buildFixture(t, sqlDB, uploadsDir)
 	backupDir := t.TempDir()
 	logger := testDiscardLogger()
+	// 10:30:00 with passes at :45, so the first one is a quarter of an hour away.
+	clk := newFakeClock(time.Date(2026, 12, 24, 10, 30, 0, 0, time.UTC))
 
 	ctx, cancel := context.WithCancel(context.Background())
-
 	done := make(chan struct{})
 	go func() {
-		RunScheduler(ctx, sqlDB, uploadsDir, backupDir, logger)
+		runSchedulerOn(ctx, clk.schedule(45), sqlDB, uploadsDir, backupDir, logger, SchedulerHooks{})
 		close(done)
 	}()
 
-	// The immediate tick runs synchronously before RunScheduler reaches its select;
-	// waiting for it needs only a moment for the goroutine to be scheduled, not a
-	// schedulerInterval.
+	if d := clk.waitArmed(t); d != 15*time.Minute {
+		t.Fatalf("the first wait = %v, want 15m to :45", d)
+	}
+	if entries, err := os.ReadDir(backupDir); err != nil || len(entries) != 0 {
+		t.Fatalf("backupDir at boot = %v, %v, want nothing: a boot waits for the set minute", entries, err)
+	}
+
+	clk.advance(15 * time.Minute)
 	deadline := time.After(2 * time.Second)
 	for {
 		entries, err := os.ReadDir(backupDir)
@@ -49,7 +56,7 @@ func TestRunSchedulerWritesOnceThenStopsCleanlyOnCancel(t *testing.T) {
 		}
 		select {
 		case <-deadline:
-			t.Fatal("no dump appeared within 2s of starting RunScheduler")
+			t.Fatal("no dump appeared within 2s of the pass")
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
@@ -58,7 +65,7 @@ func TestRunSchedulerWritesOnceThenStopsCleanlyOnCancel(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("RunScheduler did not return within 2s of ctx cancellation")
+		t.Fatal("the scheduler did not return within 2s of ctx cancellation")
 	}
 
 	entries, err := os.ReadDir(backupDir)
@@ -66,7 +73,7 @@ func TestRunSchedulerWritesOnceThenStopsCleanlyOnCancel(t *testing.T) {
 		t.Fatalf("ReadDir() = %v, want no error", err)
 	}
 	if len(entries) != 1 {
-		t.Errorf("backupDir has %d entries after stop, want exactly 1 (one immediate tick, no overlap)", len(entries))
+		t.Errorf("backupDir has %d entries after stop, want exactly 1 (one pass, no overlap)", len(entries))
 	}
 }
 
@@ -95,8 +102,7 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-// TestRunLoopSurvivesATickThatPanics: the first tick panics (the immediate one
-// at start), and the loop must log it at error and still run the next. Without
+// TestRunLoopSurvivesATickThatPanics: the first tick panics, and the loop must log it at error and still run the next. Without
 // the recover the panic would take the process down: this goroutine sits
 // outside chi's Recoverer.
 func TestRunLoopSurvivesATickThatPanics(t *testing.T) {
@@ -118,7 +124,7 @@ func TestRunLoopSurvivesATickThatPanics(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		runLoop(ctx, 5*time.Millisecond, tick, logger)
+		runLoop(ctx, everyInterval(5*time.Millisecond), tick, logger)
 		close(done)
 	}()
 
@@ -212,13 +218,15 @@ func TestRunLoopReturnsOnlyAfterTheTickInFlightFinishes(t *testing.T) {
 		<-release
 	}
 
+	clk, sched := quietSchedule()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		runLoop(ctx, time.Hour, tick, testDiscardLogger())
+		runLoop(ctx, sched, tick, testDiscardLogger())
 		close(done)
 	}()
 
+	clk.pass(t)
 	<-started
 	cancel()
 	select {
@@ -236,8 +244,7 @@ func TestRunLoopReturnsOnlyAfterTheTickInFlightFinishes(t *testing.T) {
 }
 
 // TestRunSchedulerCancelledBeforeStartWritesNoDump: a ctx already cancelled at
-// start (SIGTERM during boot) makes the immediate tick stop at its first
-// database read rather than begin a dump, and RunScheduler returns at once.
+// start (SIGTERM during boot) begins nothing, and RunScheduler returns at once.
 func TestRunSchedulerCancelledBeforeStartWritesNoDump(t *testing.T) {
 	sqlDB := newTestDB(t)
 	uploadsDir := t.TempDir()

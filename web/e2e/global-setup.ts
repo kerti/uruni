@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import { ROOT_ENV, binaryPath, instanceEnv, run, templatePath } from './harness'
+import { ROOT_ENV, binaryPath, instanceEnv, run, templateBackupDir, templatePath } from './harness'
 
 // Once per run, before any worker: build the binary and make the two database
 // templates every instance is reset from. Building here (not `go run` per
@@ -18,10 +18,11 @@ export default async function globalSetup() {
 
   await run('go', ['build', '-o', binaryPath(), './cmd/uruni'], process.env)
 
-  // seed-e2e and migrate never listen or write a dump, but migrate up records
-  // the booted version (and any pre-upgrade snapshot) in the backup directory,
-  // so that one has to exist.
-  const scratch = { backupDir: join(root, 'template-backups'), uploadsDir: join(root, 'unused-uploads'), port: 16722 }
+  // seed-e2e and migrate never listen. seed-e2e writes the fixture's one scheduled
+  // dump here (a booted server writes none until its first pass; resetFiles copies
+  // this one into each instance), and migrate up records the booted version (and any
+  // pre-upgrade snapshot) in the backup directory, so that one has to exist.
+  const scratch = { backupDir: templateBackupDir(), uploadsDir: join(root, 'unused-uploads'), port: 16722 }
   mkdirSync(scratch.backupDir, { recursive: true })
   for (const seeded of [true, false]) {
     const db = templatePath(seeded)

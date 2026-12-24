@@ -11,29 +11,27 @@ import (
 	"github.com/kerti/uruni/internal/stack"
 )
 
-// schedulerInterval is how often RunScheduler asks "is a scheduled dump due".
-// An hour, not 24h: a fixed 24h ticker anchored at process start would miss a
-// due dump by up to a day after downtime (ADR-013 accepts that scheduled work
-// pauses when the app is down, but resuming promptly matters). Hourly polling
-// against writeDailyIfNeeded's idempotent 24h-window check (ADR-057) makes a
-// restart notice the gap within the hour, and keeps the window from drifting by
-// more than an hour a day.
-const schedulerInterval = time.Hour
-
 // RunScheduler is ADR-013's in-process scheduler: no cron library or separate
-// worker, a stdlib time.Ticker in a goroutine started from `serve`
-// (cmd/uruni/main.go) and stopped by the ctx cancellation that also stops the
-// HTTP server.
+// worker, one goroutine started from `serve` (cmd/uruni/main.go) and stopped by
+// the ctx cancellation that also stops the HTTP server.
+//
+// A pass runs at a set minute of every hour (SchedulerHooks.Minute, ADR-057
+// section 3), aligned to the wall clock and not to boot, and nothing runs at
+// boot: a boot waits for the minute, up to an hour (the pre-upgrade database
+// copy, taken at boot, covers the wait). Each wait re-reads the wall clock, so
+// no state is carried between passes: a clock stepped back is believed (the next
+// pass is the next set minute on the new clock, never held back by the size of
+// the step), and a pass that could not start within a minute of its instant
+// because a tick before it was still running is dropped, so no pass runs late
+// and off its minute (passGrace).
 //
 // It never overlaps itself, by construction not a mutex: one goroutine runs
-// one sequential loop, and each tick's work (writeDailyIfNeeded, which
-// prunes after a write it makes) completes before the loop waits again. A slow tick delays
-// the next; time.Ticker drops undeliverable ticks rather than queue them.
+// one sequential loop, and each tick's work (the dump check, which prunes after a
+// write it makes) completes before the loop waits again.
 //
-// Ordering with the boot-time dump keeps the two writers from racing on one
-// file: main.go calls EnsureBootDump synchronously and starts this goroutine
-// afterward, so RunScheduler's immediate tick sees a backupDir that boot's
-// dump has finished writing.
+// The format-version dump ADR-012 promises (a restorable backup in the running
+// binary's format) is the first thing a pass does when the newest dump is of
+// another format, and so comes at the first set minute and not at boot.
 //
 // RunScheduler returns only after ctx is cancelled and the tick in flight (if
 // any) has finished, so a caller that waits for it knows nothing is still
@@ -49,16 +47,19 @@ func RunScheduler(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir stri
 	RunSchedulerWithHooks(ctx, sqlDB, uploadsDir, backupDir, logger, SchedulerHooks{})
 }
 
-// SchedulerHooks are the two optional seams the off-site uploader and the backup
-// button hang on the scheduler (ADR-053, ADR-056). The zero value is RunScheduler's
-// behaviour exactly.
+// SchedulerHooks are the optional seams the off-site uploader and the backup
+// button hang on the scheduler (ADR-053, ADR-056), and the minute the passes run
+// at. The zero value is RunScheduler's behaviour exactly.
 type SchedulerHooks struct {
+	// Minute is URUNI_SCHEDULE_MINUTE: the minute of every hour the passes run at,
+	// 0 to 59 (config.Load has refused anything else). The zero value is :00.
+	Minute int
 	// Presses carries "Cadangkan sekarang" (ADR-056): a request for an immediate tick
 	// that writes a manual dump when the fund changed, and an answer for whoever asked,
 	// given when that tick has ended. nil means no press can be made.
 	Presses *Presses
-	// AfterTick is called after every tick, the immediate one at start included,
-	// with how that tick ended. It runs on the scheduler's goroutine, so it must
+	// AfterTick is called after every tick, a pass's or a press's, with how that tick
+	// ended. It runs on the scheduler's goroutine, so it must
 	// not block: it only signals the uploader. A tick that failed or panicked still
 	// calls it (the uploader heals what exists), with the failure in Err. It is
 	// not called once ctx is cancelled. nil is skipped.
@@ -90,6 +91,12 @@ var errTickPanicked = errors.New("backup: the scheduled tick panicked")
 
 // RunSchedulerWithHooks is RunScheduler with the hooks.
 func RunSchedulerWithHooks(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, logger *slog.Logger, hooks SchedulerHooks) {
+	runSchedulerOn(ctx, realPassSchedule(hooks.Minute), sqlDB, uploadsDir, backupDir, logger, hooks)
+}
+
+// runSchedulerOn is RunSchedulerWithHooks over an injectable schedule, the seam the
+// tests use to put the real tick (the dump work) behind a clock they drive.
+func runSchedulerOn(ctx context.Context, sched passSchedule, sqlDB *sql.DB, uploadsDir, backupDir string, logger *slog.Logger, hooks SchedulerHooks) {
 	tick := func(press bool) TickResult {
 		var (
 			dump    DumpInfo
@@ -99,11 +106,11 @@ func RunSchedulerWithHooks(ctx context.Context, sqlDB *sql.DB, uploadsDir, backu
 		if press {
 			dump, written, err = writeManualIfChanged(ctx, sqlDB, uploadsDir, backupDir, time.Now(), logger)
 		} else {
-			dump, written, err = writeKind(ctx, sqlDB, uploadsDir, backupDir, time.Now(), KindScheduled, logger)
+			dump, written, err = writePass(ctx, sqlDB, uploadsDir, backupDir, time.Now(), logger)
 		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
-				// Shutdown cut the tick short; the next boot's dump picks the day up.
+				// Shutdown cut the tick short; the next pass after the next boot picks the day up.
 				// Any other error, even one that lands as shutdown starts, is a real
 				// failure and logged as one.
 				logger.Info("scheduled backup dump interrupted by shutdown")
@@ -119,42 +126,78 @@ func RunSchedulerWithHooks(ctx context.Context, sqlDB *sql.DB, uploadsDir, backu
 		return TickResult{Press: press, WroteDump: true, Dump: dump}
 	}
 
-	runHookedLoop(ctx, schedulerInterval, tick, hooks, logger)
+	runHookedLoop(ctx, sched, tick, hooks, logger)
 }
 
-// runLoop is RunScheduler's loop over an injectable tick and interval, the seam
-// the tests use to make a tick panic or an interval short.
-func runLoop(ctx context.Context, interval time.Duration, tick func(), logger *slog.Logger) {
-	runHookedLoop(ctx, interval, func(bool) TickResult { tick(); return TickResult{} }, SchedulerHooks{}, logger)
+// writePass is an ordinary pass's dump work. When the newest dump on disk is not
+// in the running binary's format (or there is none) it writes a fresh scheduled
+// one at once (ADR-012: a restorable backup in the current format always exists;
+// it counts as the window's scheduled copy and skips the change check, as the
+// boot dump always has), and that is the pass's dump. Otherwise it is the daily
+// check: a scheduled dump when the window is open and the fund changed.
+func writePass(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, now time.Time, logger *slog.Logger) (DumpInfo, bool, error) {
+	if dump, written, err := EnsureFormatVersionDump(ctx, sqlDB, uploadsDir, backupDir, now, logger); err != nil || written {
+		return dump, written, err
+	}
+	return writeKind(ctx, sqlDB, uploadsDir, backupDir, now, KindScheduled, logger)
 }
 
-// runHookedLoop is the loop itself: the hourly ticker, plus a press when hooks has
-// Presses. tick is told whether it is a press's tick and says how it ended.
-func runHookedLoop(ctx context.Context, interval time.Duration, tick func(press bool) TickResult, hooks SchedulerHooks, logger *slog.Logger) {
+// runLoop is the loop over an injectable tick and schedule, with no hooks: the
+// seam the tests use to make a tick panic or a pass come at once.
+func runLoop(ctx context.Context, sched passSchedule, tick func(), logger *slog.Logger) {
+	runHookedLoop(ctx, sched, func(bool) TickResult { tick(); return TickResult{} }, SchedulerHooks{}, logger)
+}
+
+// runHookedLoop is the loop itself: a pass at each instant sched names, plus a
+// press when hooks has Presses. tick is told whether it is a press's tick and says
+// how it ended.
+//
+// Every wait starts from the wall clock as it reads then: the next pass is the
+// first set minute strictly after now, a fresh timer waits for it, and nothing
+// from before carries over. So a tick that overran an instant is simply gone (the
+// next wait is aimed past it), and a wall clock stepped back is believed, since
+// there is no "last pass" instant to hold the next one behind. A timer that
+// fires with the clock not yet at the pass (stepped back, or early) re-aims, and
+// one that fires more than passGrace after the pass (a suspended host, a clock
+// stepped forward) drops it.
+//
+// Nothing runs at the start. A boot waits for the first set minute; the one thing
+// done at boot is the uploader's listing (cmd/uruni/main.go), which is not a tick.
+func runHookedLoop(ctx context.Context, sched passSchedule, tick func(press bool) TickResult, hooks SchedulerHooks, logger *slog.Logger) {
 	// Whatever way the loop ends, whoever waits on a press hears of it: a press that
 	// outlives the scheduler would otherwise wait for a tick that never comes.
 	defer hooks.Presses.stop()
 
-	// Fires once immediately, not only on the first hourly tick: a treasurer who
-	// restarts after days down should not wait up to an hour for the day's dump.
-	// writeDailyIfNeeded is cheap when there is nothing to do (one directory
-	// listing, no write) and idempotent either way.
-	runTick(ctx, tick, nil, hooks, logger)
-
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
 	for {
+		if ctx.Err() != nil {
+			return
+		}
+		now := sched.now()
+		next := sched.next(now)
+		fired, stop := sched.newTimer(next.Sub(now))
+
 		select {
 		case <-ctx.Done():
+			stop()
 			return
-		case <-ticker.C:
+		case <-fired:
+			stop()
 			// select picks at random when both are ready; a cancelled ctx wins.
 			if ctx.Err() != nil {
 				return
 			}
+			switch late := sched.now().Sub(next); {
+			case late < 0:
+				// The wall clock was stepped back (or the timer ran early): the pass is
+				// not due yet by the clock as it reads now. Aim again from here.
+				continue
+			case late > passGrace:
+				logger.Info("a scheduled pass was not taken within a minute of its time and was dropped", "late", late.Round(time.Second).String())
+				continue
+			}
 			runTick(ctx, tick, nil, hooks, logger)
 		case <-hooks.Presses.wakeC(): // a nil channel is never ready
+			stop()
 			if ctx.Err() != nil {
 				return
 			}
