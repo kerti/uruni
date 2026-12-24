@@ -1,0 +1,78 @@
+# ADR-058 - Backup alerts and backups by mail
+
+**Status:** `draft` · decided with the maintainer 2026-12-24, in M14 (tech/product alignment), as the shared mail design for Uruni, Afloat and Balances beside [ADR-057](./057-one-backup-design-across-sibling-projects.md) · the **reference text**, adopted by each app in an ADR of its own · reverses, for Uruni, PRD section 7.10's cut of email delivery (2026-09-28) and [ADR-012](./012-backup-and-export.md)'s line on it · [ADR index](./README.md)
+
+**Context.** Uruni cut email in 2026-09 for two reasons. A backup with photos is too large to attach. And scheduled mail is the machinery that reminders are built from, which PRD section 4 rules out. Afloat has never sent mail. Balances sends mail already.
+
+Off-site storage ([ADR-053](./053-off-site-backups-to-s3.md)) needs an S3 bucket, which many treasurers and households cannot set up. The maintainer reversed the cut: **mail is backup redundancy, not reminders**. It carries two things only:
+- **alerts** about the backups themselves;
+- **the backups**, encrypted.
+
+It never carries reminders or nudges about the data, the dues, or anything else.
+
+**Decision.**
+
+### 1. The operator turns mail on
+- **The server's owner sets up SMTP once**, by environment variable, using Balances' set of names under the app's own prefix: `<APP>_SMTP_HOST`, `<APP>_SMTP_PORT`, `<APP>_SMTP_USERNAME`, `<APP>_SMTP_PASSWORD`, `<APP>_EMAIL_FROM_ADDRESS`.
+  - **Mail is off when the host is unset.** The app boots, sends nothing and shows no mail option.
+  - Mail is on once the host is set. Then a missing port or from address fails startup, as it does in Balances. (Balances keeps its `EMAIL_ENABLED` switch as its own variant.)
+- **The demo never sends mail.**
+- **How mail is sent is copied from Balances** (its ADR-0020, 0035, 0037):
+  - a `Mailer{Send(ctx, Message)}` interface over stdlib `net/smtp` (STARTTLS when offered, PLAIN auth only with a username, a 30s timeout), with a `NoopMailer` when mail is off;
+  - every mail is multipart, an HTML part plus a plain-text part, inside one shared layout with values HTML-escaped;
+  - copy comes from per-mail localized catalogs in each app's copy surface, rendered in the recipient's language and time zone (the fund's zone in Uruni).
+  - Balances' `Message` has no attachments yet. Adding a multipart/mixed attachment to it is the one new piece, built once and copied by the others.
+
+### 2. Each user chooses for their own mailbox
+- Mail goes to the user's **account email**. There is no second address to collect.
+- Each person chooses for their own mailbox only. Nobody can subscribe someone else. In Uruni the user is the treasurer.
+- Per-user settings:
+  - **Backup alerts**: on or off (on by default once mail is set up).
+  - **Backups by mail**: off (the default), *daily* or *weekly*.
+  - **Send a backup now**: always there while mail is set up, whatever the setting above.
+
+### 3. Alerts
+Short text mails with no attachment. Each is sent once per event, in the user's language:
+- **A restore was done:** by whom, from which backup (date and kind), and when. In multi-user apps every member with alerts on gets it. This is how [ADR-057](./057-one-backup-design-across-sibling-projects.md) section 9's "members are told" is met.
+- **A restore was undone** (*Undo last restore*).
+- **Off-site has been failing for 24h:** once per failure streak, naming its category. A second mail says when it recovers.
+- **A backup was too big to attach** (section 4).
+
+### 4. Backups by mail
+- **Always encrypted with age**, under the tenant's **backup passphrase**, exactly as an off-site copy is (`.age`, `k<N>`).
+  - The passphrase stops being part of the S3 setup only: it becomes a backup setting of its own, which a tenant must have before anyone turns on backups by mail.
+  - With S3 set up, it is the same passphrase.
+  - The mail says how to restore: *Pulihkan dari berkas* accepts the `.age` file and asks for the passphrase (ADR-057 section 7).
+- **Cadence:**
+  - *daily* and *weekly* send the tenant's newest `scheduled` or `manual` backup, and only when it differs from the last one mailed to this user. Unchanged data sends nothing.
+  - *weekly* means at most one in any 7 days.
+  - *Send a backup now* sends the newest one whether it changed or not.
+- **Too big to attach.** An encrypted file over `<APP>_MAIL_MAX_ATTACHMENT_MB` (default 20) is not attached. The mail still goes out, says the backup is too big to attach, gives its size, and points to *Unduh* and off-site storage. There is no version without photos and no split into parts. A restore that silently lacks the receipts is worse than an honest "too big".
+- **The gate:**
+  - Turning backups by mail on, and every *Send a backup now*, ask for the current password (a fresh sign-in for users without one), on the same throttle key as download and restore (ADR-057 section 7).
+  - Turning it off and the alert setting need no password.
+
+### 5. Failures
+- **Alerts are best effort**, as all of Balances' mail is: a failed send is logged and never fails the action that caused it.
+- **A mailed backup is retried by the cadence itself.** The "last mailed" mark moves only when a send succeeds, so the next tick tries again with no queue.
+- **The user sees the last failure.** The user's mail settings show the last failure and when it happened, in plain words. *Send a backup now* answers its failure directly.
+- Mail failures never feed the off-site failure line.
+
+### 6. What mail never does
+- It carries no reminders and no scheduled messages about anything but backups (PRD section 4 stands).
+- It does no tracking pixels and no links that sign the user in.
+- It carries no plain backup, ever.
+
+**Each app's part.**
+- **Uruni:**
+  - the SMTP env vars (replacing `TestLoadIgnoresSMTPURL`) and the Mailer copied from Balances;
+  - a backup passphrase that no longer depends on S3;
+  - the per-user settings, the alerts, backups by mail and the gate.
+  - PRD section 7.10, PRD-ID, ADR-012 and Decisions.md record the reversal in the slice that builds it.
+- **Afloat:** the same, with per-member settings and a passphrase per Household. kerti/afloat#375 becomes this.
+- **Balances:** adds attachments to its `Message`, then the backup alerts and backups by mail on top of its existing mailer. Its restore emails become the section 3 alert.
+
+**Consequences.**
+- Treasurers and households without S3 get an off-server copy with no setup beyond their own email, once the operator has set up SMTP.
+- One more moving part: an SMTP relay. It is optional and the operator's; with none set, nothing changes.
+- The passphrase is now a backup setting, not an off-site setting. Losing it locks both the bucket's copies and the mailed ones.

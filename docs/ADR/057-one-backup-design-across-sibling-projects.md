@@ -101,7 +101,7 @@ The place a backup lives is never labelled "Lokasi" (in Uruni that word means a 
 
 ### 9. Multi-user apps only (Afloat, Balances; Uruni has one user)
 - **Only members restore.** The person restoring must be a member in the backup.
-- **Members are told.** After a restore, best-effort localized emails go to the person who restored and to the other members.
+- **Members are told.** After a restore, every member with backup alerts on gets the restore alert of [ADR-058](./058-backup-alerts-and-backups-by-mail.md). In Uruni that is the treasurer.
 
 ### 10. The demo
 A press writes a local copy only. The off-site routes answer 403.
@@ -135,8 +135,9 @@ A press writes a local copy only. The off-site routes answer 403.
 | An app later needs | Copy from |
 |---|---|
 | Attachments (images) in its backups: the zip layout with its files, and restoring them | **Uruni** |
+| Sending mail: the transport and templates ([ADR-058](./058-backup-alerts-and-backups-by-mail.md)) | **Balances** |
 | More than one tenant per instance: tenant-keyed names, settings, rotation and scheduler | **Afloat** |
-| More than one user: the membership gate and the restore emails (section 9) | **Balances** (Afloat for anything Balances lacks) |
+| More than one user: the membership gate (section 9) | **Balances** (Afloat for anything Balances lacks) |
 
 The app being copied stays the reference, not the authority (see the status line). The app that copies records what it took in its own ADR.
 

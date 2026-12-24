@@ -82,6 +82,7 @@ Standing decisions that no ADR owns go in [`../Decisions.md`](../Decisions.md).
 | [055](./055-a-settings-page-is-its-own-form.md) | A page for one thing's settings is its own form | implemented |
 | [056](./056-one-backup-button-and-a-bucket-that-never-goes-stale.md) | One backup button, and a bucket that never goes stale | implemented |
 | [057](./057-one-backup-design-across-sibling-projects.md) | One backup design across the sibling projects | `draft` |
+| [058](./058-backup-alerts-and-backups-by-mail.md) | Backup alerts and backups by mail | `draft` |
 
 The **Stage** column is the record, and it is all this index says about implementation: `draft` means editable in place, `implemented` means superseding-ADR-only. *Which* slice put code behind a given ADR belongs in that ADR and in the PR that dropped its tag — restated here, this index becomes a changelog.
 
