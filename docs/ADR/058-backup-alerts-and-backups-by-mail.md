@@ -33,8 +33,9 @@ It never carries reminders or nudges about the data, the dues, or anything else.
 
 ### 3. Alerts
 Short text mails with no attachment. Each is sent once per event, in the user's language:
-- **A restore was done:** by whom, from which backup (date and kind), and when. In multi-user apps every member with alerts on gets it. This is how [ADR-057](./057-one-backup-design-across-sibling-projects.md) section 9's "members are told" is met.
-- **A restore was undone** (*Undo last restore*).
+- **A restore was done:** by whom, from which backup (date and kind), and when. **It is sent to every member whenever mail is set up, whatever their alerts switch.** A restore replaces the whole tenant, so this is a tamper tripwire, not a preference (Balances' ADR-0036 notice). It is also how [ADR-057](./057-one-backup-design-across-sibling-projects.md) section 9's "members are told" is met. In Uruni it reaches the treasurer, who may learn of a restore someone else did with her credentials.
+- **A restore was undone** (*Undo last restore*). This alert is also always sent, like the one above.
+- The alerts switch covers the remaining two.
 - **Off-site has been failing for 24h:** once per failure streak, naming its category. A second mail says when it recovers.
 - **A backup was too big to attach** (section 4).
 
@@ -42,6 +43,7 @@ Short text mails with no attachment. Each is sent once per event, in the user's 
 - **Always encrypted with age**, under the tenant's **backup passphrase**, exactly as an off-site copy is (`.age`, `k<N>`).
   - The passphrase stops being part of the S3 setup only: it becomes a backup setting of its own, which a tenant must have before anyone turns on backups by mail.
   - With S3 set up, it is the same passphrase.
+  - **It is never stored in the database.** It lives in the settings file outside the DB and the backup directory ([ADR-053](./053-off-site-backups-to-s3.md)), so it never ends up inside the backups it protects.
   - The mail says how to restore: *Pulihkan dari berkas* accepts the `.age` file and asks for the passphrase (ADR-057 section 7).
 - **Cadence:**
   - *daily* and *weekly* send the tenant's newest `scheduled` or `manual` backup, and only when it differs from the last one mailed to this user. Unchanged data sends nothing.
