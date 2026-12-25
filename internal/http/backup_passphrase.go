@@ -131,7 +131,8 @@ func (a *api) setBackupPassphrase(w http.ResponseWriter, r *http.Request) {
 // It is refused with 409 while something still uses the passphrase, so clearing
 // it and removing the destination are never one action (ADR-058 M17): first
 // `backup_passphrase_used_by_offsite` while a destination is set, then
-// `backup_passphrase_used_by_mail` while any user has backups by mail on. The password is asked first, so a refusal tells a caller
+// `backup_passphrase_used_by_mail` while any user has backups by mail on and the
+// instance sends mail (L6). The password is asked first, so a refusal tells a caller
 // who does not hold it nothing.
 func (a *api) clearBackupPassphrase(w http.ResponseWriter, r *http.Request) {
 	var req clearPassphraseRequest
@@ -159,14 +160,22 @@ func (a *api) clearBackupPassphrase(w http.ResponseWriter, r *http.Request) {
 	}
 	// The second refusal (M17): backups by mail cannot work without a passphrase. The
 	// count and the write are under the off-site lock, which a turn-on of backups by
-	// mail also holds from its check of the passphrase to its write.
-	if n, err := a.queries.CountUsersWithBackupsByMail(r.Context()); err != nil {
-		writeError(w, a.log(r), err)
-		return
-	} else if n > 0 {
-		writeAPIError(w, http.StatusConflict, "backup_passphrase_used_by_mail",
-			"The passphrase is still used by backups by mail. Turn them off first.")
-		return
+	// mail also holds from its check of the passphrase to its write. It counts only
+	// while this instance sends mail (L6 on #1012): with SMTP off the mail settings
+	// answer mail_not_enabled and cannot be turned off, so a choice left from before
+	// must not hold the passphrase. When mail returns, the send pass (#1014) refuses
+	// a user still on with no passphrase and records it as their last failure.
+	if a.mailEnabled {
+		n, err := a.queries.CountUsersWithBackupsByMail(r.Context())
+		if err != nil {
+			writeError(w, a.log(r), err)
+			return
+		}
+		if n > 0 {
+			writeAPIError(w, http.StatusConflict, "backup_passphrase_used_by_mail",
+				"The passphrase is still used by backups by mail. Turn them off first.")
+			return
+		}
 	}
 	if cur.Passphrase == "" {
 		w.WriteHeader(http.StatusNoContent)
