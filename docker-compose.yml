@@ -35,6 +35,15 @@ services:
       # The minute of every hour the scheduled work runs at (0 to 59). Instances on one
       # box need minutes at least 5 apart; SELF-HOSTING.md has the reason.
       - URUNI_SCHEDULE_MINUTE=${URUNI_SCHEDULE_MINUTE:-0}
+      # Mail (ADR-058): off while URUNI_SMTP_HOST is empty. An empty value is the
+      # app's own default for every one of these, so unset in .env is unset here.
+      - URUNI_SMTP_HOST=${URUNI_SMTP_HOST:-}
+      - URUNI_SMTP_PORT=${URUNI_SMTP_PORT:-}
+      - URUNI_SMTP_USERNAME=${URUNI_SMTP_USERNAME:-}
+      - URUNI_SMTP_PASSWORD=${URUNI_SMTP_PASSWORD:-}
+      - URUNI_EMAIL_FROM_ADDRESS=${URUNI_EMAIL_FROM_ADDRESS:-}
+      - URUNI_MAIL_MAX_ATTACHMENT_MB=${URUNI_MAIL_MAX_ATTACHMENT_MB:-}
+      - URUNI_MAIL_SEND_NOW_GAP_MINUTES=${URUNI_MAIL_SEND_NOW_GAP_MINUTES:-}
       # Caddy, on this stack's private network, is the proxy whose
       # X-Forwarded-For names the client. Port 16720 is never published, so
       # nothing else on these ranges can reach the app.

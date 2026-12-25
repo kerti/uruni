@@ -40,6 +40,12 @@ type userEnv struct {
 // follow the default stubbed hashing, so a test may replace it.
 func newUserEnv(t *testing.T, opts ...auth.Option) *userEnv {
 	t.Helper()
+	return newUserEnvMail(t, false, opts...)
+}
+
+// newUserEnvMail is newUserEnv on an instance whose mail is on or off.
+func newUserEnvMail(t *testing.T, mailEnabled bool, opts ...auth.Option) *userEnv {
+	t.Helper()
 	sqlDB := testStoreDB(t)
 	au := auth.New(sqlDB, append([]auth.Option{auth.WithPasswordFuncs(
 		func(p string) (string, error) { return "stub:" + p, nil },
@@ -47,7 +53,7 @@ func newUserEnv(t *testing.T, opts ...auth.Option) *userEnv {
 	)}, opts...)...)
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	r := New(Deps{Assets: testAssets(), Build: testBuild, Ledger: ledger.New(sqlDB, ledger.WithClock(newFakeClock().now)), Queries: store.New(sqlDB), DB: sqlDB, Logger: logger, Auth: au, BaseURL: "", UploadsDir: t.TempDir(), BackupDir: t.TempDir()})
+	r := New(Deps{Assets: testAssets(), Build: testBuild, Ledger: ledger.New(sqlDB, ledger.WithClock(newFakeClock().now)), Queries: store.New(sqlDB), DB: sqlDB, Logger: logger, Auth: au, BaseURL: "", UploadsDir: t.TempDir(), BackupDir: t.TempDir(), MailEnabled: mailEnabled})
 
 	reg := postRegister(t, r, userEmail, userPassword)
 	if reg.Code != http.StatusCreated {
@@ -173,6 +179,33 @@ func TestGetUserReturnsTheEmailAndNoHash(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(rec.Body.String()), "hash") || strings.Contains(rec.Body.String(), "stub:") {
 		t.Errorf("body leaks the password hash: %s", rec.Body.String())
+	}
+}
+
+// ADR-058: GET /api/user (and the email change's answer) says whether the
+// instance relays mail; the public GET /api/session never does.
+func TestUserCarriesMailEnabledAndSessionNeverDoes(t *testing.T) {
+	t.Parallel()
+	for _, on := range []bool{false, true} {
+		e := newUserEnvMail(t, on)
+		for name, rec := range map[string]*httptest.ResponseRecorder{
+			"GET /api/user":        e.call(t, http.MethodGet, "/api/user", e.a, nil),
+			"POST /api/user/email": e.changeEmail(t, e.a, "new@example.org", userPassword),
+		} {
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s = %d, want 200 (body: %s)", name, rec.Code, rec.Body.String())
+			}
+			var got map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("%s: decoding: %v", name, err)
+			}
+			if v, ok := got["mail_enabled"].(bool); !ok || v != on {
+				t.Errorf("%s: mail_enabled = %v, want %v (a required boolean)", name, got["mail_enabled"], on)
+			}
+		}
+		if body := e.call(t, http.MethodGet, "/api/session", "", nil).Body.String(); strings.Contains(body, "mail") {
+			t.Errorf("GET /api/session mentions mail: %s", body)
+		}
 	}
 }
 

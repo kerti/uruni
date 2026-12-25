@@ -69,6 +69,9 @@ type api struct {
 	// builds the report's shareable link, fundResponse.ReportURL.
 	baseURL string
 
+	// mailEnabled is Deps.MailEnabled: the one fact GET /api/user adds about mail.
+	mailEnabled bool
+
 	// sqlDB is the raw connection restore.go's confirmRestore hands to
 	// internal/backup.Restore, which opens a write transaction spanning nearly
 	// every table. See router.go's New.

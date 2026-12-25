@@ -32,6 +32,13 @@ export interface AuthUser {
   created_at: number
 }
 
+/** The signed-in user as GET /api/user and POST /api/user/email answer: the
+ * login plus whether this instance relays mail (ADR-058). Never on
+ * /api/session, which is public. */
+export interface CurrentUser extends AuthUser {
+  mail_enabled: boolean
+}
+
 export function getSession(): Promise<SessionStatus> {
   return apiFetch<SessionStatus>('/api/session')
 }
@@ -61,16 +68,16 @@ export function logout(): Promise<void> {
 
 /** The signed-in login, for Pengaturan's Akun bendahara card. Behind the gate:
  * GET /api/session deliberately carries no address. */
-export function getUser(): Promise<AuthUser> {
-  return apiFetch<AuthUser>('/api/user')
+export function getUser(): Promise<CurrentUser> {
+  return apiFetch<CurrentUser>('/api/user')
 }
 
 // Both ask for the CURRENT password and sign every other device out; this
 // session stays. A wrong one answers wrong_current_password, and counts
 // toward a rate limit shared by the two calls. Like login, not a ledger write,
 // so a lost response reads as the plain connection message.
-export function changeEmail(email: string, currentPassword: string): Promise<AuthUser> {
-  return apiFetch<AuthUser>('/api/user/email', {
+export function changeEmail(email: string, currentPassword: string): Promise<CurrentUser> {
+  return apiFetch<CurrentUser>('/api/user/email', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, current_password: currentPassword }),
