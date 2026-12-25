@@ -3,7 +3,8 @@ import { apiFetch, plainConnectionError } from '@/lib/api'
 import { formatUnixSecondsWithTime } from '@/lib/dates'
 
 /** The off-site backup settings as GET /api/offsite answers them (ADR-053).
- * The API never returns a secret: only whether each is set. */
+ * The API never returns a secret: only whether each is set. The passphrase is not here:
+ * it is a backup setting of its own (lib/backupPassphrase.ts, ADR-058). */
 export interface OffsiteSettings {
   status: 'off' | 'ready' | 'needs_attention'
   endpoint: string
@@ -12,11 +13,11 @@ export interface OffsiteSettings {
   path_style: boolean
   access_key_set: boolean
   secret_key_set: boolean
-  passphrase_set: boolean
 }
 
-/** PUT /api/offsite's body. A blank access key, secret key or passphrase keeps
- * the stored one; the current password is sent only when the change needs it. */
+/** PUT /api/offsite's body. A blank access key or secret key keeps the stored one; the
+ * current password is sent only when the change needs it. The server answers 409
+ * `backup_passphrase_not_set` while no passphrase is set. */
 export interface OffsiteInput {
   endpoint: string
   bucket: string
@@ -24,7 +25,6 @@ export interface OffsiteInput {
   path_style: boolean
   access_key: string
   secret_key: string
-  passphrase: string
   current_password?: string
 }
 

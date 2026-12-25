@@ -298,7 +298,7 @@ func offsiteHealth(settingsDir, backupDir string, runner OffsiteRunner) func(*he
 			h.Offsite = offsiteNeedsAttention
 			return
 		}
-		if s.IsEmpty() {
+		if !s.HasDestination() {
 			return
 		}
 		if when, ok := backup.NewestUploadableDump(backupDir); ok {

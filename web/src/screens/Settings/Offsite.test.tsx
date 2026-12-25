@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -9,6 +9,7 @@ import { DemoMode } from '@/lib/demoMode'
 import { categoryText, type OffsiteSettings, type OffsiteStatus } from '@/lib/offsite'
 
 const text = copy.settings.offsite
+const passText = copy.settings.backup.passphrase
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -30,7 +31,6 @@ const off: OffsiteSettings = {
   path_style: false,
   access_key_set: false,
   secret_key_set: false,
-  passphrase_set: false,
 }
 
 const ready: OffsiteSettings = {
@@ -41,7 +41,6 @@ const ready: OffsiteSettings = {
   path_style: false,
   access_key_set: true,
   secret_key_set: true,
-  passphrase_set: true,
 }
 
 const blank: OffsiteStatus = { running: false, pending: false, button: null, last_offsite_at: null, failure: null }
@@ -52,15 +51,30 @@ interface Call {
   body: Record<string, unknown> | null
 }
 
-/** GET answers `initial`; every other call is recorded and answered by `reply`. */
-function stub(initial: OffsiteSettings, reply: (call: Call) => Response = () => jsonResponse(ready), statuses: OffsiteStatus[] = []) {
+/** GET /api/offsite answers `initial`; every other call is recorded and answered by `reply`.
+ * The passphrase is set unless `passphraseSet` says otherwise: GET /api/backups/passphrase
+ * answers that, and a PUT to it flips it, as the server's would. */
+function stub(
+  initial: OffsiteSettings,
+  reply: (call: Call) => Response = () => jsonResponse(ready),
+  statuses: OffsiteStatus[] = [],
+  passphraseSet = true,
+) {
   const calls: Call[] = []
   const queue = [...statuses]
+  let passphrase = passphraseSet
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const path = typeof input === 'string' ? input : input.toString()
     const method = init?.method ?? 'GET'
     // The status reads, one scripted answer each; the last one repeats.
     if (path === '/api/offsite/status') return Promise.resolve(jsonResponse(queue.length > 1 ? queue.shift() : (queue[0] ?? blank)))
+    if (path === '/api/backups/passphrase') {
+      if (method !== 'GET') {
+        calls.push({ method, path, body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null })
+        passphrase = method === 'PUT'
+      }
+      return Promise.resolve(jsonResponse({ set: passphrase, key_generation: passphrase ? 1 : 0 }))
+    }
     if (method === 'GET') return Promise.resolve(jsonResponse(initial))
     const call = { method, path, body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null }
     calls.push(call)
@@ -90,51 +104,34 @@ async function fillFirstTime() {
   await userEvent.type(field(text.regionLabel), 'ap-southeast-1')
   await userEvent.type(field(text.accessKeyLabel), 'AKIA123')
   await userEvent.type(field(text.secretKeyLabel), 'rahasia')
-  await userEvent.type(field(text.passphraseLabel), 'frasa-yang-panjang')
-  await userEvent.type(field(text.passphraseRepeatLabel), 'frasa-yang-panjang')
 }
 
 describe('Offsite states', () => {
-  it('off: empty form, test disabled, no remove, warning visible, no change note', async () => {
+  it('off: empty form, test disabled, no remove, no passphrase field of its own', async () => {
     stub(off)
     await renderCard()
     expect(screen.getByText(text.statusOff)).toBeInTheDocument()
     expect(button(text.test)).toBeDisabled()
     expect(screen.queryByRole('button', { name: text.remove })).toBeNull()
-    expect(screen.getByText(text.passphraseWarning)).toBeInTheDocument()
-    expect(screen.queryByText(text.passphraseChangeNote)).toBeNull()
+    expect(screen.queryByLabelText(passText.label)).toBeNull()
+    expect(screen.queryByLabelText(passText.repeatLabel)).toBeNull()
+    expect(screen.queryByText(passText.changeNote)).toBeNull()
+    expect(screen.queryByText(text.passphraseNeeded)).toBeNull()
     expect(screen.queryByLabelText(text.currentPasswordLabel)).toBeNull()
-    expect(screen.queryByLabelText(text.passphraseRepeatLabel)).toBeNull()
     expect(screen.getByText(text.accessKeyHint)).toBeInTheDocument()
-    expect(screen.getByText(text.passphraseHint)).toBeInTheDocument()
   })
 
-  it('ready: repeat field and change note appear only while the passphrase is typed', async () => {
-    stub(ready)
-    await renderCard()
-    await userEvent.type(field(text.passphraseLabel), 'x')
-    expect(screen.getByLabelText(text.passphraseRepeatLabel)).toBeInTheDocument()
-    expect(screen.getByText(text.passphraseChangeNote)).toBeInTheDocument()
-    await userEvent.clear(field(text.passphraseLabel))
-    expect(screen.queryByLabelText(text.passphraseRepeatLabel)).toBeNull()
-    expect(screen.queryByText(text.passphraseChangeNote)).toBeNull()
-  })
-
-  it('ready: shows non-secrets, never prefills a secret, hides repeat and change note until typed', async () => {
+  it('ready: shows non-secrets and never prefills a secret', async () => {
     stub(ready)
     await renderCard()
     expect(screen.getByText(text.statusReady)).toBeInTheDocument()
     expect(field(text.endpointLabel)).toHaveValue('https://s3.example.com')
-    for (const label of [text.accessKeyLabel, text.secretKeyLabel, text.passphraseLabel]) {
+    for (const label of [text.accessKeyLabel, text.secretKeyLabel]) {
       expect(field(label)).toHaveValue('')
       expect(field(label)).toHaveAttribute('placeholder', text.keptPlaceholder)
     }
-    expect(screen.queryByText(text.passphraseChangeNote)).toBeNull()
-    expect(screen.queryByLabelText(text.passphraseRepeatLabel)).toBeNull()
-    expect(screen.getByText(text.passphraseWarning)).toBeInTheDocument()
     expect(screen.getByText(text.accessKeyHint + text.keptHintSuffix)).toBeInTheDocument()
     expect(screen.getByText(text.secretKeyHint + text.keptHintSuffix)).toBeInTheDocument()
-    expect(screen.getByText(text.passphraseHint + text.keptHintSuffix)).toBeInTheDocument()
     expect(button(text.test)).toBeEnabled()
     expect(button(text.remove)).toBeEnabled()
   })
@@ -143,6 +140,19 @@ describe('Offsite states', () => {
     stub({ ...off, status: 'needs_attention' })
     await renderCard()
     expect(screen.getByText(text.statusNeedsAttention)).toBeInTheDocument()
+  })
+
+  it('demo: the passphrase button is disabled too, with the locked line', async () => {
+    stub(off, undefined, [], false)
+    render(
+      <DemoMode.Provider value={true}>
+        <ToastProvider>
+          <Offsite />
+        </ToastProvider>
+      </DemoMode.Provider>,
+    )
+    expect(await screen.findByRole('button', { name: text.setPassphrase })).toBeDisabled()
+    expect(screen.getByText(copy.common.errors.demo_offsite_locked)).toBeInTheDocument()
   })
 
   it('demo: shows the locked line and disables save, test and remove', async () => {
@@ -171,9 +181,10 @@ describe('Offsite save', () => {
       bucket: 'kas-rt',
       access_key: 'AKIA123',
       secret_key: 'rahasia',
-      passphrase: 'frasa-yang-panjang',
       current_password: 'kata-sandi-saya',
     })
+    // The passphrase is not this route's: it is never in the body.
+    expect(calls[0].body).not.toHaveProperty('passphrase')
     expect(await screen.findByText(text.saved)).toBeInTheDocument()
     expect(field(text.secretKeyLabel)).toHaveValue('')
   })
@@ -188,7 +199,7 @@ describe('Offsite save', () => {
     expect(screen.queryByLabelText(text.currentPasswordLabel)).toBeNull()
     await userEvent.click(button(text.save))
     await waitFor(() => expect(calls).toHaveLength(1))
-    expect(calls[0].body).toMatchObject({ bucket: 'kas-baru', path_style: true, access_key: '', secret_key: '', passphrase: '' })
+    expect(calls[0].body).toMatchObject({ bucket: 'kas-baru', path_style: true, access_key: '', secret_key: '' })
     expect(calls[0].body).not.toHaveProperty('current_password')
   })
 
@@ -196,7 +207,6 @@ describe('Offsite save', () => {
     [text.endpointLabel, 'x'],
     [text.accessKeyLabel, 'x'],
     [text.secretKeyLabel, 'x'],
-    [text.passphraseLabel, 'x'],
   ])('asks for the password when %s changes', async (label, typed) => {
     stub(ready)
     await renderCard()
@@ -212,18 +222,6 @@ describe('Offsite save', () => {
     await userEvent.click(button(text.save))
     expect(await screen.findByLabelText(text.currentPasswordLabel)).toBeInTheDocument()
     expect(calls).toHaveLength(1)
-  })
-
-  it('blocks submit when the passphrases differ', async () => {
-    const calls = stub(off)
-    await renderCard()
-    await fillFirstTime()
-    await userEvent.clear(field(text.passphraseRepeatLabel))
-    await userEvent.type(field(text.passphraseRepeatLabel), 'lain')
-    await userEvent.type(field(text.currentPasswordLabel), 'pw')
-    await userEvent.click(button(text.save))
-    expect(await screen.findByText(text.mismatch)).toBeInTheDocument()
-    expect(calls).toHaveLength(0)
   })
 
   it('words an invalid_argument by its field', async () => {
@@ -243,6 +241,71 @@ describe('Offsite save', () => {
     await userEvent.click(button(text.save))
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent(`${copy.common.errors.offsite_unreachable} ${text.categories.access_denied}`)
+  })
+})
+
+describe('Offsite without a passphrase', () => {
+  it('asks for the passphrase first: the notice and the button stand where the form would be', async () => {
+    stub(off, undefined, [], false)
+    render(
+      <ToastProvider>
+        <Offsite />
+      </ToastProvider>,
+    )
+    expect(await screen.findByText(text.passphraseNeeded)).toBeInTheDocument()
+    expect(button(text.setPassphrase)).toBeEnabled()
+    expect(screen.queryByLabelText(text.endpointLabel)).toBeNull()
+    expect(screen.queryByRole('button', { name: text.save })).toBeNull()
+  })
+
+  it('the button opens the same dialog in place, and the form proceeds once it is saved', async () => {
+    const calls = stub(off, undefined, [], false)
+    render(
+      <ToastProvider>
+        <Offsite />
+      </ToastProvider>,
+    )
+    await userEvent.click(await screen.findByRole('button', { name: text.setPassphrase }))
+    const dialog = await screen.findByRole('dialog', { name: passText.setTitle })
+    expect(within(dialog).getByText(passText.body)).toBeInTheDocument()
+    // Nothing is set, so there is no change note and no way to clear.
+    expect(within(dialog).queryByText(passText.changeNote)).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: passText.clear })).toBeNull()
+    await userEvent.type(within(dialog).getByLabelText(passText.label), 'frasa-yang-panjang')
+    await userEvent.type(within(dialog).getByLabelText(passText.repeatLabel), 'frasa-yang-panjang')
+    await userEvent.type(within(dialog).getByLabelText(copy.settings.backup.passwordLabel), 'kata-sandi-saya')
+    await userEvent.click(within(dialog).getByRole('button', { name: passText.save }))
+
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0]).toMatchObject({
+      method: 'PUT',
+      path: '/api/backups/passphrase',
+      body: { passphrase: 'frasa-yang-panjang', current_password: 'kata-sandi-saya' },
+    })
+    expect(await screen.findByLabelText(text.endpointLabel)).toBeInTheDocument()
+    expect(screen.queryByText(text.passphraseNeeded)).toBeNull()
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(await screen.findByText(passText.saved)).toBeInTheDocument()
+  })
+
+  it('needs_attention with no passphrase asks for it too', async () => {
+    stub({ ...off, status: 'needs_attention' }, undefined, [], false)
+    render(
+      <ToastProvider>
+        <Offsite />
+      </ToastProvider>,
+    )
+    expect(await screen.findByText(text.passphraseNeeded)).toBeInTheDocument()
+    expect(screen.getByText(text.statusNeedsAttention)).toBeInTheDocument()
+  })
+
+  it('a refused save that still reached the server shows its own sentence', async () => {
+    stub(off, () => errorResponse(409, { code: 'backup_passphrase_not_set' }))
+    await renderCard()
+    await fillFirstTime()
+    await userEvent.type(field(text.currentPasswordLabel), 'pw')
+    await userEvent.click(button(text.save))
+    expect(await screen.findByText(copy.common.errors.backup_passphrase_not_set)).toBeInTheDocument()
   })
 })
 

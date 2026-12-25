@@ -16,15 +16,17 @@ import (
 // The off-site backup settings (ADR-053, "Settings: one screen, one file, nothing
 // in the database"): GET /api/offsite, PUT /api/offsite, POST /api/offsite/remove
 // and POST /api/offsite/test. The state is one file beside the database
-// (offsite.LoadSettings), read fresh on every request, so an unreadable file is
-// never a boot failure: it is a status of "needs_attention" here.
+// (offsite.LoadSettings, shared with the backup passphrase), read fresh on every
+// request, so an unreadable file is never a boot failure: it is a status of
+// "needs_attention" here.
 //
-// No response holds a secret. The access key, the secret key and the passphrase
-// are reported as set or not and nothing else; a save with one of them blank keeps
-// the stored value.
+// No response holds a secret. The access key and the secret key are reported as
+// set or not and nothing else; a save with one of them blank keeps the stored
+// value. The passphrase is not part of these routes (ADR-058, #1011): it has a
+// resource of its own (backup_passphrase.go) and a save here needs one to exist.
 
 // offsiteCallTimeout bounds the network work of one request: the bucket listing a
-// first passphrase save makes, or the connection test's four calls and two
+// save of a new destination makes, or the connection test's four calls and two
 // encryptions (which queue behind any upload or restore holding the scrypt slot).
 const offsiteCallTimeout = 90 * time.Second
 
@@ -42,20 +44,20 @@ const categoryNotConfigured = "not_configured"
 // offsiteResponse is GET /api/offsite's body, and the body of a successful save
 // and remove. key_generation is not here: it is not the treasurer's to see.
 type offsiteResponse struct {
-	Status        string `json:"status"`
-	Endpoint      string `json:"endpoint"`
-	Bucket        string `json:"bucket"`
-	Region        string `json:"region"`
-	PathStyle     bool   `json:"path_style"`
-	AccessKeySet  bool   `json:"access_key_set"`
-	SecretKeySet  bool   `json:"secret_key_set"`
-	PassphraseSet bool   `json:"passphrase_set"`
+	Status       string `json:"status"`
+	Endpoint     string `json:"endpoint"`
+	Bucket       string `json:"bucket"`
+	Region       string `json:"region"`
+	PathStyle    bool   `json:"path_style"`
+	AccessKeySet bool   `json:"access_key_set"`
+	SecretKeySet bool   `json:"secret_key_set"`
 }
 
-// saveOffsiteRequest is PUT /api/offsite's body. The first six are the whole of
-// the settings; a blank access_key, secret_key or passphrase keeps what is stored.
-// current_password is required when the request changes endpoint, access_key,
-// secret_key or passphrase, and ignored otherwise.
+// saveOffsiteRequest is PUT /api/offsite's body. The first five are the whole of
+// the destination; a blank access_key or secret_key keeps what is stored. There is
+// no passphrase here: a key that is sent is refused like any unknown one.
+// current_password is required when the request changes endpoint, access_key or
+// secret_key, and ignored otherwise.
 type saveOffsiteRequest struct {
 	Endpoint        string `json:"endpoint"`
 	Bucket          string `json:"bucket"`
@@ -63,7 +65,6 @@ type saveOffsiteRequest struct {
 	PathStyle       bool   `json:"path_style"`
 	AccessKey       string `json:"access_key"`
 	SecretKey       string `json:"secret_key"`
-	Passphrase      string `json:"passphrase"`
 	CurrentPassword string `json:"current_password"`
 }
 
@@ -89,18 +90,17 @@ func newOffsiteClient(cfg offsite.Config) (offsite.Store, error) {
 
 func offsiteView(s offsite.Settings) offsiteResponse {
 	status := offsiteReady
-	if s.IsEmpty() {
+	if !s.HasDestination() {
 		status = offsiteOff
 	}
 	return offsiteResponse{
-		Status:        status,
-		Endpoint:      s.Endpoint,
-		Bucket:        s.Bucket,
-		Region:        s.Region,
-		PathStyle:     s.PathStyle,
-		AccessKeySet:  s.AccessKey != "",
-		SecretKeySet:  s.SecretKey != "",
-		PassphraseSet: s.Passphrase != "",
+		Status:       status,
+		Endpoint:     s.Endpoint,
+		Bucket:       s.Bucket,
+		Region:       s.Region,
+		PathStyle:    s.PathStyle,
+		AccessKeySet: s.AccessKey != "",
+		SecretKeySet: s.SecretKey != "",
 	}
 }
 
@@ -198,9 +198,10 @@ func (a *api) writeOffsite(r *http.Request, s offsite.Settings) error {
 
 // saveOffsite is PUT /api/offsite.
 //
-// Order: the shape of what was sent, then the current password if anything it
-// guards changed, then, when the destination or the passphrase changed in a way
-// that needs a new key generation chosen from the bucket, the one listing, then the
+// Order: no passphrase set (409 backup_passphrase_not_set, nothing stored: a
+// destination never stands without one, ADR-058 M17), then the shape of what was
+// sent, then the current password if anything it guards changed, then, when the
+// destination changed, the one listing that chooses the key generation, then the
 // write. Each later step is more expensive or more consequential than the one
 // before, and none runs for a request an earlier one refused.
 //
@@ -223,6 +224,13 @@ func (a *api) saveOffsite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A destination is only ever stored beside a passphrase. A file that was invalid
+	// reads as no passphrase here, which is right: the treasurer sets one first.
+	if cur.Passphrase == "" {
+		writeAPIError(w, http.StatusConflict, "backup_passphrase_not_set", "Set the backup passphrase before saving off-site settings.")
+		return
+	}
+
 	next := cur
 	next.Endpoint = strings.TrimSpace(req.Endpoint)
 	next.Bucket = strings.TrimSpace(req.Bucket)
@@ -234,40 +242,35 @@ func (a *api) saveOffsite(w http.ResponseWriter, r *http.Request) {
 	if req.SecretKey != "" {
 		next.SecretKey = req.SecretKey
 	}
-	if req.Passphrase != "" {
-		next.Passphrase = req.Passphrase
-	}
 	if err := next.RequireComplete(); err != nil {
 		writeInvalidArgument(w, err)
 		return
 	}
 
 	// Bucket, region and path style hand nothing over, so they do not ask.
-	passphraseChanged := next.Passphrase != cur.Passphrase
 	guarded := next.Endpoint != cur.Endpoint || next.AccessKey != cur.AccessKey ||
-		next.SecretKey != cur.SecretKey || passphraseChanged
+		next.SecretKey != cur.SecretKey
 	if guarded && !a.confirmCurrentPassword(w, r, "offsite_change_refused", req.CurrentPassword) {
 		return
 	}
 
-	// The key generation N (ADR-053): a passphrase change bumps it; a new
-	// destination (endpoint or bucket) lists that bucket and takes the larger of
-	// the bump and one past the highest N already there, because it may hold .k<N>.
-	// objects from another instance or another passphrase that the catch-up would
-	// take for uploaded. One bump when both change. With no stored N (a first set,
-	// or a file that was lost) the passphrase rule lists too.
+	// The key generation N (ADR-058 M15; the passphrase, which is what raises N for
+	// good, is changed on its own route). A save that keeps the passphrase keeps N
+	// too, unless a new destination (endpoint or bucket) already holds .k<N>.
+	// objects at N or above, from another instance or another passphrase, that the
+	// catch-up would take for uploaded: it lists that bucket once and takes the
+	// larger of the stored N and one past the highest found. Removing the
+	// destination and adding one under the same passphrase therefore keeps N when
+	// the new bucket holds nothing at or above it.
 	destinationChanged := next.Endpoint != cur.Endpoint || next.Bucket != cur.Bucket
 	next.KeyGeneration = cur.KeyGeneration
-	switch {
-	case destinationChanged || (passphraseChanged && cur.KeyGeneration == 0):
+	if destinationChanged {
 		highest, err := a.highestGeneration(r.Context(), next)
 		if err != nil {
 			a.answerOffsiteUnreachable(w, r, err)
 			return
 		}
-		next.KeyGeneration = max(cur.KeyGeneration+1, highest+1)
-	case passphraseChanged:
-		next.KeyGeneration = cur.KeyGeneration + 1
+		next.KeyGeneration = max(cur.KeyGeneration, highest+1)
 	}
 
 	if err := a.writeOffsite(r, next); err != nil {
@@ -303,12 +306,14 @@ func (a *api) highestGeneration(ctx context.Context, s offsite.Settings) (int, e
 	return highest, nil
 }
 
-// removeOffsite is POST /api/offsite/remove: clears the endpoint, keys and
-// passphrase and leaves the file holding only key_generation, so setting a
-// passphrase again bumps it and a bucket never meets two passphrases under one N.
-// It always asks the current password: it deletes the only copy of the keys on the
-// server and silently stops every later upload. It also clears any temp file an
-// interrupted write left, which holds the same secrets.
+// removeOffsite is POST /api/offsite/remove: clears the destination (endpoint,
+// bucket, region, path style and the two keys) and keeps the passphrase and its
+// key_generation (ADR-058, #1011), so a destination added again under the same
+// passphrase keeps N and backups by mail keep their key. Clearing the passphrase
+// is its own act, refused while a destination stands. It always asks the current
+// password: it deletes the only copy of the keys on the server and silently stops
+// every later upload. It also clears any temp file an interrupted write left,
+// which holds the same secrets.
 func (a *api) removeOffsite(w http.ResponseWriter, r *http.Request) {
 	var req removeOffsiteRequest
 	if !decodeJSON(w, r, &req) {
@@ -328,15 +333,16 @@ func (a *api) removeOffsite(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
 		return
 	}
-	// Nothing was ever set up and no invalid file stands in the way: nothing to
-	// write, and a fresh instance is not given a directory by pressing remove.
-	// Nothing was removed, so no event either.
-	if state == offsiteFileOK && cur.IsEmpty() && cur.KeyGeneration == 0 {
+	// No destination and no invalid file standing in the way (a fresh instance, a
+	// destination already removed, a passphrase alone): nothing to write, and a
+	// fresh instance is not given a directory by pressing remove. Nothing was
+	// removed, so no event either.
+	if state == offsiteFileOK && !cur.HasDestination() {
 		offsite.SweepTemps(a.offsiteDir)
 		writeJSON(w, http.StatusOK, offsiteView(offsite.Settings{}))
 		return
 	}
-	if err := a.writeOffsite(r, offsite.Settings{KeyGeneration: cur.KeyGeneration}); err != nil {
+	if err := a.writeOffsite(r, cur.WithoutDestination()); err != nil {
 		writeError(w, a.log(r), err)
 		return
 	}
@@ -349,7 +355,7 @@ func (a *api) removeOffsite(w http.ResponseWriter, r *http.Request) {
 // 200 with ok or a category only. A failed test is a successful result.
 func (a *api) testOffsite(w http.ResponseWriter, r *http.Request) {
 	s, state, _ := a.loadOffsite()
-	if state != offsiteFileOK || s.IsEmpty() {
+	if state != offsiteFileOK || !s.HasDestination() {
 		writeJSON(w, http.StatusOK, offsiteTested{Category: categoryNotConfigured})
 		return
 	}

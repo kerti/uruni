@@ -67,7 +67,7 @@ func (a *api) offsiteSettingsChanged(s offsite.Settings) {
 // offsiteSetUp reports whether saved, usable settings exist.
 func (a *api) offsiteSetUp() bool {
 	s, state, _ := a.loadOffsite()
-	return state == offsiteFileOK && !s.IsEmpty()
+	return state == offsiteFileOK && s.HasDestination()
 }
 
 // getOffsiteStatus is GET /api/offsite/status.

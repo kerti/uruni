@@ -530,6 +530,9 @@ func TestUploaderDoesNothingWithoutUsableSettings(t *testing.T) {
 	}{
 		{"absent", func(f *upFixture) { f.settings = offsite.Settings{} }},
 		{"only a key generation", func(f *upFixture) { f.settings = offsite.Settings{KeyGeneration: 4} }},
+		{"only a passphrase and its generation", func(f *upFixture) {
+			f.settings = offsite.Settings{Passphrase: "correct horse battery", KeyGeneration: 4}
+		}},
 		{"invalid", func(f *upFixture) {
 			f.settings, f.loadErr = offsite.Settings{}, fmt.Errorf("x: %w", offsite.ErrInvalidSettings)
 		}},
@@ -1514,6 +1517,9 @@ func TestARunThatCannotAnswerAPressAnswersItFailedOther(t *testing.T) {
 			f.settings, f.loadErr = offsite.Settings{}, fmt.Errorf("x: %w", offsite.ErrInvalidSettings)
 		}},
 		{"settings removed", func(f *upFixture) { f.settings = offsite.Settings{KeyGeneration: 1} }},
+		{"destination removed, passphrase kept", func(f *upFixture) {
+			f.settings = offsite.Settings{Passphrase: "correct horse battery", KeyGeneration: 1}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

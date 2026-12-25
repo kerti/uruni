@@ -9,6 +9,8 @@ import { openSettingsPage } from './settingsNav'
 // Off-site backups (ADR-053): Pengaturan's "Cadangan di luar server" pointed at a
 // fake S3 on loopback (e2e/fake-s3.ts), then Tes koneksi there and Cadangkan sekarang
 // on the Cadangan card (ADR-056 moved the button off the off-site card).
+// The passphrase is its own setting (ADR-058): it is set in its dialog, here the one the
+// off-site form opens in place while none is set, and changed from the Cadangan card's row.
 // What only the real server proves: the settings file is written, the connection
 // test round-trips an encrypted probe through the S3 client, and the uploader puts
 // an age-locked dump in the bucket. Serial, one story on the seeded fixture.
@@ -18,6 +20,7 @@ import { openSettingsPage } from './settingsNav'
 // accepts any of the three success lines and asserts on the bucket instead.
 
 const text = copy.settings.offsite
+const passText = copy.settings.backup.passphrase
 const bucket = 'kas-uji'
 const firstPassphrase = 'frasa-sandi-uji-coba'
 const secondPassphrase = 'frasa-sandi-pengganti'
@@ -40,6 +43,16 @@ test.describe('off-site backups', () => {
   const backupCard = (page: Page): Locator => page.locator('section').filter({ has: page.getByRole('button', { name: backups.download }) })
   const dumps = () => s3.keys().filter((key) => key.endsWith('.zip.age'))
 
+  /** Fills the passphrase dialog (set or change) and saves it. */
+  async function savePassphrase(page: Page, title: string, passphrase: string) {
+    const dialog = page.getByRole('dialog', { name: title })
+    await dialog.getByLabel(passText.label, { exact: true }).fill(passphrase)
+    await dialog.getByLabel(passText.repeatLabel, { exact: true }).fill(passphrase)
+    await dialog.getByLabel(backups.passwordLabel, { exact: true }).fill(seedPassword)
+    await dialog.getByRole('button', { name: passText.save, exact: true }).click()
+    await expect(dialog).toBeHidden()
+  }
+
   test('saves the settings and tests the connection', async ({ page }) => {
     await logIn(page)
     await page.goto('/')
@@ -54,7 +67,16 @@ test.describe('off-site backups', () => {
         .getByText(backups.backupNowCreated, { exact: true })
         .or(backupCard(page).getByText(backups.backupNowUnchanged, { exact: true })),
     ).toBeVisible()
+    // The row says none is set, and the off-site card asks for it before anything else.
+    await expect(
+      backupCard(page).getByRole('button', { name: `${passText.setVerb} ${passText.rowLabel} ${passText.rowNotSet}` }),
+    ).toBeVisible()
     await openSettingsPage(page, 'offsite')
+    await expect(page.getByText(text.passphraseNeeded)).toBeVisible()
+    await expect(page.getByLabel(text.endpointLabel)).toHaveCount(0)
+    await page.getByRole('button', { name: text.setPassphrase, exact: true }).click()
+    await savePassphrase(page, passText.setTitle, firstPassphrase)
+    await expect(page.getByText(text.passphraseNeeded)).toHaveCount(0)
 
     const card = offsiteCard(page)
     await card.getByLabel(text.endpointLabel).fill(s3.endpoint)
@@ -63,8 +85,6 @@ test.describe('off-site backups', () => {
     await card.getByRole('checkbox', { name: text.pathStyleLabel }).check()
     await card.getByLabel(text.accessKeyLabel, { exact: true }).fill('AKIAUJI')
     await card.getByLabel(text.secretKeyLabel, { exact: true }).fill('rahasia-uji-coba')
-    await card.getByLabel(text.passphraseLabel, { exact: true }).fill(firstPassphrase)
-    await card.getByLabel(text.passphraseRepeatLabel).fill(firstPassphrase)
     await card.getByLabel(text.currentPasswordLabel).fill(seedPassword)
     await card.getByRole('button', { name: text.save, exact: true }).click()
     await expect(card.getByText(text.statusReady)).toBeVisible()
@@ -104,17 +124,15 @@ test.describe('off-site backups', () => {
 
     await logIn(page)
     await page.goto('/')
-    await openSettingsPage(page, 'offsite')
+    await openSettingsPage(page, 'backup')
 
-    const card = offsiteCard(page)
-    await card.getByLabel(text.passphraseLabel, { exact: true }).fill(secondPassphrase)
-    await card.getByLabel(text.passphraseRepeatLabel).fill(secondPassphrase)
-    await card.getByLabel(text.currentPasswordLabel).fill(seedPassword)
-    await card.getByRole('button', { name: text.save, exact: true }).click()
-    await expect(card.getByText(text.statusReady)).toBeVisible()
+    // Changing the passphrase is the Cadangan card's row: the same dialog, now titled Ganti.
+    await backupCard(page)
+      .getByRole('button', { name: `${passText.changeVerb} ${passText.rowLabel} ${passText.rowSet}` })
+      .click()
+    await savePassphrase(page, passText.changeTitle, secondPassphrase)
     expect(dumps().every((key) => key.includes('.k1.'))).toBe(true)
 
-    await openSettingsPage(page, 'backup')
     const backups = copy.settings.backup
     await cardButton(page, backups.rowVerb, backups.rowMeta([backups.kindScheduled, backups.rowWhere.offsite])).click()
     await page.getByRole('dialog', { name: backups.detailTitle }).getByRole('button', { name: backups.detailRestore, exact: true }).click()

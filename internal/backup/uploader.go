@@ -265,7 +265,7 @@ func (u *Uploader) PressRequested(id int) {
 // nothing (ADR-057 section 5): with no destination there is nothing to try.
 func (u *Uploader) SettingsChanged(s offsite.Settings) {
 	u.adopt(destinationFingerprint(s))
-	if s.IsEmpty() {
+	if !s.HasDestination() {
 		return
 	}
 	// Maintainer's ruling, 2026-12-25 (#1007): a save keeps starting a full run at
@@ -280,7 +280,7 @@ func (u *Uploader) SettingsChanged(s offsite.Settings) {
 // passphrase is not in it: changing it bumps N. The secret key is not either:
 // changing only that moves nothing the status is about. Switched off is "".
 func destinationFingerprint(s offsite.Settings) string {
-	if s.IsEmpty() {
+	if !s.HasDestination() {
 		return ""
 	}
 	h := sha256.New()
@@ -516,7 +516,7 @@ func (u *Uploader) catchUp(ctx context.Context, listOnly bool) runResult {
 	case err != nil:
 		log.Warn("off-site settings could not be read, so nothing was uploaded", "error", err)
 		return runResult{err: err, category: offsite.CategoryOther, epoch: u.adopt(u.currentFingerprint())}
-	case s.IsEmpty() || s.KeyGeneration < 1:
+	case !s.HasDestination() || s.KeyGeneration < 1:
 		return runResult{off: true, epoch: u.adopt("")}
 	}
 	// What this run learns is about the destination the settings name now.

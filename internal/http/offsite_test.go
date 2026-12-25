@@ -241,7 +241,6 @@ func ofBody(edit func(m map[string]any)) map[string]any {
 		"path_style":       false,
 		"access_key":       ofAccessKey,
 		"secret_key":       ofSecretKey,
-		"passphrase":       ofPassphrase,
 		"current_password": ofPassword,
 	}
 	if edit != nil {
@@ -250,9 +249,29 @@ func ofBody(edit func(m map[string]any)) map[string]any {
 	return m
 }
 
-// save PUTs a body and fails the test unless it answers 200.
+// setPassphrase PUTs the backup passphrase and fails the test unless it answers 200.
+func (f *offsiteFixture) setPassphrase(p string) {
+	f.t.Helper()
+	rec := f.do(http.MethodPut, "/api/backups/passphrase", map[string]any{"passphrase": p, "current_password": ofPassword})
+	if rec.Code != http.StatusOK {
+		f.t.Fatalf("PUT /api/backups/passphrase = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// ensurePassphrase sets ofPassphrase when the file holds none: an off-site save is
+// refused without one (ADR-058 M17), so the tests that save a destination set it first.
+func (f *offsiteFixture) ensurePassphrase() {
+	f.t.Helper()
+	if s, err := offsite.LoadSettings(f.dir); err != nil || s.Passphrase == "" {
+		f.setPassphrase(ofPassphrase)
+	}
+}
+
+// save PUTs a body and fails the test unless it answers 200. It sets the
+// passphrase first when none is set.
 func (f *offsiteFixture) save(edit func(m map[string]any)) {
 	f.t.Helper()
+	f.ensurePassphrase()
 	rec := f.do(http.MethodPut, "/api/offsite", ofBody(edit))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"ready"`) {
 		f.t.Fatalf("PUT /api/offsite = %d %s", rec.Code, rec.Body.String())
@@ -317,7 +336,7 @@ func TestOffsiteStartsOffAndNothingIsWrittenByReadingIt(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET = %d %s", rec.Code, rec.Body.String())
 	}
-	want := `{"status":"off","endpoint":"","bucket":"","region":"","path_style":false,"access_key_set":false,"secret_key_set":false,"passphrase_set":false}`
+	want := `{"status":"off","endpoint":"","bucket":"","region":"","path_style":false,"access_key_set":false,"secret_key_set":false}`
 	if got := strings.TrimSpace(rec.Body.String()); got != want {
 		t.Errorf("GET = %s\nwant %s", got, want)
 	}
@@ -329,6 +348,7 @@ func TestOffsiteStartsOffAndNothingIsWrittenByReadingIt(t *testing.T) {
 func TestOffsiteNeverReturnsASecret(t *testing.T) {
 	t.Parallel()
 	f := newOffsiteFixture(t, false)
+	f.ensurePassphrase()
 
 	put := f.do(http.MethodPut, "/api/offsite", ofBody(nil))
 	if put.Code != http.StatusOK {
@@ -338,14 +358,15 @@ func TestOffsiteNeverReturnsASecret(t *testing.T) {
 
 	get := f.do(http.MethodGet, "/api/offsite", nil)
 	assertNoSecret(t, "GET", get)
-	// The shape, asserted on the raw JSON: three booleans, no secret field at all.
+	// The shape, asserted on the raw JSON: two booleans, no secret field at all, and
+	// no word of the passphrase, which has its own route.
 	var raw map[string]any
 	if err := json.Unmarshal(get.Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]any{
 		"status": "ready", "endpoint": "https://s3.example.com", "bucket": "uruni-backups", "region": "auto", "path_style": false,
-		"access_key_set": true, "secret_key_set": true, "passphrase_set": true,
+		"access_key_set": true, "secret_key_set": true,
 	}
 	if len(raw) != len(want) {
 		t.Errorf("GET has keys %v, want exactly %v", raw, want)
@@ -363,10 +384,10 @@ func TestOffsiteNeverReturnsASecret(t *testing.T) {
 
 	// A refused save does not echo what was sent, whatever refused it.
 	for name, edit := range map[string]func(m map[string]any){
-		"bad shape":      func(m map[string]any) { m["bucket"] = "NOT A BUCKET" },
-		"short phrase":   func(m map[string]any) { m["passphrase"] = ofSecretKey[:5] },
-		"wrong password": func(m map[string]any) { m["secret_key"] = ofSecretKey + "-new"; m["current_password"] = "nope" },
-		"unknown field":  func(m map[string]any) { m["extra"] = ofPassphrase },
+		"bad shape":       func(m map[string]any) { m["bucket"] = "NOT A BUCKET" },
+		"passphrase sent": func(m map[string]any) { m["passphrase"] = ofPassphrase },
+		"wrong password":  func(m map[string]any) { m["secret_key"] = ofSecretKey + "-new"; m["current_password"] = "nope" },
+		"unknown field":   func(m map[string]any) { m["extra"] = ofPassphrase },
 	} {
 		rec := f.do(http.MethodPut, "/api/offsite", ofBody(edit))
 		if rec.Code == http.StatusOK {
@@ -383,6 +404,7 @@ func TestOffsiteNeverReturnsASecret(t *testing.T) {
 func TestOffsiteSaveChecksShapeAndNamesTheField(t *testing.T) {
 	t.Parallel()
 	f := newOffsiteFixture(t, false)
+	f.ensurePassphrase()
 	cases := []struct {
 		name  string
 		edit  func(m map[string]any)
@@ -399,9 +421,8 @@ func TestOffsiteSaveChecksShapeAndNamesTheField(t *testing.T) {
 		{"no region", func(m map[string]any) { m["region"] = "  " }, "region"},
 		{"no access key", func(m map[string]any) { m["access_key"] = "" }, "access_key"},
 		{"no secret key", func(m map[string]any) { m["secret_key"] = "" }, "secret_key"},
-		{"no passphrase", func(m map[string]any) { m["passphrase"] = "" }, "passphrase"},
-		{"short passphrase", func(m map[string]any) { m["passphrase"] = "too short" }, "passphrase"},
-		{"passphrase with a trailing space", func(m map[string]any) { m["passphrase"] = ofPassphrase + " " }, "passphrase"},
+		// The passphrase is no longer this route's: sending one is refused as any unknown key.
+		{"a passphrase is not taken here", func(m map[string]any) { m["passphrase"] = ofPassphrase }, "passphrase"},
 		// The shape is refused before the password is looked at, as for the login.
 		{"bad shape beats wrong password", func(m map[string]any) { m["bucket"] = "!"; m["current_password"] = "nope" }, "bucket"},
 	}
@@ -416,8 +437,8 @@ func TestOffsiteSaveChecksShapeAndNamesTheField(t *testing.T) {
 			t.Errorf("%s: error = %+v, want invalid_argument on %s", c.name, got, c.field)
 		}
 	}
-	if f.fileExists() {
-		t.Error("a refused save wrote the file")
+	if f.stored().HasDestination() {
+		t.Error("a refused save wrote a destination")
 	}
 	if len(f.bucket.calls) != 0 {
 		t.Errorf("a refused save reached the bucket: %v", f.bucket.calls)
@@ -437,9 +458,10 @@ func TestOffsiteSaveTrimsTheTypedNonSecretFields(t *testing.T) {
 	}
 }
 
-// ADR-053: any change to endpoint, access key, secret key or passphrase (the
-// first set included) asks the current password; bucket, region and path style
-// do not. One field at a time, from a configured instance.
+// ADR-053: any change to endpoint, access key or secret key (the first set
+// included) asks the current password; bucket, region and path style do not. The
+// passphrase has its own route and asks there. One field at a time, from a
+// configured instance.
 func TestOffsitePasswordIsAskedFieldByField(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -450,13 +472,12 @@ func TestOffsitePasswordIsAskedFieldByField(t *testing.T) {
 		{"endpoint", func(m map[string]any) { m["endpoint"] = "https://s3.other.example.com" }, true},
 		{"access key", func(m map[string]any) { m["access_key"] = "AKIAANOTHERKEY" }, true},
 		{"secret key", func(m map[string]any) { m["secret_key"] = "another-secret-key" }, true},
-		{"passphrase", func(m map[string]any) { m["passphrase"] = "a different passphrase" }, true},
 
 		{"bucket", func(m map[string]any) { m["bucket"] = "another-bucket" }, false},
 		{"region", func(m map[string]any) { m["region"] = "eu-central-1" }, false},
 		{"path style", func(m map[string]any) { m["path_style"] = true }, false},
 		{"nothing at all", func(_ map[string]any) {}, false},
-		{"secrets blank, they stay", func(m map[string]any) { m["access_key"], m["secret_key"], m["passphrase"] = "", "", "" }, false},
+		{"secrets blank, they stay", func(m map[string]any) { m["access_key"], m["secret_key"] = "", "" }, false},
 		{"secrets re-sent unchanged", func(_ map[string]any) {}, false},
 		{"all three unguarded together", func(m map[string]any) {
 			m["bucket"], m["region"], m["path_style"] = "another-bucket", "eu-central-1", true
@@ -503,12 +524,13 @@ func TestOffsitePasswordIsAskedFieldByField(t *testing.T) {
 func TestOffsiteFirstSetAsksForThePasswordAndRefusesBeforeTheBucketIsListed(t *testing.T) {
 	t.Parallel()
 	f := newOffsiteFixture(t, false)
+	f.ensurePassphrase()
 	rec := f.do(http.MethodPut, "/api/offsite", ofBody(func(m map[string]any) { delete(m, "current_password") }))
 	if rec.Code != http.StatusForbidden || decodeError(t, rec).Code != "wrong_current_password" {
 		t.Fatalf("PUT without a password = %d %s, want 403 wrong_current_password", rec.Code, rec.Body.String())
 	}
-	if f.fileExists() || len(f.bucket.calls) != 0 {
-		t.Errorf("a refused first save left a file (%v) or reached the bucket (%v)", f.fileExists(), f.bucket.calls)
+	if f.stored().HasDestination() || len(f.bucket.calls) != 0 {
+		t.Errorf("a refused first save left a destination (%v) or reached the bucket (%v)", f.stored().HasDestination(), f.bucket.calls)
 	}
 }
 
@@ -570,6 +592,7 @@ func TestOffsiteFirstSaveIsRefusedWithTheCategoryWhenTheListingFails(t *testing.
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := newOffsiteFixture(t, false)
+			f.ensurePassphrase()
 			f.bucket.listErr = c.err
 			rec := f.do(http.MethodPut, "/api/offsite", ofBody(nil))
 			if rec.Code != http.StatusBadGateway {
@@ -579,8 +602,8 @@ func TestOffsiteFirstSaveIsRefusedWithTheCategoryWhenTheListingFails(t *testing.
 				t.Errorf("error = %+v, want offsite_unreachable with category %s", got, c.want)
 			}
 			assertNoSecret(t, "refused save", rec)
-			if f.fileExists() {
-				t.Error("a save refused for want of a generation still wrote the file")
+			if f.stored().HasDestination() || f.stored().KeyGeneration != 1 {
+				t.Errorf("a save refused for want of a generation still wrote the file: %+v", f.stored())
 			}
 			if g := f.do(http.MethodGet, "/api/offsite", nil).Body.String(); !strings.Contains(g, `"status":"off"`) {
 				t.Errorf("GET after the refusal = %s, want off", g)
@@ -589,61 +612,42 @@ func TestOffsiteFirstSaveIsRefusedWithTheCategoryWhenTheListingFails(t *testing.
 	}
 }
 
-func TestOffsitePassphraseChangeBumpsTheGenerationAndNothingElseDoes(t *testing.T) {
+// ADR-058 M15: a save that keeps the passphrase keeps N. The first destination
+// lists the bucket once and takes the larger of the stored N and one past the
+// highest found; nothing after that moves it unless the destination does.
+func TestOffsiteSaveThatKeepsThePassphraseKeepsTheGeneration(t *testing.T) {
 	t.Parallel()
 	f := newOffsiteFixture(t, false)
 	f.bucket.keys = []string{"uruni-20261002-003000-utc8-daily-fv2-0123456789ab.k4.zip.age"}
 	f.save(nil)
 	if got := f.stored().KeyGeneration; got != 5 {
-		t.Fatalf("first generation = %d, want 5", got)
+		t.Fatalf("first generation = %d, want 5 (one past the k4 object)", got)
 	}
 	if f.bucket.called("list") != 1 {
 		t.Fatalf("list calls = %d, want 1", f.bucket.called("list"))
 	}
 
-	// Not bumped, not listed: the same passphrase typed again, a blank one, a new
-	// region, the path-style flag.
+	// Not bumped, not listed: the same save again, a new region, the path-style flag.
 	f.save(nil)
-	f.save(func(m map[string]any) { m["passphrase"] = "" })
-	f.save(func(m map[string]any) { m["region"] = "eu-central-1"; m["passphrase"] = "" })
-	f.save(func(m map[string]any) { m["region"] = "eu-central-1"; m["path_style"] = true; m["passphrase"] = "" })
+	f.save(func(m map[string]any) { m["region"] = "eu-central-1" })
+	f.save(func(m map[string]any) { m["region"] = "eu-central-1"; m["path_style"] = true })
 	if got := f.stored().KeyGeneration; got != 5 {
 		t.Errorf("generation after saves that kept the passphrase and destination = %d, want 5", got)
 	}
 	if n := f.bucket.called("list"); n != 1 {
 		t.Errorf("a save that moved nothing listed the bucket (%d listings in all)", n)
 	}
-
-	// Bumped by one, with no further listing: N is known and the destination is the same.
-	f.save(func(m map[string]any) {
-		m["passphrase"] = "the second passphrase"
-		m["region"] = "eu-central-1"
-		m["path_style"] = true
-	})
-	if got := f.stored(); got.KeyGeneration != 6 || got.Passphrase != "the second passphrase" {
-		t.Errorf("after a passphrase change: %+v, want generation 6", got)
-	}
-	f.save(func(m map[string]any) {
-		m["passphrase"] = "the third passphrase!"
-		m["region"] = "eu-central-1"
-		m["path_style"] = true
-	})
-	if got := f.stored().KeyGeneration; got != 7 {
-		t.Errorf("generation = %d, want 7", got)
-	}
-	if n := f.bucket.called("list"); n != 1 {
-		t.Errorf("the bucket was listed %d times in all, want the one first save", n)
-	}
 }
 
-// ADR-053: a new destination (endpoint or bucket) may already hold .k<N>. objects
-// from another instance or passphrase, so the save lists it and takes the larger of
-// "one past what is stored" and "one past the highest there".
+// ADR-058 M15: a new destination (endpoint or bucket) may already hold .k<N>.
+// objects from another instance or passphrase, so the save lists it and takes the
+// larger of "what is stored" and "one past the highest there". The passphrase is
+// unchanged by this route, so N never rises just because the destination moved.
 func TestOffsiteChangingTheDestinationListsTheNewOneAndBumps(t *testing.T) {
 	t.Parallel()
 	const dump = "uruni-20261002-003000-utc8-daily-fv2-0123456789ab"
-	bucketChange := func(m map[string]any) { m["bucket"] = "another-bucket"; m["passphrase"] = "" }
-	endpointChange := func(m map[string]any) { m["endpoint"] = "https://s3.other.example.com"; m["passphrase"] = "" }
+	bucketChange := func(m map[string]any) { m["bucket"] = "another-bucket" }
+	endpointChange := func(m map[string]any) { m["endpoint"] = "https://s3.other.example.com" }
 	cases := []struct {
 		name     string
 		stored   int      // generation after the first save
@@ -652,26 +656,18 @@ func TestOffsiteChangingTheDestinationListsTheNewOneAndBumps(t *testing.T) {
 		wantN    int
 		wantList int // listings after the first save's
 	}{
-		{"bucket, empty listing", 2, nil, bucketChange, 3, 1},
+		{"bucket, empty listing keeps N", 2, nil, bucketChange, 2, 1},
 		{"bucket, .k5. present and N=2", 2, []string{dump + ".k5.zip.age"}, bucketChange, 6, 1},
-		{"bucket, only older generations there", 4, []string{dump + ".k1.zip.age"}, bucketChange, 5, 1},
-		{"bucket, foreign names only", 2, []string{"notes.txt", offsite.ProbeKey}, bucketChange, 3, 1},
+		{"bucket, only older generations there keep N", 4, []string{dump + ".k1.zip.age"}, bucketChange, 4, 1},
+		{"bucket, the highest there is N-1 keeps N", 4, []string{dump + ".k3.zip.age"}, bucketChange, 4, 1},
+		{"bucket, the highest there is N itself goes one past", 4, []string{dump + ".k4.zip.age"}, bucketChange, 5, 1},
+		{"bucket, foreign names only keep N", 2, []string{"notes.txt", offsite.ProbeKey}, bucketChange, 2, 1},
 		{"endpoint, .k7. present", 2, []string{dump + ".k7.zip.age"}, endpointChange, 8, 1},
-		{"bucket and passphrase together are one bump, not two", 2, nil, func(m map[string]any) {
-			m["bucket"] = "another-bucket"
-			m["passphrase"] = "a brand new passphrase"
-		}, 3, 1},
-		{"bucket and passphrase together, the bucket holds more", 2, []string{dump + ".k9.zip.age"}, func(m map[string]any) {
-			m["bucket"] = "another-bucket"
-			m["passphrase"] = "a brand new passphrase"
-		}, 10, 1},
-		{"region only: no listing, no bump", 2, []string{dump + ".k9.zip.age"}, func(m map[string]any) {
+		{"region only: no listing, no change", 2, []string{dump + ".k9.zip.age"}, func(m map[string]any) {
 			m["region"] = "eu-central-1"
-			m["passphrase"] = ""
 		}, 2, 0},
-		{"path style only: no listing, no bump", 2, []string{dump + ".k9.zip.age"}, func(m map[string]any) {
+		{"path style only: no listing, no change", 2, []string{dump + ".k9.zip.age"}, func(m map[string]any) {
 			m["path_style"] = true
-			m["passphrase"] = ""
 		}, 2, 0},
 	}
 	for _, c := range cases {
@@ -741,9 +737,8 @@ func TestOffsiteDestinationListingFailureRefusesAndLeavesTheFileUntouched(t *tes
 
 	f.bucket.listErr = &offsite.Error{Op: "ListObjectsV2", Category: offsite.CategoryBucketMissing, Status: 404, Code: "NoSuchBucket"}
 	for name, edit := range map[string]func(m map[string]any){
-		"bucket":                func(m map[string]any) { m["bucket"] = "another-bucket" },
-		"endpoint":              func(m map[string]any) { m["endpoint"] = "https://s3.other.example.com" },
-		"bucket and passphrase": func(m map[string]any) { m["bucket"] = "another-bucket"; m["passphrase"] = "a brand new passphrase" },
+		"bucket":   func(m map[string]any) { m["bucket"] = "another-bucket" },
+		"endpoint": func(m map[string]any) { m["endpoint"] = "https://s3.other.example.com" },
 	} {
 		rec := f.do(http.MethodPut, "/api/offsite", ofBody(edit))
 		if rec.Code != http.StatusBadGateway {
@@ -758,10 +753,10 @@ func TestOffsiteDestinationListingFailureRefusesAndLeavesTheFileUntouched(t *tes
 		}
 	}
 	// A save that moves no destination is not stopped by a bucket that cannot be listed.
-	f.save(func(m map[string]any) { m["region"] = "eu-central-1"; m["passphrase"] = "" })
+	f.save(func(m map[string]any) { m["region"] = "eu-central-1" })
 }
 
-func TestOffsiteRemoveClearsEverythingButTheGeneration(t *testing.T) {
+func TestOffsiteRemoveClearsTheDestinationButKeepsThePassphraseAndTheGeneration(t *testing.T) {
 	t.Parallel()
 	f := newOffsiteFixture(t, false)
 	f.bucket.keys = []string{"uruni-20261002-003000-utc8-daily-fv2-0123456789ab.k2.zip.age"}
@@ -771,7 +766,7 @@ func TestOffsiteRemoveClearsEverythingButTheGeneration(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("remove = %d %s", rec.Code, rec.Body.String())
 	}
-	want := `{"status":"off","endpoint":"","bucket":"","region":"","path_style":false,"access_key_set":false,"secret_key_set":false,"passphrase_set":false}`
+	want := `{"status":"off","endpoint":"","bucket":"","region":"","path_style":false,"access_key_set":false,"secret_key_set":false}`
 	if got := strings.TrimSpace(rec.Body.String()); got != want {
 		t.Errorf("remove = %s, want %s", got, want)
 	}
@@ -779,22 +774,22 @@ func TestOffsiteRemoveClearsEverythingButTheGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(string(raw)); got != `{"key_generation":3}` {
-		t.Errorf("the file after remove = %s, want only the key generation", got)
+	if got := strings.TrimSpace(string(raw)); got != `{"passphrase":"`+ofPassphrase+`","key_generation":3}` {
+		t.Errorf("the file after remove = %s, want only the passphrase and the key generation", got)
 	}
-	for _, secret := range []string{ofAccessKey, ofSecretKey, ofPassphrase, "s3.example.com", "uruni-backups"} {
+	for _, secret := range []string{ofAccessKey, ofSecretKey, "s3.example.com", "uruni-backups"} {
 		if bytes.Contains(raw, []byte(secret)) {
 			t.Errorf("the file after remove still holds %q", secret)
 		}
 	}
 
-	// Setting up again is a new destination from the empty file's point of view: it
-	// lists, and goes on from the kept generation (3+1) or past what is there (.k2.
-	// -> 3), whichever is larger.
+	// Setting up again under the same passphrase lists the bucket and goes on from
+	// the kept generation or past what is there (.k2. -> 3), whichever is larger:
+	// here the same, 3.
 	listed := f.bucket.called("list")
 	f.save(nil)
-	if got := f.stored().KeyGeneration; got != 4 {
-		t.Errorf("generation after set-up again = %d, want 4", got)
+	if got := f.stored(); got.KeyGeneration != 3 || got.Passphrase != ofPassphrase {
+		t.Errorf("after set-up again: generation %d, passphrase kept %v; want 3 and kept", got.KeyGeneration, got.Passphrase == ofPassphrase)
 	}
 	if f.bucket.called("list") != listed+1 {
 		t.Error("setting up again did not list the bucket once")
@@ -966,6 +961,26 @@ func TestOffsiteConnectionTest(t *testing.T) {
 		}
 	})
 
+	t.Run("after a passphrase change it tests under the new passphrase", func(t *testing.T) {
+		t.Parallel()
+		f := newOffsiteFixture(t, false)
+		f.save(nil)
+		if rec := f.putPassphrase(secondPassphrase, ofPassword); rec.Code != http.StatusOK {
+			t.Fatalf("PUT passphrase = %d %s", rec.Code, rec.Body.String())
+		}
+		f.built = nil
+		rec := f.do(http.MethodPost, "/api/offsite/test", nil)
+		if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || got != `{"ok":true}` {
+			t.Fatalf("test = %d %s", rec.Code, got)
+		}
+		// The probe left in the bucket opens under the new passphrase, so the test
+		// sealed it with that one, not the passphrase the destination was saved under.
+		var plain bytes.Buffer
+		if err := offsite.Decrypt(t.Context(), &plain, bytes.NewReader(f.bucket.objects[offsite.ProbeKey]), secondPassphrase, 1<<20); err != nil {
+			t.Errorf("the probe does not open under the changed passphrase: %v", err)
+		}
+	})
+
 	t.Run("a test takes no body", func(t *testing.T) {
 		t.Parallel()
 		f := newOffsiteFixture(t, false)
@@ -1032,6 +1047,7 @@ func TestOffsiteDemoRefusalDoesNotTellASignedOutCallerTheMode(t *testing.T) {
 func TestOffsiteOutsideTheDemoTheGuardIsAPassThrough(t *testing.T) {
 	t.Parallel()
 	f := newOffsiteFixture(t, false)
+	f.ensurePassphrase()
 	for _, c := range []struct {
 		method, path string
 		body         any
@@ -1210,6 +1226,7 @@ func TestOffsiteSaveAndRemoveSucceedWhenOnlyTheDirectorySyncFailsAfterTheRename(
 		return fmt.Errorf("offsite: syncing %s: %w: %w", dir, offsite.ErrNotDurable, errors.New("EIO"))
 	}
 	f := newOffsiteFixtureWith(t, false, notDurable)
+	f.ensurePassphrase()
 	rec := f.do(http.MethodPut, "/api/offsite", ofBody(nil))
 	if rec.Code != http.StatusOK || decodeInto[offsiteResponse](t, rec).Status != "ready" {
 		t.Fatalf("save = %d %s, want 200 ready", rec.Code, rec.Body.String())
@@ -1229,7 +1246,7 @@ func TestOffsiteSaveAndRemoveSucceedWhenOnlyTheDirectorySyncFailsAfterTheRename(
 	if rec.Code != http.StatusOK {
 		t.Fatalf("remove = %d %s, want 200", rec.Code, rec.Body.String())
 	}
-	if !f.stored().IsEmpty() || !strings.Contains(f.logs.String(), "offsite_removed") {
+	if f.stored().HasDestination() || !strings.Contains(f.logs.String(), "offsite_removed") {
 		t.Error("the remove did not take effect or emit its event")
 	}
 }
@@ -1278,6 +1295,7 @@ func TestCtxLockGivesUpWhenItsContextEnds(t *testing.T) {
 func TestOffsiteQueuedSaveGivesUpWhenCancelledOrOutOfTime(t *testing.T) {
 	t.Parallel()
 	f := newOffsiteFixture(t, false)
+	f.ensurePassphrase()
 	f.bucket.listGate = make(chan struct{})
 
 	raw, _ := json.Marshal(ofBody(nil))
@@ -1349,14 +1367,20 @@ func TestOffsiteNoSecretReachesALogLine(t *testing.T) {
 	const wrongPassword = "the-wrong-password-typed"
 	f := newOffsiteFixture(t, false)
 	denied := &offsite.Error{Op: "ListObjectsV2", Category: offsite.CategoryAccessDenied, Status: 403, Code: "AccessDenied"}
+	// The passphrase routes log nothing of what they were sent either.
+	f.do(http.MethodPut, "/api/backups/passphrase", map[string]any{"passphrase": ofPassphrase, "current_password": wrongPassword})
+	f.do(http.MethodPut, "/api/backups/passphrase", map[string]any{"passphrase": "short", "current_password": ofPassword})
+	f.ensurePassphrase()
 
 	f.bucket.listErr = denied
 	f.do(http.MethodPut, "/api/offsite", ofBody(nil)) // refused: 502
 	f.bucket.listErr = nil
 	f.do(http.MethodPut, "/api/offsite", ofBody(func(m map[string]any) { m["current_password"] = wrongPassword }))
-	f.do(http.MethodPut, "/api/offsite", ofBody(func(m map[string]any) { m["passphrase"] = "short" }))
+	f.do(http.MethodPut, "/api/offsite", ofBody(func(m map[string]any) { m["passphrase"] = "a sneaked-in passphrase" }))
 	f.save(nil)
-	f.do(http.MethodPut, "/api/offsite", ofBody(func(m map[string]any) { m["bucket"] = "another-bucket"; m["passphrase"] = "a brand new passphrase" }))
+	f.do(http.MethodPut, "/api/backups/passphrase", map[string]any{"passphrase": "a brand new passphrase", "current_password": ofPassword})
+	f.do(http.MethodPost, "/api/backups/passphrase/clear", map[string]any{"current_password": wrongPassword})
+	f.do(http.MethodPost, "/api/backups/passphrase/clear", map[string]any{"current_password": ofPassword})
 	f.do(http.MethodGet, "/api/offsite", nil)
 	f.do(http.MethodPost, "/api/offsite/test", nil)
 	f.bucket.putErr = denied
@@ -1375,9 +1399,10 @@ func TestOffsiteNoSecretReachesALogLine(t *testing.T) {
 	if logs == "" {
 		t.Fatal("nothing was logged at all; the capture is not wired")
 	}
+	//nolint:gosec // not credentials: the fixed test values no log line may carry
 	for name, secret := range map[string]string{
 		"access key": ofAccessKey, "secret key": ofSecretKey, "passphrase": ofPassphrase,
-		"new passphrase": "a brand new passphrase", "password": ofPassword, "wrong password": wrongPassword,
+		"new passphrase": "a brand new passphrase", "sneaked-in passphrase": "a sneaked-in passphrase", "password": ofPassword, "wrong password": wrongPassword,
 	} {
 		if strings.Contains(logs, secret) {
 			t.Errorf("the %s is in the log:\n%s", name, logs)
@@ -1410,6 +1435,7 @@ func TestOffsiteWrongPasswordBudgetIsSharedWithTheLoginChanges(t *testing.T) {
 	t.Run("exhausted by the password change, then off-site is refused", func(t *testing.T) {
 		t.Parallel()
 		f := newOffsiteFixture(t, false)
+		f.ensurePassphrase()
 		for i := 0; i < loginRateLimitMaxAttempts; i++ {
 			rec := changePassword(f, "guess")
 			if rec.Code != http.StatusForbidden {
