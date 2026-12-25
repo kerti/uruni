@@ -161,6 +161,10 @@ func (a *api) routes(r chi.Router) {
 		r.Get("/user", a.getUser)
 		r.With(a.refuseInDemo).Post("/user/email", a.changeEmail)
 		r.With(a.refuseInDemo).Post("/user/password", a.changePassword)
+		// The user's own mail settings (ADR-058, #1012): 409 mail_not_enabled while this
+		// instance sends no mail, which the demo never does, so no demo guard is needed.
+		r.Get("/user/mail", a.getMail)
+		r.Put("/user/mail", a.putMail)
 
 		// POST /setup sits inside the gate (ADR-030's ruling). Registration closes
 		// after first use, but between registering and finishing setup a public

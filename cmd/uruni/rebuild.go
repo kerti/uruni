@@ -143,6 +143,7 @@ func runRebuild(ctx context.Context, r rebuildRun) (err error) {
 	defer func() { _ = old.close() }()
 
 	oldSum, oldSumOK := int64(0), false
+	var mail *oldMailSettings
 	switch {
 	case !old.exists:
 		pr.f("there is no database at %s yet: nothing to compare the backup with and nothing to keep", cfg.DBPath)
@@ -160,6 +161,13 @@ func runRebuild(ctx context.Context, r rebuildRun) (err error) {
 			return gateErr
 		}
 		oldSum, oldSumOK = rawLedgerSum(ctx, old.sqlDB)
+		// The mail row is in no backup (ADR-058 section 2), so it is read here, from
+		// the file being replaced. A read that fails says so and goes on: the mail
+		// choices are the treasurer's to set again, the ledger is what rebuild is for.
+		if mail, err = readOldMailSettings(ctx, old.sqlDB, doc.Users[0].Email); err != nil {
+			pr.f("WARNING: the mail settings could not be read from the existing database (%v); they start at the defaults.", err)
+			mail = nil
+		}
 	}
 	if pr.err != nil {
 		return pr.err
@@ -213,7 +221,7 @@ func runRebuild(ctx context.Context, r rebuildRun) (err error) {
 
 	readyPath := filepath.Join(dbDir, backup.RebuildScratchPrefix+"ready.db")
 	var rebuiltSum int64
-	created, rebuiltSum, err = buildScratch(ctx, r, parsed, readyPath)
+	created, rebuiltSum, err = buildScratch(ctx, r, parsed, readyPath, mail)
 	if err != nil {
 		return err
 	}
@@ -246,6 +254,9 @@ func runRebuild(ctx context.Context, r rebuildRun) (err error) {
 		pr.f("the old database is kept as %s", asidePath)
 	}
 	pr.f("login carried over: %s (same password as in the backup)", doc.Users[0].Email)
+	if mail != nil {
+		pr.f("mail settings carried over for %s", doc.Users[0].Email)
+	}
 	pr.f("done. Start the app on this version.")
 	return pr.err
 }
@@ -344,7 +355,7 @@ func inspectOldDatabase(ctx context.Context, dbPath, asidePath string) (*oldData
 // other) is migrated and filled, proven, then written out with VACUUM INTO
 // through the atomic write helper (fsynced, no -wal or -shm), and that finished
 // file is checked again, read-only, before it is trusted.
-func buildScratch(ctx context.Context, r rebuildRun, parsed backup.ParsedUpload, readyPath string) (created []string, rebuiltSum int64, err error) {
+func buildScratch(ctx context.Context, r rebuildRun, parsed backup.ParsedUpload, readyPath string, mail *oldMailSettings) (created []string, rebuiltSum int64, err error) {
 	dbDir := filepath.Dir(readyPath)
 	buildPath := filepath.Join(dbDir, backup.RebuildScratchPrefix+"build.db")
 
@@ -366,6 +377,9 @@ func buildScratch(ctx context.Context, r rebuildRun, parsed backup.ParsedUpload,
 	}
 	if created, err = backup.RestoreForRebuild(ctx, sqlDB, r.cfg.UploadsDir, parsed); err != nil {
 		return nil, 0, err
+	}
+	if err = writeMailSettings(ctx, sqlDB, parsed.Document.Users[0].ID, mail); err != nil {
+		return created, 0, err
 	}
 	if err = verifyFinished(ctx, sqlDB, "the rebuilt database"); err != nil {
 		return created, 0, err

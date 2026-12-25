@@ -59,6 +59,38 @@ CREATE TABLE idempotency_key (
 
 CREATE INDEX idempotency_key_by_expiry ON idempotency_key(expires_at);
 
+-- A user's mail settings and the marks that go with them (ADR-058, #1012):
+-- backup alerts, backups by mail, which backup was last mailed to them and when,
+-- and their last mail failure. INSTANCE-LOCAL, never in a backup and never read by
+-- the change hash (internal/backup excludes it, schema_coverage_test.go), and
+-- deliberately not columns of "user": a mark written through that row would be a
+-- write to a table the backup holds, and every mailed backup would make the next
+-- one due. A write here touches no other table.
+--
+-- A user with no row has the defaults (alerts on, backups by mail off, no marks):
+-- nothing is backfilled and the first write makes the row. An in-app restore keeps
+-- the live login, so its rows stay, and nothing rolls them back. The foreign key
+-- cascades: the row is the user's own and means nothing without them.
+--
+-- The marks move only when a send succeeds (#1014) or are cleared: by a change of
+-- the account email (L5) or of the backup passphrase (ADR-058 M16, which clears
+-- the hash and the instant, not the failure). last_mailed_hash12 is the backup's
+-- change hash cut to the 12 hex digits its file name carries, which is also what
+-- the scheduler's change check compares. Instants are UTC unix seconds (ADR-024),
+-- passed in by the application, never defaulted from the database's clock.
+CREATE TABLE user_mail_settings (
+  user_id            INTEGER PRIMARY KEY,
+  backup_alerts      INTEGER NOT NULL DEFAULT 1 CHECK (backup_alerts IN (0, 1)),   -- covers the off-site alert and its recovery only (M5)
+  backups_by_mail    TEXT    NOT NULL DEFAULT 'off' CHECK (backups_by_mail IN ('off', 'daily', 'weekly')),
+  last_mailed_hash12 TEXT    CHECK (last_mailed_hash12 IS NULL OR (length(last_mailed_hash12) = 12 AND last_mailed_hash12 NOT GLOB '*[^0-9a-f]*')),
+  last_mailed_at     INTEGER,
+  last_failure_code  TEXT    CHECK (last_failure_code IS NULL OR length(trim(last_failure_code)) > 0),
+  last_failure_at    INTEGER,
+  CHECK ((last_mailed_hash12 IS NULL) = (last_mailed_at IS NULL)),                 -- both or neither
+  CHECK ((last_failure_code IS NULL) = (last_failure_at IS NULL)),                 -- both or neither
+  FOREIGN KEY (user_id) REFERENCES "user"(id) ON DELETE CASCADE
+) STRICT;
+
 CREATE TABLE fund (
   id          INTEGER PRIMARY KEY,
   name        TEXT    NOT NULL CHECK (length(trim(name)) > 0),
@@ -716,6 +748,7 @@ DROP INDEX purpose_single_main;
 DROP TABLE purpose;
 DROP TABLE account;
 DROP TABLE fund;
+DROP TABLE user_mail_settings;
 DROP INDEX idempotency_key_by_expiry;
 DROP TABLE idempotency_key;
 DROP INDEX session_by_expiry;

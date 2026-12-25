@@ -1,10 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 
 import { tappableCard } from '@/components/cardClasses'
 import { copy } from '@/copy/id'
-import { getBackupPassphrase } from '@/lib/backupPassphrase'
 import type { BackupPassphrase } from '@/lib/backupPassphrase'
-import { useApi } from '@/lib/useApi'
+import type { ApiState } from '@/lib/useApi'
 import PassphraseDialog from '@/screens/Settings/PassphraseDialog'
 
 const text = copy.settings.backup.passphrase
@@ -14,14 +13,12 @@ const text = copy.settings.backup.passphrase
  * is set, that opens the one dialog to set, change or clear it. The row's visible words are its
  * accessible name, after a verb only screen readers hear (the card-button pattern). A read that fails leaves the row
  * out: this card is about something else, and the dialog's own save names a real error.
+ *
+ * The card reads the passphrase once (`state`) and tells this row and the mail settings below it, so both follow a
+ * set or a clear made in the dialog; `onChanged` asks it to read again.
  */
-export default function PassphraseRow() {
-  const [state, run] = useApi<BackupPassphrase>()
+export default function PassphraseRow({ state, onChanged }: { state: ApiState<BackupPassphrase>; onChanged: () => void }) {
   const [open, setOpen] = useState(false)
-
-  useEffect(() => {
-    void run(getBackupPassphrase)
-  }, [run])
 
   if (state.status !== 'success' || !state.data) return null
   const isSet = state.data.set
@@ -34,12 +31,7 @@ export default function PassphraseRow() {
         </span>{' '}
         <span className="text-sm text-muted-foreground">{isSet ? text.rowSet : text.rowNotSet}</span>
       </button>
-      <PassphraseDialog
-        open={open}
-        isSet={isSet}
-        onClose={() => setOpen(false)}
-        onChanged={() => void run(getBackupPassphrase, { silent: true })}
-      />
+      <PassphraseDialog open={open} isSet={isSet} onClose={() => setOpen(false)} onChanged={onChanged} />
     </>
   )
 }

@@ -12,6 +12,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import ErrorState from '@/components/states/ErrorState'
 import Loading from '@/components/states/Loading'
 import { copy } from '@/copy/id'
+import { getBackupPassphrase } from '@/lib/backupPassphrase'
+import type { BackupPassphrase } from '@/lib/backupPassphrase'
 import { downloadBackup, downloadStoredBackup, listStoredBackups, mergeBackups, undoRestore } from '@/lib/backup'
 import {
   OFFSITE_POLL_MS,
@@ -25,6 +27,7 @@ import {
 import type { OffsiteBackup, OffsiteSettings, OffsiteStatus } from '@/lib/offsite'
 import { useApi } from '@/lib/useApi'
 import BackupNow from '@/screens/Settings/BackupNow'
+import MailSettings from '@/screens/Settings/MailSettings'
 import PassphraseRow from '@/screens/Settings/PassphraseRow'
 import PasswordAsk from '@/screens/Settings/PasswordAsk'
 import PasswordDialog from '@/screens/Settings/PasswordDialog'
@@ -55,7 +58,8 @@ async function listStoredItems(
  * first, then the list, its small heading telling it apart.
  *
  * Both downloads ask the current password first (ADR-057 section 7): this one in a small dialog of its own,
- * a stored dump's inside its detail dialog. The backup passphrase has its row under the status lines.
+ * a stored dump's inside its detail dialog. The backup passphrase has its row under the status lines, and, where the
+ * server sends mail, the treasurer's own mail settings follow it (ADR-058).
  */
 export default function Backup() {
   const [asking, setAsking] = useState(false)
@@ -67,6 +71,11 @@ export default function Backup() {
   const [pressed, setPressed] = useState(0)
   // Read with the list: set while the last restore can still be undone.
   const [undo, setUndo] = useState<UndoOffer | null>(null)
+  // Whether a backup passphrase is set: the Frasa sandi row shows it and the mail settings below it follow it.
+  const [passphrase, passphraseRun] = useApi<BackupPassphrase>()
+  useEffect(() => {
+    void passphraseRun(getBackupPassphrase)
+  }, [passphraseRun])
 
   return (
     <section className="flex flex-col gap-3">
@@ -82,7 +91,8 @@ export default function Backup() {
         onUndo={setUndo}
         afterStatus={
           <>
-            <PassphraseRow />
+            <PassphraseRow state={passphrase} onChanged={() => void passphraseRun(getBackupPassphrase, { silent: true })} />
+            <MailSettings passphraseSet={passphrase.status === 'success' ? passphrase.data?.set : undefined} />
             {undo && <UndoRestore undo={undo} />}
           </>
         }
@@ -137,7 +147,7 @@ function BackupList({
 }: {
   onRestore: (row: BackupRow) => void
   onUndo: (undo: UndoOffer | null) => void
-  /** Rendered between the status lines and the list: the passphrase row, then the undo button while it is on offer. */
+  /** Rendered between the status lines and the list: the passphrase row, the mail settings, then the undo button while it is on offer. */
   afterStatus: ReactNode
   refreshKey: number
 }) {

@@ -110,6 +110,9 @@ function stubFetch(overrides: {
     const url = requestURL(input)
     if (url === '/api/backup') return Promise.resolve((overrides.download ?? zipResponse)())
     // Off-site backups are not set up unless a test says so: the card hides its line.
+    // The treasurer's login, for the mail settings: this server sends none, so the card shows none.
+    if (url === '/api/user')
+      return Promise.resolve(jsonResponse({ id: 1, email: 'bendahara@example.org', created_at: 1, mail_enabled: false }))
     if (url === '/api/restore/undo') return Promise.resolve((overrides.undo ?? (() => jsonResponse({})))())
     if (url === '/api/backups/passphrase' || url === '/api/backups/passphrase/clear') {
       const method = init?.method ?? 'GET'

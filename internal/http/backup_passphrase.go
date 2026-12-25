@@ -99,13 +99,26 @@ func (a *api) setBackupPassphrase(w http.ResponseWriter, r *http.Request) {
 	next := cur
 	next.Passphrase = req.Passphrase
 	next.KeyGeneration = cur.KeyGeneration + 1
+	// A changed passphrase clears every user's last-mailed marks, the hash and the
+	// instant (ADR-058 M16), so the next pass mails the newest backup under the new
+	// one; the last failure stays, as a passphrase does not change why a send failed.
+	// A first set has no earlier mail to supersede, but clearing is harmless then.
+	// The file and the marks cannot be one act, so the marks go FIRST: if clearing
+	// them fails nothing has changed and the caller is told, and the same value sent
+	// again is still a change, so a retry clears them. If the file write fails after
+	// it, the marks were cleared against a passphrase that did not change: the next
+	// pass mails once more under the old one, correctly encrypted, which costs one
+	// mail. The other order has the worse failure, a new passphrase with the old
+	// marks, so nothing is mailed until the data changes, and a retry finds the
+	// passphrase already set and clears nothing. The off-site lock is held throughout.
+	if err := a.queries.ClearAllMailedMarks(r.Context()); err != nil {
+		writeError(w, a.log(r), err)
+		return
+	}
 	if err := a.writeOffsite(r, next); err != nil {
 		writeError(w, a.log(r), err)
 		return
 	}
-	// #1012 clears every Member's last-mailed marks here (ADR-058 M16): a changed
-	// passphrase means the next pass mails the newest backup under the new one. A
-	// first set has no earlier mail to supersede, but clearing is harmless then.
 	a.securityEvent(r, slog.LevelInfo, "backup_passphrase_changed")
 	a.offsiteSettingsChanged(next)
 	writeJSON(w, http.StatusOK, passphraseView(next))
@@ -117,8 +130,8 @@ func (a *api) setBackupPassphrase(w http.ResponseWriter, r *http.Request) {
 //
 // It is refused with 409 while something still uses the passphrase, so clearing
 // it and removing the destination are never one action (ADR-058 M17): first
-// `backup_passphrase_used_by_offsite` while a destination is set, then `backup_passphrase_used_by_mail` while any Member
-// has backups by mail on. The password is asked first, so a refusal tells a caller
+// `backup_passphrase_used_by_offsite` while a destination is set, then
+// `backup_passphrase_used_by_mail` while any user has backups by mail on. The password is asked first, so a refusal tells a caller
 // who does not hold it nothing.
 func (a *api) clearBackupPassphrase(w http.ResponseWriter, r *http.Request) {
 	var req clearPassphraseRequest
@@ -144,10 +157,17 @@ func (a *api) clearBackupPassphrase(w http.ResponseWriter, r *http.Request) {
 			"The passphrase is still used by off-site backups. Remove the off-site settings first.")
 		return
 	}
-	// #1014 adds the second refusal here, once backups by mail exist: 409
-	// backup_passphrase_used_by_mail while any Member has them on. The code and its
-	// copy are already in the lists (error-codes.json, copy/id.ts); the check and its
-	// test come with the mail settings.
+	// The second refusal (M17): backups by mail cannot work without a passphrase. The
+	// count and the write are under the off-site lock, which a turn-on of backups by
+	// mail also holds from its check of the passphrase to its write.
+	if n, err := a.queries.CountUsersWithBackupsByMail(r.Context()); err != nil {
+		writeError(w, a.log(r), err)
+		return
+	} else if n > 0 {
+		writeAPIError(w, http.StatusConflict, "backup_passphrase_used_by_mail",
+			"The passphrase is still used by backups by mail. Turn them off first.")
+		return
+	}
 	if cur.Passphrase == "" {
 		w.WriteHeader(http.StatusNoContent)
 		return

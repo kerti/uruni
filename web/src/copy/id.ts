@@ -278,6 +278,12 @@ export const copy = {
         'Frasa sandi masih dipakai cadangan di luar server. Hapus pengaturan cadangan di luar server dulu.',
       backup_passphrase_used_by_mail: 'Frasa sandi masih dipakai cadangan lewat email. Matikan cadangan lewat email dulu.',
       backup_passphrase_not_set: 'Atur frasa sandi dulu, lalu simpan pengaturan ini.',
+      // The treasurer's mail settings (ADR-058, #1012). mail_not_enabled: the server has no mail set
+      // up (409). The two needs_passphrase codes each name what was refused: turning backups by mail
+      // on (sent now) and sending one right away (reserved for #1014).
+      mail_not_enabled: 'Server ini belum diatur untuk mengirim email.',
+      backups_by_mail_needs_passphrase: 'Atur frasa sandi dulu, lalu nyalakan cadangan lewat email.',
+      send_now_needs_passphrase: 'Atur frasa sandi dulu, lalu kirim cadangan.',
       // Cadangkan sekarang could not write the dump (500, ADR-056): the file may be damaged
       // or the disk full. Nothing was changed; the next scheduled backup tries again.
       backup_write_failed: 'Cadangan belum bisa dibuat. Coba lagi nanti, ya.',
@@ -1502,6 +1508,31 @@ export const copy = {
         clearConfirm: 'Ya, hapus',
         clearing: 'Menghapus\u2026',
         cleared: 'Frasa sandi sudah dihapus.',
+      },
+      // The treasurer's own mail settings on this card (ADR-058, #1012), shown only where the server
+      // sends mail. Two choices that save as soon as they are made. Turning backups by mail on from
+      // off asks the current password (the ask* words, proposed with this slice); nothing else does.
+      mail: {
+        heading: 'Lewat email',
+        body: 'Dikirim ke alamat email akun ini.',
+        alertsLabel: 'Kabari saya kalau cadangan bermasalah',
+        alertsHint: 'Misalnya kalau cadangan di luar server gagal sehari penuh. Kabar pemulihan data selalu dikirim.',
+        modeLabel: 'Kirim cadangan lewat email',
+        modeOff: 'Tidak',
+        modeDaily: 'Setiap hari',
+        modeWeekly: 'Setiap minggu',
+        modeHint: 'Hanya kalau ada perubahan. File dikunci dengan frasa sandi.',
+        // Under the select while no passphrase is set (the select is off then).
+        needsPassphrase: 'Atur frasa sandi dulu untuk mengirim cadangan lewat email.',
+        lastMailed: (time: string) => `Terakhir dikirim ke email: ${time}`,
+        lastMailedNone: 'Terakhir dikirim ke email: belum pernah',
+        // The sender's reason words come with the sender (#1014).
+        lastFailure: (time: string) => `Gagal dikirim ${time}.`,
+        saved: 'Pengaturan email sudah disimpan.',
+        askTitle: 'Nyalakan cadangan lewat email',
+        askBody: 'Masukkan kata sandi untuk mengirim cadangan lewat email.',
+        askConfirm: 'Nyalakan',
+        asking: 'Menyimpan\u2026',
       },
       // Kembalikan data sebelumnya: shown on the card only while the last restore can still be
       // undone. The body names the restore's day, in the fund's zone.
