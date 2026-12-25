@@ -44,3 +44,13 @@ SET last_mailed_hash12 = NULL,
 SELECT CAST(COUNT(*) AS INTEGER) AS user_count
 FROM user_mail_settings
 WHERE backups_by_mail <> 'off';
+
+-- Who an alert goes to (ADR-058 section 3): every login with the address it signs
+-- in with, and its alerts switch (a login with no row has the default, on). The
+-- restore alerts ignore the switch; only the off-site-failing alert and its recovery
+-- read it. The password hash is not selected: a mail never needs it.
+-- name: ListAlertRecipients :many
+SELECT u.id AS user_id, u.email, CAST(COALESCE(m.backup_alerts, 1) AS INTEGER) AS backup_alerts
+FROM "user" u
+LEFT JOIN user_mail_settings m ON m.user_id = u.id
+ORDER BY u.id;

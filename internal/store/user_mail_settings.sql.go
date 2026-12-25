@@ -82,6 +82,46 @@ func (q *Queries) GetUserMailSettings(ctx context.Context, userID int64) (UserMa
 	return i, err
 }
 
+const listAlertRecipients = `-- name: ListAlertRecipients :many
+SELECT u.id AS user_id, u.email, CAST(COALESCE(m.backup_alerts, 1) AS INTEGER) AS backup_alerts
+FROM "user" u
+LEFT JOIN user_mail_settings m ON m.user_id = u.id
+ORDER BY u.id
+`
+
+type ListAlertRecipientsRow struct {
+	UserID       int64
+	Email        string
+	BackupAlerts int64
+}
+
+// Who an alert goes to (ADR-058 section 3): every login with the address it signs
+// in with, and its alerts switch (a login with no row has the default, on). The
+// restore alerts ignore the switch; only the off-site-failing alert and its recovery
+// read it. The password hash is not selected: a mail never needs it.
+func (q *Queries) ListAlertRecipients(ctx context.Context) ([]ListAlertRecipientsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAlertRecipients)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAlertRecipientsRow{}
+	for rows.Next() {
+		var i ListAlertRecipientsRow
+		if err := rows.Scan(&i.UserID, &i.Email, &i.BackupAlerts); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const upsertUserMailSettings = `-- name: UpsertUserMailSettings :one
 INSERT INTO user_mail_settings (user_id, backup_alerts, backups_by_mail)
 VALUES (?, ?, ?)

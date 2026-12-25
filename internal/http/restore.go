@@ -33,6 +33,7 @@ package http
 // (#531), so up to 256 MB does not sit on disk until the next inspect.
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -47,6 +48,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/kerti/uruni/internal/alerts"
 	"github.com/kerti/uruni/internal/backup"
 	"github.com/kerti/uruni/internal/offsite"
 )
@@ -64,6 +66,7 @@ type restoreStage struct {
 	mu      sync.Mutex
 	token   string
 	parsed  backup.ParsedUpload
+	from    restoreFrom
 	expires time.Time
 	// sweep removes the current stage's file at expiry; replaced with the stage.
 	sweep *time.Timer
@@ -81,6 +84,11 @@ func newRestoreStage() *restoreStage {
 // loser's file, so the current token never names one file while a different
 // file sits at "the" staging path.
 func (s *restoreStage) stage(parsed backup.ParsedUpload) (string, error) {
+	return s.stageFrom(parsed, restoreFrom{Kind: alerts.KindUpload})
+}
+
+// stageFrom is stage with where the backup came from, which the restore alert names.
+func (s *restoreStage) stageFrom(parsed backup.ParsedUpload, from restoreFrom) (string, error) {
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
 		return "", err
@@ -94,6 +102,7 @@ func (s *restoreStage) stage(parsed backup.ParsedUpload) (string, error) {
 	}
 	s.token = token
 	s.parsed = parsed
+	s.from = from
 	s.expires = time.Now().Add(s.ttl)
 	if s.sweep != nil {
 		s.sweep.Stop()
@@ -112,7 +121,7 @@ func (s *restoreStage) expire(token string) {
 		return
 	}
 	_ = os.Remove(s.parsed.StagingPath)
-	s.token, s.parsed = "", backup.ParsedUpload{}
+	s.token, s.parsed, s.from = "", backup.ParsedUpload{}, restoreFrom{}
 }
 
 // take consumes the staged upload if token matches and it has not expired.
@@ -125,24 +134,51 @@ func (s *restoreStage) expire(token string) {
 // dialog sat past restoreStageTTL) is noticed here, and this access also
 // removes its staging file.
 func (s *restoreStage) take(token string) (backup.ParsedUpload, bool) {
+	parsed, _, ok := s.takeFrom(token)
+	return parsed, ok
+}
+
+// takeFrom is take with where the backup came from.
+func (s *restoreStage) takeFrom(token string) (backup.ParsedUpload, restoreFrom, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if token == "" || s.token == "" {
-		return backup.ParsedUpload{}, false
+		return backup.ParsedUpload{}, restoreFrom{}, false
 	}
 	if time.Now().After(s.expires) {
 		_ = os.Remove(s.parsed.StagingPath)
-		s.token, s.parsed = "", backup.ParsedUpload{}
-		return backup.ParsedUpload{}, false
+		s.token, s.parsed, s.from = "", backup.ParsedUpload{}, restoreFrom{}
+		return backup.ParsedUpload{}, restoreFrom{}, false
 	}
 	if s.token != token {
-		return backup.ParsedUpload{}, false
+		return backup.ParsedUpload{}, restoreFrom{}, false
 	}
-	parsed := s.parsed
-	s.token, s.parsed = "", backup.ParsedUpload{}
+	parsed, from := s.parsed, s.from
+	s.token, s.parsed, s.from = "", backup.ParsedUpload{}, restoreFrom{}
 	s.sweep.Stop()
-	return parsed, true
+	return parsed, from, true
+}
+
+// restoreFrom is where a staged backup came from, for the restore alert (ADR-058
+// section 3): the kind and the instant a stored dump's name carries, or an uploaded
+// file's own date. Nothing here is typed by anyone: the kind is one of the four fixed
+// words and the date comes from the file's content or a dump's name.
+type restoreFrom struct {
+	Kind alerts.BackupKind
+	At   time.Time // a stored dump's instant, zero for an upload
+	Day  string    // an upload's own date, "YYYY-MM-DD", empty for a dump
+}
+
+// fromDump is where the stored dump called name came from. A name that does not
+// parse (it was validated before it got here) reads as an upload, whose date the
+// file supplies.
+func fromDump(name string) restoreFrom {
+	d, ok := backup.ParseDumpName(name)
+	if !ok {
+		return restoreFrom{Kind: alerts.KindUpload}
+	}
+	return restoreFrom{Kind: alerts.BackupKind(d.Kind), At: d.When}
 }
 
 // restoreInspectResponse is POST /api/restore/inspect's body: the token the
@@ -234,7 +270,7 @@ func (a *api) inspectRestoreUpload(w http.ResponseWriter, r *http.Request) {
 		a.inspectAgeUpload(w, r, br, passphrase)
 		return
 	}
-	a.stageAndInspect(w, r, capPlainUpload(br))
+	a.stageAndInspect(w, r, capPlainUpload(br), restoreFrom{Kind: alerts.KindUpload})
 }
 
 // ageHeaderPrefix is what every age file starts with, armored or not being the
@@ -313,7 +349,7 @@ func (a *api) inspectStoredBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = f.Close() }()
 
-	a.stageAndInspect(w, r, f)
+	a.stageAndInspect(w, r, f, fromDump(name))
 }
 
 // stageAndInspect is the shared tail of inspectRestoreUpload and
@@ -326,7 +362,7 @@ func (a *api) inspectStoredBackup(w http.ResponseWriter, r *http.Request) {
 // Every call gets its own file from backup.CreateRestoreStagingTemp, so a
 // failed validation just removes that file, and success hands ownership to
 // restoreStage.stage, the only place a previous stage's file is removed.
-func (a *api) stageAndInspect(w http.ResponseWriter, r *http.Request, src io.Reader) {
+func (a *api) stageAndInspect(w http.ResponseWriter, r *http.Request, src io.Reader, from restoreFrom) {
 	tmp, err := backup.CreateRestoreStagingTemp(a.backupDir)
 	if err != nil {
 		a.log(r).Error("creating restore staging temp file", "error", err)
@@ -358,7 +394,7 @@ func (a *api) stageAndInspect(w http.ResponseWriter, r *http.Request, src io.Rea
 		return
 	}
 
-	staged = a.inspectParsed(w, r, parsed, "")
+	staged = a.inspectParsed(w, r, parsed, "", from)
 }
 
 // inspectParsed is the tail every inspect route shares once ParseUpload has
@@ -368,7 +404,7 @@ func (a *api) stageAndInspect(w http.ResponseWriter, r *http.Request, src io.Rea
 // staging file is still the caller's to remove; on true restoreStage owns it.
 // source names where the zip came from in the security event ("" for an upload
 // or a stored dump).
-func (a *api) inspectParsed(w http.ResponseWriter, r *http.Request, parsed backup.ParsedUpload, source string) bool {
+func (a *api) inspectParsed(w http.ResponseWriter, r *http.Request, parsed backup.ParsedUpload, source string, from restoreFrom) bool {
 	preview, err := backup.BuildPreview(r.Context(), a.queries, parsed.Document)
 	if err != nil {
 		a.log(r).Error("building restore preview", "error", err)
@@ -376,7 +412,11 @@ func (a *api) inspectParsed(w http.ResponseWriter, r *http.Request, parsed backu
 		return false
 	}
 
-	token, err := a.restoreStage.stage(parsed)
+	if from.Kind == alerts.KindUpload && from.Day == "" {
+		// An uploaded file is dated by what it holds, as the preview dates it.
+		from.Day = preview.Date
+	}
+	token, err := a.restoreStage.stageFrom(parsed, from)
 	if err != nil {
 		a.log(r).Error("staging restore upload", "error", err)
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
@@ -473,23 +513,57 @@ func (a *api) confirmRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	parsed, ok := a.restoreStage.take(req.Token)
+	parsed, from, ok := a.restoreStage.takeFrom(req.Token)
 	if !ok {
 		writeAPIError(w, http.StatusGone, "restore_upload_expired", "This upload has expired. Upload the backup again.")
 		return
 	}
-	a.finishRestore(w, r, parsed)
+	a.finishRestore(w, r, parsed, restoreNote{from: from})
+}
+
+// restoreNote is what finishRestore tells the alert about the restore it makes: where
+// the backup came from, or, for an undo, the restore that is being undone.
+type restoreNote struct {
+	from   restoreFrom
+	undoOf time.Time
+}
+
+// alertRestore sends the restore (or undo) alert after a restore committed. It is the
+// tripwire (ADR-058 section 3): sent whenever mail is set up, whatever any alerts
+// switch, to the logins as they stand now and, in before, as they stood when the
+// restore began (a guard: an in-app restore keeps the live login, ADR-012, so the two
+// match today).
+//
+// It runs on a goroutine of its own, not inline. The restore has committed and the
+// answer does not depend on the mail, while a slow or hung relay holds a send for up
+// to 30 seconds per recipient, and the treasurer is waiting on a phone to be told it
+// worked. The session this request carried is already destroyed, and nothing here
+// reads it: the send needs the database for the recipients and the fund's zone, and
+// the mailer. A failure is logged by its code and changes nothing (best effort).
+func (a *api) alertRestore(r *http.Request, at time.Time, note restoreNote, before []string) {
+	a.alerts.Detach(r.Context(), func(ctx context.Context) {
+		if !note.undoOf.IsZero() {
+			a.alerts.RestoreUndone(ctx, at, note.undoOf, before)
+			return
+		}
+		a.alerts.RestoreDone(ctx, alerts.RestoreDone{
+			At: at, Kind: note.from.Kind, BackupAt: note.from.At, BackupDay: note.from.Day, By: alerts.ActorApp, Also: before,
+		})
+	})
 }
 
 // finishRestore is what every restore route does once the password is proven and
 // parsed names a staged, validated zip: restore it, remove the staging file,
 // destroy this session and answer. The caller hands over parsed.StagingPath.
-func (a *api) finishRestore(w http.ResponseWriter, r *http.Request, parsed backup.ParsedUpload) {
+func (a *api) finishRestore(w http.ResponseWriter, r *http.Request, parsed backup.ParsedUpload, note restoreNote) {
 	// The caller handed this function sole ownership of parsed.StagingPath, so it
 	// must remove it once backup.Restore has read it, on success and failure
 	// alike: nothing could still confirm with this token.
+	// The logins before the restore, for the alert: the restore replaces them.
+	before := a.alerts.Recipients(r.Context())
+	at := a.now()
 	restoreErr := backup.Restore(r.Context(), backup.RestoreParams{
-		DB: a.sqlDB, UploadsDir: a.uploadsDir, BackupDir: a.backupDir, Parsed: parsed, Now: a.now(), Logger: a.log(r),
+		DB: a.sqlDB, UploadsDir: a.uploadsDir, BackupDir: a.backupDir, Parsed: parsed, Now: at, Logger: a.log(r),
 	})
 	if err := os.Remove(parsed.StagingPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		a.log(r).Error("removing restore staging file after confirm", "error", err)
@@ -515,6 +589,7 @@ func (a *api) finishRestore(w http.ResponseWriter, r *http.Request, parsed backu
 	}
 
 	a.securityEvent(r, slog.LevelWarn, "restore_confirmed")
+	a.alertRestore(r, at, note, before)
 	writeJSON(w, http.StatusOK, struct{}{})
 }
 

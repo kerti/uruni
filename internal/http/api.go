@@ -17,6 +17,7 @@ import (
 	"github.com/alexedwards/scs/v2"
 	"github.com/go-chi/chi/v5"
 
+	"github.com/kerti/uruni/internal/alerts"
 	"github.com/kerti/uruni/internal/auth"
 	"github.com/kerti/uruni/internal/ledger"
 	"github.com/kerti/uruni/internal/offsite"
@@ -71,6 +72,9 @@ type api struct {
 
 	// mailEnabled is Deps.MailEnabled: the one fact GET /api/user adds about mail.
 	mailEnabled bool
+
+	// alerts sends the restore and undo alerts; nil (or mail off) sends none.
+	alerts *alerts.Alerter
 
 	// sqlDB is the raw connection restore.go's confirmRestore hands to
 	// internal/backup.Restore, which opens a write transaction spanning nearly

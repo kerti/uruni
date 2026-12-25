@@ -125,7 +125,14 @@ URUNI_SMTP_PASSWORD=...
 URUNI_EMAIL_FROM_ADDRESS=uruni@example.org
 ```
 
-The connection upgrades to TLS (STARTTLS) when the relay offers it, and the password is never sent in the clear to a relay that does not. The password is never written to the log; the log says only whether mail is on. This release only sets the transport up: nothing is sent yet, and the public demo never sends mail.
+The connection upgrades to TLS (STARTTLS) when the relay offers it, and the password is never sent in the clear to a relay that does not. The password is never written to the log; the log says only whether mail is on. The public demo never sends mail.
+
+**What it sends.** Four short alert mails, each to the address the treasurer signs in with, in Indonesian, with no attachment and nothing of the fund's data in them (no amounts, no names, no entries): only a time, a backup's date and kind, or a failure's category. A link in a mail is a plain page of the app, built from `URUNI_BASE_URL`, and signs no one in.
+
+- **The data was restored** and **the data was put back as it was before a restore**: sent after every restore or undo made in the app, whenever mail is set up, whatever the treasurer's alerts switch. A restore replaces everything, so this is a tripwire, not a preference; it also goes to the logins as they were just before the restore.
+- **Off-site backups have been failing for about 24 hours** (one mail per run of failures, naming the cause), and **they are being sent again**. These two follow the alerts switch on the Cadangan card. The failure's start is kept in `streak.json` in the `offsite/` folder beside the database, so a restart neither hides a run of failures nor sends its alert twice; changing the bucket or the passphrase does not reset it, and removing the off-site settings ends it without a mail.
+
+A mail that cannot be sent is logged by its failure code (never the address or the relay's reply) and never stops what caused it: a restore still goes through. With mail off nothing is sent; if off-site backups failed for more than a day while it was off, the alert goes out at the first failing run after you turn mail on.
 
 ## Data & backups
 

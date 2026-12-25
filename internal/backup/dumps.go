@@ -218,6 +218,10 @@ func parseDumpName(name string) (DumpInfo, bool) {
 	return DumpInfo{Name: name, Kind: kindForFileWord(m[4]), FormatVersion: formatVersion, Hash: m[6], Zone: zone, When: when}, true
 }
 
+// ParseDumpName is parseDumpName for callers outside the package (the restore
+// alert reads the kind and instant a stored dump's name carries).
+func ParseDumpName(name string) (DumpInfo, bool) { return parseDumpName(name) }
+
 // ValidDumpName reports whether name is exactly a filename this package could
 // have produced. The download route (internal/http/backup.go) checks this,
 // and that ListDumps returns it, before joining it onto URUNI_BACKUP_DIR;

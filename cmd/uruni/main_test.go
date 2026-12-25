@@ -159,7 +159,7 @@ func TestShutdownWaitsForTheSchedulerBeforeReturning(t *testing.T) {
 		close(done)
 	}()
 
-	if err := shutdown(&http.Server{ReadHeaderTimeout: time.Second}, newRequestTracker(), newSchedulerJoin(done), testBounds(time.Second, time.Second, 5*time.Second), logger); err != nil {
+	if err := shutdown(&http.Server{ReadHeaderTimeout: time.Second}, newRequestTracker(), newSchedulerJoin(done), nil, testBounds(time.Second, time.Second, 5*time.Second), logger); err != nil {
 		t.Fatalf("shutdown() = %v, want nil", err)
 	}
 	dbClosed.Store(true) // what the deferred sqlDB.Close stands for
@@ -181,7 +181,7 @@ func TestShutdownGivesUpOnAStuckSchedulerAndSaysSo(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 
 	start := time.Now()
-	err := shutdown(&http.Server{ReadHeaderTimeout: time.Second}, newRequestTracker(), newSchedulerJoin(make(chan struct{})), testBounds(time.Second, time.Second, 100*time.Millisecond), logger)
+	err := shutdown(&http.Server{ReadHeaderTimeout: time.Second}, newRequestTracker(), newSchedulerJoin(make(chan struct{})), nil, testBounds(time.Second, time.Second, 100*time.Millisecond), logger)
 	if err != nil {
 		t.Errorf("shutdown() = %v, want nil (the HTTP side drained)", err)
 	}
@@ -256,7 +256,7 @@ func TestShutdownEndsARequestStillRunningAtTheDrainDeadline(t *testing.T) {
 	close(done)
 
 	start := time.Now()
-	err := shutdown(ts.Config, requests, newSchedulerJoin(done), testBounds(50*time.Millisecond, time.Second, time.Second), logger)
+	err := shutdown(ts.Config, requests, newSchedulerJoin(done), nil, testBounds(50*time.Millisecond, time.Second, time.Second), logger)
 	dbClosed.Store(true) // what the deferred sqlDB.Close stands for
 
 	if err != nil {
@@ -314,7 +314,7 @@ func TestShutdownGivesUpOnAHandlerThatIgnoresItsContext(t *testing.T) {
 	}()
 
 	start := time.Now()
-	err := shutdown(ts.Config, requests, newSchedulerJoin(done), testBounds(50*time.Millisecond, 100*time.Millisecond, 5*time.Second), logger)
+	err := shutdown(ts.Config, requests, newSchedulerJoin(done), nil, testBounds(50*time.Millisecond, 100*time.Millisecond, 5*time.Second), logger)
 	if !errors.Is(err, errHandlersOutlivedShutdown) {
 		t.Errorf("shutdown() = %v, want errHandlersOutlivedShutdown", err)
 	}
@@ -347,7 +347,7 @@ func TestShutdownWaitsForARequestThatFinishesInsideTheDrain(t *testing.T) {
 	done := make(chan struct{})
 	close(done)
 
-	if err := shutdown(ts.Config, requests, newSchedulerJoin(done), testBounds(5*time.Second, time.Second, time.Second), logger); err != nil {
+	if err := shutdown(ts.Config, requests, newSchedulerJoin(done), nil, testBounds(5*time.Second, time.Second, time.Second), logger); err != nil {
 		t.Errorf("shutdown() = %v, want nil", err)
 	}
 	if !finished.Load() {
@@ -477,5 +477,54 @@ func TestShutdownBudgetFitsTheComposeGracePeriod(t *testing.T) {
 	}
 	if got := httpShutdownTimeout + handlerShutdownTimeout + schedulerShutdownTimeout; got > gracePeriod-5*time.Second {
 		t.Errorf("shutdown budget %v leaves under 5s of docker's %v stop_grace_period", got, gracePeriod)
+	}
+}
+
+// TestShutdownWaitsForAnAlertMailInFlight: a restore's tripwire mail is detached
+// from the request (internal/alerts), so a SIGTERM right after a restore must not
+// close the database under it. It is waited for inside the scheduler's bound.
+func TestShutdownWaitsForAnAlertMailInFlight(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	done := make(chan struct{})
+	close(done)
+
+	var sent atomic.Bool
+	alertsWait := func() {
+		time.Sleep(100 * time.Millisecond)
+		sent.Store(true)
+	}
+	if err := shutdown(&http.Server{ReadHeaderTimeout: time.Second}, newRequestTracker(), newSchedulerJoin(done), alertsWait, testBounds(time.Second, time.Second, 5*time.Second), logger); err != nil {
+		t.Fatalf("shutdown() = %v, want nil", err)
+	}
+	if !sent.Load() {
+		t.Error("shutdown returned before the alert mail in flight finished")
+	}
+	if strings.Contains(logs.String(), "level=ERROR") {
+		t.Errorf("clean shutdown logged an error: %s", logs.String())
+	}
+}
+
+// TestShutdownGivesUpOnAStuckAlertMailAndSaysSo: a relay that hangs cannot hold
+// the process past the bound; the cost is one error line.
+func TestShutdownGivesUpOnAStuckAlertMailAndSaysSo(t *testing.T) {
+	t.Parallel()
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	done := make(chan struct{})
+	close(done)
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+
+	start := time.Now()
+	if err := shutdown(&http.Server{ReadHeaderTimeout: time.Second}, newRequestTracker(), newSchedulerJoin(done), func() { <-block }, testBounds(time.Second, time.Second, 100*time.Millisecond), logger); err != nil {
+		t.Errorf("shutdown() = %v, want nil", err)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Errorf("shutdown took %v, want about the 100ms bound", elapsed)
+	}
+	if !strings.Contains(logs.String(), "an alert mail was still sending at shutdown") {
+		t.Errorf("log = %q, want an error naming the alert mail", logs.String())
 	}
 }
