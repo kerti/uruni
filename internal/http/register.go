@@ -24,6 +24,15 @@ type userResponse struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
+// currentUserResponse is the signed-in user as GET /api/user and
+// POST /api/user/email answer: a userResponse plus whether this instance sends
+// mail. Behind the session gate only; login and register answer a plain
+// userResponse, and GET /api/session (public) never carries the flag.
+type currentUserResponse struct {
+	userResponse
+	MailEnabled bool `json:"mail_enabled"`
+}
+
 func toUserResponse(u store.User) userResponse {
 	return userResponse{ID: u.ID, Email: u.Email, CreatedAt: u.CreatedAt}
 }

@@ -90,6 +90,20 @@ func serveContext(parent context.Context) error {
 		return err
 	}
 
+	// Mail (ADR-058): config.Load judged the settings, so a host with no port or
+	// sender has already refused this boot. The demo never sends mail, whatever
+	// else is set. Nothing sends yet: the alerts and backups by mail take the
+	// mailer from here. Never log the settings beyond whether mail is on.
+	mailCfg := cfg.Mail
+	if cfg.Demo {
+		mailCfg = config.Mail{}
+	}
+	mailer, err := newMailer(mailCfg)
+	if err != nil {
+		return fmt.Errorf("mail: %w", err)
+	}
+	_ = mailer
+
 	// The one boot-time filesystem check config.Load (a pure environment parse)
 	// does not make: only `serve` writes a receipt, so only it needs the volume
 	// present and writable (#153).
@@ -122,6 +136,9 @@ func serveContext(parent context.Context) error {
 	// (ADR-022); internal/http's request logging and error mappers use it
 	// (ADR-021).
 	logger := newLogger(cfg, os.Stderr)
+	// Whether mail is on and nothing else: host, sender, user and password are
+	// the operator's.
+	logger.Info("mail", "enabled", mailCfg.Enabled)
 
 	// Load accepts http on purpose (local dev, a LAN-only box), so the cost is
 	// said once at boot instead: the base URL, not the request, decides the
@@ -233,7 +250,7 @@ func serveContext(parent context.Context) error {
 			Assets: assets, Build: uruniHTTP.Build{Version: version, Commit: buildCommit()},
 			Ledger: l, Queries: q, DB: sqlDB, DBFileCheck: dbFile.Check, Logger: logger,
 			Auth: au, BaseURL: cfg.BaseURL, UploadsDir: cfg.UploadsDir, BackupDir: cfg.BackupDir, TrustedProxies: cfg.TrustedProxies, Demo: demoLogin,
-			OffsiteDir: offsite.DirFor(cfg.DBPath), Offsite: uploader, Backups: presses,
+			OffsiteDir: offsite.DirFor(cfg.DBPath), Offsite: uploader, Backups: presses, MailEnabled: mailCfg.Enabled,
 		}))
 
 	errc := make(chan error, 1)

@@ -111,6 +111,11 @@ type Deps struct {
 	// Backups is how "Cadangkan sekarang" reaches the scheduler's goroutine (ADR-056).
 	// nil is no scheduler: the press answers an error.
 	Backups BackupPresser
+
+	// MailEnabled is whether this instance relays mail (Config.MailEnabled, off in
+	// the demo): GET /api/user tells the signed-in client so, and /api/session
+	// never does (ADR-058).
+	MailEnabled bool
 }
 
 // New builds the router over the embedded SPA assets.
@@ -180,6 +185,7 @@ func New(d Deps) http.Handler {
 		offsiteMu:       newCtxLock(),
 		offsiteRunner:   d.Offsite,
 		presses:         d.Backups,
+		mailEnabled:     d.MailEnabled,
 	}
 	if a.offsiteStore == nil {
 		a.offsiteStore = newOffsiteClient

@@ -1,5 +1,6 @@
 {
   "created_at": 1789444800,
   "email": "treasurer@example.org",
-  "id": 1
+  "id": 1,
+  "mail_enabled": false
 }

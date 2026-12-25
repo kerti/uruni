@@ -36,7 +36,7 @@ import type { DuesRate, DuesTierWithRates } from '@/lib/duesTiers'
 import type { Fund, SetupResult } from '@/lib/fund'
 import { type Transaction, listTransactions } from '@/lib/transactions'
 import type { TransactionSummary } from '@/lib/transactions'
-import type { AuthUser, SessionStatus } from '@/lib/auth'
+import type { CurrentUser, SessionStatus } from '@/lib/auth'
 import type { AccountBalance, Balances, PurposeBalance } from '@/lib/balances'
 import type { DuesGrid, DuesGridMember, DuesPaymentHistoryRow, DuesStatusRow, DuesWaiver, OutstandingDuesPeriod } from '@/lib/dues'
 import type {
@@ -259,7 +259,7 @@ const duesPaymentKeys: Keys<DuesPaymentHistoryRow> = {
 }
 const transferKeys: Keys<Transfer> = { id: true, kind: true, created_at: true }
 const sessionKeys: Keys<SessionStatus> = { authenticated: true, has_account: true, demo_email: true, demo_password: true }
-const userKeys: Keys<AuthUser> = { id: true, email: true, created_at: true }
+const userKeys: Keys<CurrentUser> = { id: true, email: true, created_at: true, mail_enabled: true }
 
 // tsc: every sample carries every key its interface requires.
 void (fundSample satisfies Has<Fund>)
@@ -294,7 +294,7 @@ void (outstandingSample satisfies Has<OutstandingDuesPeriod>[])
 void (duesPaymentsSample.dues_payments satisfies Has<DuesPaymentHistoryRow>[])
 void (transferSample satisfies Has<Transfer>)
 void (sessionSample satisfies Has<SessionStatus>)
-void (userSample satisfies Has<AuthUser>)
+void (userSample satisfies Has<CurrentUser>)
 
 describe('the wire samples carry no key their interface does not declare', () => {
   const cases: [string, readonly object[], Keys<object>][] = [
@@ -331,7 +331,7 @@ describe('the wire samples carry no key their interface does not declare', () =>
     ['DuesPaymentHistoryRow', duesPaymentsSample.dues_payments, duesPaymentKeys],
     ['Transfer', [transferSample], transferKeys],
     ['SessionStatus', [sessionSample], sessionKeys],
-    ['AuthUser', [userSample], userKeys],
+    ['CurrentUser', [userSample], userKeys],
   ]
   it.each(cases)('%s', (what, items, declared) => expectDeclared(items, declared, what))
 

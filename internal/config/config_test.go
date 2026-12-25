@@ -21,6 +21,8 @@ func env(t *testing.T, overrides map[string]string) {
 	for _, name := range []string{
 		"URUNI_DB", "PORT", "URUNI_BASE_URL", "URUNI_UPLOADS_DIR", "URUNI_BACKUP_DIR",
 		"URUNI_LOG_LEVEL", "URUNI_LOG_FORMAT", "URUNI_TRUSTED_PROXIES", "URUNI_DEMO", "URUNI_SCHEDULE_MINUTE",
+		"URUNI_SMTP_HOST", "URUNI_SMTP_PORT", "URUNI_SMTP_USERNAME", "URUNI_SMTP_PASSWORD", "URUNI_EMAIL_FROM_ADDRESS",
+		"URUNI_MAIL_SEND_NOW_GAP_MINUTES", "URUNI_MAIL_MAX_ATTACHMENT_MB",
 	} {
 		t.Setenv(name, "")
 	}
@@ -101,6 +103,7 @@ func TestLoadReadsEveryVariable(t *testing.T) {
 		LogFormat:      LogFormatJSON,
 		TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")},
 		ScheduleMinute: 25,
+		Mail:           Mail{MaxAttachmentBytes: DefaultMailMaxAttachmentMB * bytesPerMB, SendNowGap: DefaultMailSendNowGap},
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load() = %+v, want %+v", cfg, want)
@@ -160,17 +163,6 @@ func TestLoadRefusesAnUnconfiguredBaseURL(t *testing.T) {
 		if !strings.Contains(err.Error(), "URUNI_BASE_URL") {
 			t.Errorf("Load() = %q, want it to name URUNI_BASE_URL", err)
 		}
-	}
-}
-
-// #327: emailed backups were cut (ADR-012), so SMTP_URL is not a variable. An
-// operator still setting one, even malformed, boots normally.
-func TestLoadIgnoresSMTPURL(t *testing.T) {
-	env(t, map[string]string{"URUNI_BASE_URL": testBaseURL})
-	t.Setenv("SMTP_URL", "not a url %zz")
-
-	if _, err := Load(); err != nil {
-		t.Fatalf("Load() = %v, want nil", err)
 	}
 }
 

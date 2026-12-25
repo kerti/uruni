@@ -43,14 +43,20 @@ type changePasswordRequest struct {
 
 // getUser is GET /api/user: the signed-in login, for Pengaturan's card. It is
 // behind the session gate, so the address is shown to the treasurer and to no
-// one else; GET /api/session stays free of it (ADR-030).
+// one else; GET /api/session stays free of it (ADR-030), and of mail_enabled
+// (ADR-058): the public probe must not say whether the instance relays mail.
 func (a *api) getUser(w http.ResponseWriter, r *http.Request) {
 	user, err := a.queries.GetUserByID(r.Context(), a.sessionManager.GetInt64(r.Context(), sessionKeyUserID))
 	if err != nil {
 		writeError(w, a.log(r), err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toUserResponse(user))
+	writeJSON(w, http.StatusOK, a.toCurrentUserResponse(user))
+}
+
+// toCurrentUserResponse adds the instance-wide mail flag to the user's row.
+func (a *api) toCurrentUserResponse(u store.User) currentUserResponse {
+	return currentUserResponse{userResponse: toUserResponse(u), MailEnabled: a.mailEnabled}
 }
 
 // changeEmail is POST /api/user/email: 200 and the updated user, or the errors
@@ -64,7 +70,7 @@ func (a *api) changeEmail(w http.ResponseWriter, r *http.Request) {
 		return a.auth.ChangeEmail(r.Context(), userID, req.CurrentPassword, req.Email, keep)
 	})
 	if ok {
-		writeJSON(w, http.StatusOK, toUserResponse(user))
+		writeJSON(w, http.StatusOK, a.toCurrentUserResponse(user))
 	}
 }
 
