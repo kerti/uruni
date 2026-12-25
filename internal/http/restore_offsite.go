@@ -29,6 +29,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/kerti/uruni/internal/alerts"
 	"github.com/kerti/uruni/internal/backup"
 	"github.com/kerti/uruni/internal/offsite"
 )
@@ -242,7 +243,7 @@ func (a *api) inspectOffsiteBackup(w http.ResponseWriter, r *http.Request) {
 		a.writeEncryptedRestoreError(w, r, err, usedTyped)
 		return
 	}
-	if !a.inspectParsed(w, r, parsed, "offsite") {
+	if !a.inspectParsed(w, r, parsed, "offsite", fromDump(chi.URLParam(r, "name"))) {
 		_ = os.Remove(parsed.StagingPath)
 	}
 }
@@ -274,7 +275,7 @@ func (a *api) inspectAgeUpload(w http.ResponseWriter, r *http.Request, src io.Re
 		a.writeEncryptedRestoreError(w, r, err, true)
 		return
 	}
-	if !a.inspectParsed(w, r, parsed, "age_upload") {
+	if !a.inspectParsed(w, r, parsed, "age_upload", restoreFrom{Kind: alerts.KindUpload}) {
 		_ = os.Remove(parsed.StagingPath)
 	}
 }

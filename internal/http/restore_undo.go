@@ -67,7 +67,7 @@ func (a *api) undoRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.securityEvent(r, slog.LevelInfo, "restore_undo_requested")
-	a.finishRestore(w, r, parsed)
+	a.finishRestore(w, r, parsed, restoreNote{undoOf: offer.RestoredAt})
 }
 
 // stageStoredDump copies the dump at full into a fresh staging file and parses it,

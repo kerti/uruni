@@ -59,7 +59,8 @@ type OffsiteFailure struct {
 // OffsiteStatus is the uploader's whole state, in memory, no file (ADR-053,
 // "Status is a line and two /healthz fields"): everything in it is derivable
 // from the bucket's listing, which every run refills, so a restart blanks it for
-// the few seconds until the boot listing (ListAtBoot) finishes.
+// the few seconds until the boot listing (ListAtBoot) finishes. The one exception
+// is when a run of failures began, which the streak file keeps (streak.go).
 type OffsiteStatus struct {
 	// Running is true while a run is in progress.
 	Running bool
@@ -95,6 +96,26 @@ type UploaderConfig struct {
 	Logger   *slog.Logger
 	// Now defaults to time.Now.
 	Now func() time.Time
+	// Notify is told when the off-site failure streak has lasted long enough to alert
+	// about, and when an alerted streak ends (ADR-058 section 3). nil sends nothing; the
+	// streak file (SettingsDir) is kept either way. It is called on the uploader's own
+	// goroutine, outside the status lock, so a slow relay holds up the next run and
+	// nothing else.
+	Notify OffsiteNotifier
+}
+
+// OffsiteNotifier is what the uploader needs of the alert mails (internal/alerts).
+type OffsiteNotifier interface {
+	// OffsiteFailing sends the alert for a streak that began at since, naming the
+	// failure category, and reports whether at least one recipient's send was accepted
+	// (M3: only then does the streak count as alerted). With mail off, or no one to tell,
+	// it is false.
+	OffsiteFailing(ctx context.Context, since time.Time, category string) bool
+	// OffsiteRecovered sends the recovery mail for a streak that ended at at, and reports
+	// whether it is done with: true once a recipient's send was accepted or there is no
+	// one to tell, false with mail off or every send refused, so the next good run tries
+	// again (M3, applied to the recovery mail by the maintainer on #1013).
+	OffsiteRecovered(ctx context.Context, at time.Time) bool
 }
 
 // Uploader copies every scheduled and manual dump the bucket lacks to the bucket,
@@ -152,6 +173,11 @@ type Uploader struct {
 	// does not write what it learned about the old destination into the new state.
 	fingerprint string
 	epoch       int
+
+	// streakMu orders every read-modify-write of the streak file against a Remove's
+	// delete: both take it, and a write re-checks the epoch under it, so a run that
+	// began before a Remove can never put the file back after it.
+	streakMu sync.Mutex
 }
 
 func (u *Uploader) currentFingerprint() string {
@@ -266,6 +292,9 @@ func (u *Uploader) PressRequested(id int) {
 func (u *Uploader) SettingsChanged(s offsite.Settings) {
 	u.adopt(destinationFingerprint(s))
 	if !s.HasDestination() {
+		// Remove ends the streak with no mail (M2): there is no destination to have
+		// been failing. A change of destination, key or passphrase does not come here.
+		u.endStreak()
 		return
 	}
 	// Maintainer's ruling, 2026-12-25 (#1007): a save keeps starting a full run at
@@ -408,6 +437,13 @@ type runResult struct {
 	epoch    int
 	err      error
 	category offsite.Category
+	// noDestination is set when the settings file holds no destination at all: the
+	// failure streak, if one is on disk, has nothing left to be about.
+	noDestination bool
+	// streakSince is the saved streak's start for a failed run, so the status line says
+	// when the failures began and not when this process last saw one (M4). Zero when
+	// there is no streak file to read (no SettingsDir, or it could not be written).
+	streakSince time.Time
 }
 
 // runOnce is one run. Whatever happens in it, a press it was to answer is answered
@@ -419,6 +455,16 @@ type runResult struct {
 // nothing, and it never answers a press or touches the press's bookkeeping, so
 // the full run the press's own tick signals still finds everything as it was.
 func (u *Uploader) runOnce(ctx context.Context, listOnly bool) {
+	res, finished := u.runRecorded(ctx, listOnly)
+	if finished {
+		// Outside u.mu and after a waiting press was answered: a mail waits on a relay.
+		u.afterRun(ctx, res, listOnly)
+	}
+}
+
+// runRecorded is the run itself, up to and including recording it in the status. It
+// reports what the run found, and whether it finished (a panic does not return).
+func (u *Uploader) runRecorded(ctx context.Context, listOnly bool) (runResult, bool) {
 	u.mu.Lock()
 	u.running = true
 	// Only a full run that starts after the press's own tick has ended answers it.
@@ -445,7 +491,9 @@ func (u *Uploader) runOnce(ctx context.Context, listOnly bool) {
 		}
 	}()
 	res = u.catchUp(ctx, listOnly)
+	res.streakSince = u.noteFailure(res)
 	finished = true
+	return res, true
 }
 
 // record applies a finished run to the status, with u.mu held. answer is true when
@@ -468,7 +516,13 @@ func (u *Uploader) record(res runResult, answer bool, tickWrote bool, tickErr er
 	}
 	if res.err != nil {
 		if u.failure == nil {
-			u.failure = &OffsiteFailure{Since: now}
+			// The streak's saved start when there is one (M4): a restart, or a change of
+			// destination, does not make the failures begin again.
+			since := now
+			if !res.streakSince.IsZero() {
+				since = res.streakSince
+			}
+			u.failure = &OffsiteFailure{Since: since}
 		}
 		u.failure.Category, u.failure.At = string(res.category), now
 	} else {
@@ -517,7 +571,7 @@ func (u *Uploader) catchUp(ctx context.Context, listOnly bool) runResult {
 		log.Warn("off-site settings could not be read, so nothing was uploaded", "error", err)
 		return runResult{err: err, category: offsite.CategoryOther, epoch: u.adopt(u.currentFingerprint())}
 	case !s.HasDestination() || s.KeyGeneration < 1:
-		return runResult{off: true, epoch: u.adopt("")}
+		return runResult{off: true, noDestination: !s.HasDestination(), epoch: u.adopt("")}
 	}
 	// What this run learns is about the destination the settings name now.
 	res := runResult{generation: s.KeyGeneration, epoch: u.adopt(destinationFingerprint(s))}
@@ -742,4 +796,149 @@ func NewestUploadableDump(dir string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return local[0].When, true
+}
+
+// currentEpoch is the destination epoch as it stands now.
+func (u *Uploader) currentEpoch() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.epoch
+}
+
+// live reports whether a run's findings are still about the saved destination: not
+// interrupted, not off, and no change of destination since it began.
+func (u *Uploader) live(res runResult) bool {
+	return !res.interrupted && !res.off && res.epoch == u.currentEpoch()
+}
+
+// noteFailure is the first half of the streak, run for every finished run before the
+// status records it: a failed run makes sure the streak is on disk and returns its
+// start; a run that found no destination at all drops the streak. It reads and writes
+// only the streak file, so it holds no status lock. A streak that cannot be written
+// is logged and the run goes on with the in-memory failure alone, as before: a
+// backup run is never failed by its own bookkeeping.
+func (u *Uploader) noteFailure(res runResult) time.Time {
+	dir := u.cfg.SettingsDir
+	if dir == "" {
+		return time.Time{}
+	}
+	if res.noDestination && !res.interrupted && res.epoch == u.currentEpoch() {
+		u.endStreak()
+		return time.Time{}
+	}
+	if res.err == nil || !u.live(res) {
+		return time.Time{}
+	}
+	u.streakMu.Lock()
+	defer u.streakMu.Unlock()
+	if res.epoch != u.currentEpoch() {
+		return time.Time{}
+	}
+	s, ok, err := LoadStreak(dir)
+	if err != nil {
+		u.cfg.Logger.Warn("the off-site failure streak could not be read", "error", err)
+		return time.Time{}
+	}
+	// A streak whose recovery mail is still owed is over: a failure now starts a new
+	// one, and the unannounced recovery is dropped, since it is no longer true.
+	if ok && s.RecoveredAt.IsZero() {
+		return s.Since
+	}
+	s = Streak{Since: u.cfg.Now().UTC().Truncate(time.Second)}
+	if err := SaveStreak(dir, s); err != nil {
+		u.cfg.Logger.Warn("the off-site failure streak could not be saved", "error", err)
+		return time.Time{}
+	}
+	return s.Since
+}
+
+// endStreak removes the streak file with no mail: Remove, or a settings file that
+// holds no destination (M2). Safe with no SettingsDir.
+func (u *Uploader) endStreak() {
+	dir := u.cfg.SettingsDir
+	if dir == "" {
+		return
+	}
+	u.streakMu.Lock()
+	defer u.streakMu.Unlock()
+	if err := RemoveStreak(dir); err != nil {
+		u.cfg.Logger.Warn("the off-site failure streak could not be removed", "error", err)
+	}
+}
+
+// afterRun is the second half of the streak, once the status has recorded the run:
+// the alert for a streak that has lasted long enough, and the recovery mail for an
+// alerted one that has ended. listOnly is the boot's listing, which uploads nothing
+// and so never ends a streak (it can only start or extend one, through noteFailure).
+//
+// The alert goes once per streak: the saved mark moves only when a recipient's send
+// was accepted, so a pass that finds no one to tell, or a relay that refuses, tries
+// again at the next one (M3). With no Notify, or mail off (the notifier says false),
+// nothing is sent and the mark stays: a streak that crossed the line while mail was
+// off alerts at the first failing run once mail is on, if it is still failing.
+func (u *Uploader) afterRun(ctx context.Context, res runResult, listOnly bool) {
+	dir := u.cfg.SettingsDir
+	if dir == "" || !u.live(res) {
+		return
+	}
+	now := u.cfg.Now()
+	switch {
+	case res.err != nil:
+		s, ok, err := LoadStreak(dir)
+		if err != nil || !ok || s.Alerted || !s.RecoveredAt.IsZero() || now.Sub(s.Since) < OffsiteAlertAfter || u.cfg.Notify == nil {
+			return
+		}
+		if !u.cfg.Notify.OffsiteFailing(ctx, s.Since, string(res.category)) {
+			return
+		}
+		u.markAlerted(res, s)
+	case !listOnly:
+		s, ok, err := LoadStreak(dir)
+		if err != nil || !ok {
+			return
+		}
+		// The recovery mail is owed only for an alerted streak, and is retried until it
+		// is done with: the streak's file stays, marked recovered at the first good run,
+		// and the instant the mail names is that first one, not the retry's.
+		if s.Alerted {
+			if s.RecoveredAt.IsZero() {
+				s.RecoveredAt = now.UTC().Truncate(time.Second)
+			}
+			if u.cfg.Notify == nil || !u.cfg.Notify.OffsiteRecovered(ctx, s.RecoveredAt) {
+				u.saveIfCurrent(res, s)
+				return
+			}
+		}
+		u.streakMu.Lock()
+		defer u.streakMu.Unlock()
+		if res.epoch != u.currentEpoch() {
+			return
+		}
+		if err := RemoveStreak(dir); err != nil {
+			u.cfg.Logger.Warn("the off-site failure streak could not be removed", "error", err)
+		}
+	}
+}
+
+// markAlerted saves the streak as alerted, unless the destination was removed or
+// replaced meanwhile (a Remove ended it).
+func (u *Uploader) markAlerted(res runResult, s Streak) {
+	s.Alerted = true
+	u.saveIfCurrent(res, s)
+}
+
+// saveIfCurrent writes s over the saved streak, unless the destination was removed or
+// replaced meanwhile (a Remove ended it) or the file is gone.
+func (u *Uploader) saveIfCurrent(res runResult, s Streak) {
+	u.streakMu.Lock()
+	defer u.streakMu.Unlock()
+	if res.epoch != u.currentEpoch() {
+		return
+	}
+	if _, ok, _ := LoadStreak(u.cfg.SettingsDir); !ok {
+		return
+	}
+	if err := SaveStreak(u.cfg.SettingsDir, s); err != nil {
+		u.cfg.Logger.Warn("the off-site failure streak could not be saved", "error", err)
+	}
 }

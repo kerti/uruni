@@ -409,6 +409,11 @@ type Querier interface {
 	// counts in. Every list of locations reads this one order. id only breaks a
 	// tie between identical names.
 	ListAccountsByFund(ctx context.Context, fundID int64) ([]Account, error)
+	// Who an alert goes to (ADR-058 section 3): every login with the address it signs
+	// in with, and its alerts switch (a login with no row has the default, on). The
+	// restore alerts ignore the switch; only the off-site-failing alert and its recovery
+	// read it. The password hash is not selected: a mail never needs it.
+	ListAlertRecipients(ctx context.Context) ([]ListAlertRecipientsRow, error)
 	// Every row of the dues payments a list page shows, for the group items of
 	// GET /api/transactions (ADR-048): the payments' own dues rows AND the reversal
 	// rows that undo them, each tagged with the payment it belongs to

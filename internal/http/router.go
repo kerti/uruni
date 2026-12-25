@@ -23,6 +23,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/kerti/uruni"
+	"github.com/kerti/uruni/internal/alerts"
 	"github.com/kerti/uruni/internal/auth"
 	"github.com/kerti/uruni/internal/backup"
 	"github.com/kerti/uruni/internal/ledger"
@@ -116,6 +117,11 @@ type Deps struct {
 	// the demo): GET /api/user tells the signed-in client so, and /api/session
 	// never does (ADR-058).
 	MailEnabled bool
+
+	// Alerts sends the restore alerts (ADR-058 section 3). nil sends none: a test
+	// with no mail, and an instance with mail off wired through alerts.New with
+	// Enabled false, behave the same.
+	Alerts *alerts.Alerter
 }
 
 // New builds the router over the embedded SPA assets.
@@ -186,6 +192,7 @@ func New(d Deps) http.Handler {
 		offsiteRunner:   d.Offsite,
 		presses:         d.Backups,
 		mailEnabled:     d.MailEnabled,
+		alerts:          d.Alerts,
 	}
 	if a.offsiteStore == nil {
 		a.offsiteStore = newOffsiteClient

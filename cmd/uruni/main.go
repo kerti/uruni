@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/kerti/uruni"
+	"github.com/kerti/uruni/internal/alerts"
 	"github.com/kerti/uruni/internal/auth"
 	"github.com/kerti/uruni/internal/backup"
 	"github.com/kerti/uruni/internal/config"
@@ -92,8 +93,8 @@ func serveContext(parent context.Context) error {
 
 	// Mail (ADR-058): config.Load judged the settings, so a host with no port or
 	// sender has already refused this boot. The demo never sends mail, whatever
-	// else is set. Nothing sends yet: the alerts and backups by mail take the
-	// mailer from here. Never log the settings beyond whether mail is on.
+	// else is set. The alerts (internal/alerts) send through it; backups by mail
+	// will. Never log the settings beyond whether mail is on.
 	mailCfg := cfg.Mail
 	if cfg.Demo {
 		mailCfg = config.Mail{}
@@ -102,7 +103,6 @@ func serveContext(parent context.Context) error {
 	if err != nil {
 		return fmt.Errorf("mail: %w", err)
 	}
-	_ = mailer
 
 	// The one boot-time filesystem check config.Load (a pure environment parse)
 	// does not make: only `serve` writes a receipt, so only it needs the volume
@@ -168,6 +168,10 @@ func serveContext(parent context.Context) error {
 	l := ledger.New(sqlDB)
 	au := auth.New(sqlDB)
 
+	// The four alert mails (ADR-058 section 3). With mail off every method is a no-op,
+	// so the restore routes and the uploader hold it either way.
+	alerter := alerts.New(alerts.Config{Mailer: mailer, Enabled: mailCfg.Enabled, Queries: q, BaseURL: cfg.BaseURL, Logger: logger})
+
 	// URUNI_DEMO (ADR-045): the project's public demo. Seeds an empty database,
 	// and refuses to boot over anyone's real data. Before the boot dump and the
 	// listener, so the server never answers on a half-seeded demo.
@@ -215,7 +219,7 @@ func serveContext(parent context.Context) error {
 	// handler waits for how the press's tick ended and never writes a dump itself.
 	presses := backup.NewPresses()
 	uploader := backup.NewUploader(backup.UploaderConfig{
-		BackupDir: cfg.BackupDir, SettingsDir: offsite.DirFor(cfg.DBPath), Logger: logger,
+		BackupDir: cfg.BackupDir, SettingsDir: offsite.DirFor(cfg.DBPath), Logger: logger, Notify: alerter,
 	})
 	uploader.ListAtBoot()
 	schedulerDone := make(chan struct{})
@@ -250,7 +254,7 @@ func serveContext(parent context.Context) error {
 			Assets: assets, Build: uruniHTTP.Build{Version: version, Commit: buildCommit()},
 			Ledger: l, Queries: q, DB: sqlDB, DBFileCheck: dbFile.Check, Logger: logger,
 			Auth: au, BaseURL: cfg.BaseURL, UploadsDir: cfg.UploadsDir, BackupDir: cfg.BackupDir, TrustedProxies: cfg.TrustedProxies, Demo: demoLogin,
-			OffsiteDir: offsite.DirFor(cfg.DBPath), Offsite: uploader, Backups: presses, MailEnabled: mailCfg.Enabled,
+			OffsiteDir: offsite.DirFor(cfg.DBPath), Offsite: uploader, Backups: presses, MailEnabled: mailCfg.Enabled, Alerts: alerter,
 		}))
 
 	errc := make(chan error, 1)
@@ -283,7 +287,7 @@ func serveContext(parent context.Context) error {
 		return err
 	case <-ctx.Done():
 		logger.Info("shutting down")
-		return shutdown(srv, requests, scheduler, bounds, logger)
+		return shutdown(srv, requests, scheduler, alerter.Wait, bounds, logger)
 	case <-uptimeLimit:
 		// The same graceful path a SIGTERM takes, and a nil return, so the process
 		// exits 0: Fly reads that as a stop and the next visitor starts a fresh
@@ -291,7 +295,7 @@ func serveContext(parent context.Context) error {
 		// before shutdown waits on it.
 		logger.Info("demo uptime limit reached, shutting down so the next start is a fresh demo", "uptime_limit", demoMaxUptime.String())
 		stop()
-		return shutdown(srv, requests, scheduler, bounds, logger)
+		return shutdown(srv, requests, scheduler, alerter.Wait, bounds, logger)
 	}
 }
 
@@ -382,7 +386,7 @@ var errHandlersOutlivedShutdown = errors.New("requests still running at shutdown
 // the container SIGKILLed mid-close, so shutdown logs it, carries on to the
 // scheduler, lets the caller close the database under that handler, and the
 // non-zero exit tells the operator a request was cut off.
-func shutdown(srv *http.Server, requests *requestTracker, scheduler *schedulerJoin, bounds shutdownBounds, logger *slog.Logger) error {
+func shutdown(srv *http.Server, requests *requestTracker, scheduler *schedulerJoin, alertsWait func(), bounds shutdownBounds, logger *slog.Logger) error {
 	httpCtx, cancel := context.WithTimeout(context.Background(), bounds.drain)
 	defer cancel()
 	if err := srv.Shutdown(httpCtx); err != nil {
@@ -397,8 +401,24 @@ func shutdown(srv *http.Server, requests *requestTracker, scheduler *schedulerJo
 		result = errHandlersOutlivedShutdown
 	}
 
+	// The alert mails a restore or an undo detached (ADR-058 section 3, the
+	// tripwire) need the database and the relay, so they are waited for here,
+	// alongside the scheduler and inside its bound: the handlers have returned, so
+	// no new one can start, and the budget above does not grow. One still sending
+	// at the end of the bound is logged, not waited for past docker's grace.
+	alertsDone := make(chan struct{})
+	go func() {
+		if alertsWait != nil {
+			alertsWait()
+		}
+		close(alertsDone)
+	}()
+	start := time.Now()
 	if !scheduler.wait(bounds.scheduler) {
 		logger.Error("backup scheduler still running at shutdown, closing the database anyway", "timeout", bounds.scheduler.String())
+	}
+	if !waitFor(alertsDone, max(bounds.scheduler-time.Since(start), 0)) {
+		logger.Error("an alert mail was still sending at shutdown and may not have gone out", "timeout", bounds.scheduler.String())
 	}
 	return result
 }
