@@ -567,6 +567,27 @@ func TestClearingThePassphraseIsRefusedWhileBackupsByMailAreOn(t *testing.T) {
 	}
 }
 
+// TestClearingThePassphraseIgnoresMailChoicesWhileMailIsOff is L6 on #1012: with
+// SMTP off the mail settings answer mail_not_enabled and cannot be turned off, so a
+// daily or weekly choice left from when mail was on must not hold the passphrase.
+func TestClearingThePassphraseIgnoresMailChoicesWhileMailIsOff(t *testing.T) {
+	t.Parallel()
+	f := newMailFixture(t, false)
+	f.setPassphrase(ofPassphrase)
+	if _, err := f.db.Exec(`INSERT INTO user_mail_settings (user_id, backup_alerts, backups_by_mail) SELECT id, 1, 'weekly' FROM "user"`); err != nil {
+		t.Fatal(err)
+	}
+	if rec := f.putMail(true, "off", ""); rec.Code != http.StatusConflict || decodeError(t, rec).Code != "mail_not_enabled" {
+		t.Fatalf("turning it off with mail off = %d %s, want 409 mail_not_enabled (the dead end L6 is about)", rec.Code, rec.Body.String())
+	}
+	if rec := f.clearPassphrase(ofPassword); rec.Code != http.StatusNoContent {
+		t.Fatalf("clear with mail off and a stale weekly choice = %d %s, want 204", rec.Code, rec.Body.String())
+	}
+	if got := f.stored(); got.Passphrase != "" {
+		t.Errorf("passphrase after the clear = %q, want none", got.Passphrase)
+	}
+}
+
 // TestWireSampleMailSettings pins GET /api/user/mail's body, marks and all, as the
 // web app's sample (web/src/test/wire/mail-settings.json). It sits beside
 // TestWireSamples: that fund is built on an instance with mail off.
