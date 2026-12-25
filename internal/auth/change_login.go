@@ -47,6 +47,16 @@ func (a *Auth) ChangeEmail(ctx context.Context, userID int64, currentPassword, n
 		if err != nil {
 			return fmt.Errorf("updating email: %w", err)
 		}
+		// What was mailed to the old address, and how a send to it failed, mean
+		// nothing for the new one (ADR-058, L5 on #1012): the user's last-mailed marks
+		// and last failure are forgotten, in this transaction so the address and the
+		// marks never disagree. It writes the mail table only, never "user" beyond the
+		// address itself. It clears on every successful write, a resubmitted address
+		// included, rather than comparing against a copy read before the transaction:
+		// the cost is one more mail to the same mailbox, and the settings stay.
+		if err := q.ClearUserMailMarks(ctx, userID); err != nil {
+			return fmt.Errorf("clearing mail marks: %w", err)
+		}
 		if err := q.DeleteOtherSessions(ctx, keepSession); err != nil {
 			return fmt.Errorf("signing out other sessions: %w", err)
 		}

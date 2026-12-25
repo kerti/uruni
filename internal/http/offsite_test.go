@@ -3,6 +3,7 @@ package http
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -173,6 +174,8 @@ type offsiteFixture struct {
 	backupDir string
 	// saveFile, when set, is the settings writer the router uses.
 	saveFile func(dir string, s offsite.Settings) error
+	// db is the database the router runs on, for tests that read or seed a table directly.
+	db *sql.DB
 }
 
 func newOffsiteFixture(t *testing.T, demo bool) *offsiteFixture {
@@ -180,12 +183,23 @@ func newOffsiteFixture(t *testing.T, demo bool) *offsiteFixture {
 }
 
 func newOffsiteFixtureWith(t *testing.T, demo bool, saveFile func(dir string, s offsite.Settings) error) *offsiteFixture {
+	return newOffsiteFixtureOpts(t, demo, false, saveFile)
+}
+
+// newMailFixture is the off-site fixture on an instance that sends mail (or not): the
+// mail settings share its settings file, its session and its password.
+func newMailFixture(t *testing.T, mail bool) *offsiteFixture {
+	return newOffsiteFixtureOpts(t, false, mail, nil)
+}
+
+func newOffsiteFixtureOpts(t *testing.T, demo, mail bool, saveFile func(dir string, s offsite.Settings) error) *offsiteFixture {
 	t.Helper()
 	f := &offsiteFixture{
 		t: t, dir: filepath.Join(t.TempDir(), offsite.SettingsDirName), bucket: &fakeBucket{},
 		logs: &logBuffer{}, saveFile: saveFile, runner: &fakeRunner{}, presser: &fakePresser{}, backupDir: t.TempDir(),
 	}
 	sqlDB := testStoreDB(t)
+	f.db = sqlDB
 	deps := Deps{
 		Assets: testAssets(), Build: testBuild, Ledger: ledger.New(sqlDB), Queries: store.New(sqlDB), DB: sqlDB,
 		Logger: slog.New(slog.NewTextHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
@@ -193,7 +207,7 @@ func newOffsiteFixtureWith(t *testing.T, demo bool, saveFile func(dir string, s 
 			func(p string) (string, error) { return "stub:" + p, nil },
 			func(p, encoded string) (bool, error) { return encoded == "stub:"+p, nil },
 		)),
-		UploadsDir: t.TempDir(), BackupDir: f.backupDir,
+		UploadsDir: t.TempDir(), BackupDir: f.backupDir, MailEnabled: mail,
 		OffsiteDir: f.dir, OffsiteSave: saveFile, Offsite: f.runner, Backups: f.presser,
 		OffsiteStore: func(c offsite.Config) (offsite.Store, error) {
 			f.built = append(f.built, c)

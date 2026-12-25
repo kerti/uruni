@@ -972,3 +972,52 @@ func rewriteRawBackup(t *testing.T, zipPath string, edit func(map[string]any)) {
 		t.Fatal(err)
 	}
 }
+
+// TestRebuildCarriesTheMailSettingsOver: user_mail_settings is in no backup
+// (ADR-058 section 2), so rebuild reads the login's row from the file it replaces.
+// Without that, every schema upgrade would put the treasurer back on the defaults.
+func TestRebuildCarriesTheMailSettingsOver(t *testing.T) {
+	t.Parallel()
+	f := oldInstance(t)
+	execRaw(t, f.dbPath, `INSERT INTO user_mail_settings
+		(user_id, backup_alerts, backups_by_mail, last_mailed_hash12, last_mailed_at, last_failure_code, last_failure_at)
+		SELECT id, 0, 'weekly', '0123456789ab', 1790000000, 'smtp_refused', 1790000100 FROM "user"`)
+
+	if err := f.run(backup.ReplaceHooks{}, rebuildNow); err != nil {
+		t.Fatalf("rebuild = %v, want no error", err)
+	}
+	sqlDB := openRebuilt(t, f.dbPath)
+	var alerts, at, failAt int64
+	var mode, hash, code string
+	err := sqlDB.QueryRow(`SELECT backup_alerts, backups_by_mail, last_mailed_hash12, last_mailed_at, last_failure_code, last_failure_at
+		FROM user_mail_settings m JOIN "user" u ON u.id = m.user_id WHERE u.email = ?`, rebuildTestEmail).
+		Scan(&alerts, &mode, &hash, &at, &code, &failAt)
+	if err != nil {
+		t.Fatalf("the rebuilt database has no mail row for the login: %v", err)
+	}
+	if alerts != 0 || mode != "weekly" || hash != "0123456789ab" || at != 1790000000 || code != "smtp_refused" || failAt != 1790000100 {
+		t.Errorf("mail row = %d %s %s %d %s %d, want the old row exactly", alerts, mode, hash, at, code, failAt)
+	}
+	if want := "mail settings carried over for " + rebuildTestEmail; !strings.Contains(f.out.String(), want) {
+		t.Errorf("output lacks %q:\n%s", want, f.out.String())
+	}
+}
+
+// TestRebuildOfADatabaseWithoutMailSettingsStartsAtTheDefaults: a database from
+// before the table, or a login that never saved a choice, carries no row.
+func TestRebuildOfADatabaseWithoutMailSettingsStartsAtTheDefaults(t *testing.T) {
+	t.Parallel()
+	f := oldInstance(t)
+	execRaw(t, f.dbPath, `DROP TABLE user_mail_settings`)
+
+	if err := f.run(backup.ReplaceHooks{}, rebuildNow); err != nil {
+		t.Fatalf("rebuild = %v, want no error", err)
+	}
+	var n int
+	if err := openRebuilt(t, f.dbPath).QueryRow(`SELECT COUNT(*) FROM user_mail_settings`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("mail rows = (%d, %v), want none", n, err)
+	}
+	if strings.Contains(f.out.String(), "mail settings carried over") {
+		t.Errorf("output claims a carry-over with nothing to carry:\n%s", f.out.String())
+	}
+}

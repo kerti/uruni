@@ -230,3 +230,13 @@ type User struct {
 	PasswordHash string
 	CreatedAt    int64
 }
+
+type UserMailSetting struct {
+	UserID           int64
+	BackupAlerts     int64
+	BackupsByMail    string
+	LastMailedHash12 *string
+	LastMailedAt     *int64
+	LastFailureCode  *string
+	LastFailureAt    *int64
+}

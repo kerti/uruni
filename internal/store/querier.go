@@ -20,6 +20,15 @@ type Querier interface {
 	// account or purpose with no entry has no row here, which the caller reads as
 	// zero. The same view and the same sum, so a row equals its single-row sibling.
 	AccountBalancesByFund(ctx context.Context, fundID int64) ([]AccountBalancesByFundRow, error)
+	// A change of the backup passphrase clears the last-mailed mark (the hash and the
+	// instant) of every user, so the next pass mails each the newest backup under the
+	// new passphrase (ADR-058 M16). The failure stays: it says why the last send failed,
+	// and a passphrase does not change that.
+	ClearAllMailedMarks(ctx context.Context) error
+	// A change of the account email forgets what was mailed to the old address and how
+	// a send to it failed (L5 on #1012): the new address gets the next due backup at
+	// once. No row, nothing to clear. The settings themselves stay.
+	ClearUserMailMarks(ctx context.Context, userID int64) error
 	// Closing an envelope moves no money: an UPDATE, not a ledger entry, which is
 	// why incidental carries no immutability trigger.
 	CloseIncidental(ctx context.Context, arg CloseIncidentalParams) (Incidental, error)
@@ -39,6 +48,8 @@ type Querier interface {
 	// How register (#114) knows whether the one-shot bootstrap account exists
 	// (ADR-030): the gate is the count, not a duplicate-email collision.
 	CountUsers(ctx context.Context) (int64, error)
+	// Does any user have backups by mail on? Clearing the backup passphrase asks (M17).
+	CountUsersWithBackupsByMail(ctx context.Context) (int64, error)
 	CreateAccount(ctx context.Context, arg CreateAccountParams) (Account, error)
 	// The header PostDuesPayments inserts before a payment's rows (ADR-048). It
 	// holds nothing but its fund and its time; the rows carry everything else.
@@ -300,6 +311,12 @@ type Querier interface {
 	// id its session carries. An email change stores the normalized form
 	// (auth.NormalizeEmail), as register does.
 	GetUserByID(ctx context.Context, id int64) (User, error)
+	// A user's mail settings and marks (ADR-058, #1012). The table is the user's own,
+	// in no backup and under no hash, and none of these statements touches "user": a
+	// write there would be a write to a table the backup holds. A user with no row has
+	// the defaults, so the first read of a fresh user finds nothing (sql.ErrNoRows)
+	// and the caller reads that as alerts on, backups by mail off, no marks.
+	GetUserMailSettings(ctx context.Context, userID int64) (UserMailSetting, error)
 	// Closing an amplop is refused while a claim on it is neither settled nor
 	// waived (ADR-051, #846): the leftover rolled into Kas Utama is only knowable
 	// once every claim is done. Same two conditions as
@@ -962,6 +979,9 @@ type Querier interface {
 	// GetUserByEmail does (#500); the hash is computed by internal/auth.
 	UpdateUserPassword(ctx context.Context, arg UpdateUserPasswordParams) (User, error)
 	UpdateUserPasswordByID(ctx context.Context, arg UpdateUserPasswordByIDParams) (User, error)
+	// The one write of the two settings. It leaves the marks alone: a row made here has
+	// none, and a row that exists keeps its own.
+	UpsertUserMailSettings(ctx context.Context, arg UpsertUserMailSettingsParams) (UserMailSetting, error)
 }
 
 var _ Querier = (*Queries)(nil)

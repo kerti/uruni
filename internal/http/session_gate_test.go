@@ -35,6 +35,8 @@ var gatedRoutes = []struct {
 	{http.MethodGet, "/api/backups/passphrase"},
 	{http.MethodPut, "/api/backups/passphrase"},
 	{http.MethodPost, "/api/backups/passphrase/clear"},
+	{http.MethodGet, "/api/user/mail"},
+	{http.MethodPut, "/api/user/mail"},
 	{http.MethodPost, "/api/setup"},
 	{http.MethodGet, "/api/fund"},
 	{http.MethodPatch, "/api/fund"},
