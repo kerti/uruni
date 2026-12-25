@@ -9,14 +9,17 @@ import { useToast } from '@/components/toast/useToast'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import { copy } from '@/copy/id'
 import type { ApiError } from '@/lib/api'
 import { useDemoMode } from '@/lib/demoMode'
 import { errorText, hasCode, type ErrorMessages } from '@/lib/errorCopy'
+import { getBackupPassphrase } from '@/lib/backupPassphrase'
+import type { BackupPassphrase } from '@/lib/backupPassphrase'
 import { categoryText, getOffsite, removeOffsite, saveOffsite, testOffsite } from '@/lib/offsite'
 import type { OffsiteSettings, OffsiteTestResult } from '@/lib/offsite'
 import { useApi, useWrite } from '@/lib/useApi'
+import Field from '@/screens/Settings/Field'
+import PassphraseDialog from '@/screens/Settings/PassphraseDialog'
 
 const text = copy.settings.offsite
 
@@ -33,26 +36,34 @@ function saveMessages(error: ApiError): ErrorMessages {
 }
 
 /**
- * The Cadangan di luar server card (ADR-053, #948): where the daily dumps go
- * and the passphrase they are locked with. Never shows or prefills a secret;
- * a blank secret field keeps the stored one. The server is the authority on
- * the shape and on when the current password is needed; this mirrors that rule
- * only so the field is there before she presses save.
+ * The Cadangan di luar server card (ADR-053, #948): where the daily dumps go.
+ * What locks them, the backup passphrase, is a setting of its own on the
+ * Cadangan card (ADR-058, #1011); while none is set this card asks for it first,
+ * in the same dialog, and the form appears once it is saved. Never shows or
+ * prefills a secret; a blank secret field keeps the stored one. The server is the
+ * authority on the shape and on when the current password is needed; this mirrors
+ * that rule only so the field is there before she presses save.
  */
 export default function Offsite() {
   const [loadState, loadRun] = useApi<OffsiteSettings>()
+  const [passState, passRun] = useApi<BackupPassphrase>()
   const [formKey, setFormKey] = useState(0)
   const [testResult, setTestResult] = useState<OffsiteTestResult | null>(null)
   const [testState, testRun] = useWrite<OffsiteTestResult>(null)
   const [removing, setRemoving] = useState(false)
+  const [settingPassphrase, setSettingPassphrase] = useState(false)
   const demo = useDemoMode()
   const toast = useToast()
 
   useEffect(() => {
     void loadRun(getOffsite)
-  }, [loadRun])
+    void passRun(getBackupPassphrase)
+  }, [loadRun, passRun])
 
   const settings = loadState.data ?? null
+  const passphraseSet = passState.data?.set === true
+  const loading = [loadState.status, passState.status].some((status) => status === 'idle' || status === 'loading')
+  const failure = loadState.error ?? passState.error
 
   function adopt(next: OffsiteSettings) {
     void loadRun(() => Promise.resolve(next), { silent: true })
@@ -69,10 +80,18 @@ export default function Offsite() {
         <p className="text-sm text-muted-foreground">{text.body}</p>
       </div>
 
-      {loadState.status === 'idle' || loadState.status === 'loading' ? (
+      {loading ? (
         <Loading />
-      ) : loadState.status === 'error' || settings === null ? (
-        loadState.error && <ErrorState error={loadState.error} onRetry={() => void loadRun(getOffsite)} />
+      ) : failure || settings === null ? (
+        failure && (
+          <ErrorState
+            error={failure}
+            onRetry={() => {
+              void loadRun(getOffsite)
+              void passRun(getBackupPassphrase)
+            }}
+          />
+        )
       ) : (
         <>
           {settings.status === 'needs_attention' ? (
@@ -84,7 +103,23 @@ export default function Offsite() {
             <p className="text-sm text-muted-foreground">{settings.status === 'ready' ? text.statusReady : text.statusOff}</p>
           )}
 
-          <SettingsForm key={formKey} settings={settings} onSaved={adopt} onSaveStart={() => setTestResult(null)} />
+          {passphraseSet ? (
+            <SettingsForm key={formKey} settings={settings} onSaved={adopt} onSaveStart={() => setTestResult(null)} />
+          ) : (
+            <>
+              <p className="text-sm text-muted-foreground">{text.passphraseNeeded}</p>
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
+                className="w-full justify-center"
+                disabled={demo}
+                onClick={() => setSettingPassphrase(true)}
+              >
+                {text.setPassphrase}
+              </Button>
+            </>
+          )}
 
           {demo && <p className="text-sm text-attention-text">{copy.common.errors.demo_offsite_locked}</p>}
 
@@ -133,6 +168,13 @@ export default function Offsite() {
         </>
       )}
 
+      <PassphraseDialog
+        open={settingPassphrase}
+        isSet={passphraseSet}
+        onClose={() => setSettingPassphrase(false)}
+        onChanged={() => void passRun(getBackupPassphrase, { silent: true })}
+      />
+
       <Dialog open={removing} onOpenChange={setRemoving}>
         <DialogContent closeLabel={copy.common.close}>
           <DialogHeader>
@@ -167,28 +209,20 @@ function SettingsForm({
   const [pathStyle, setPathStyle] = useState(settings.path_style)
   const [accessKey, setAccessKey] = useState('')
   const [secretKey, setSecretKey] = useState('')
-  const [passphrase, setPassphrase] = useState('')
-  const [repeat, setRepeat] = useState('')
   const [current, setCurrent] = useState('')
   const [serverAsked, setServerAsked] = useState(false)
-  const [mismatch, setMismatch] = useState(false)
   const demo = useDemoMode()
   const toast = useToast()
 
   const busy = state.status === 'loading'
   // The server's rule, mirrored: bucket, region and path-style hand nothing over.
-  const needsPassword = endpoint.trim() !== settings.endpoint || accessKey !== '' || secretKey !== '' || passphrase !== ''
+  const needsPassword = endpoint.trim() !== settings.endpoint || accessKey !== '' || secretKey !== ''
   const showPassword = needsPassword || serverAsked
   const dirty = needsPassword || bucket.trim() !== settings.bucket || region.trim() !== settings.region || pathStyle !== settings.path_style
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault()
     if (demo || !dirty || (showPassword && current === '')) return
-    if (passphrase !== repeat) {
-      setMismatch(true)
-      return
-    }
-    setMismatch(false)
     onSaveStart()
     void run(async () => {
       try {
@@ -199,7 +233,6 @@ function SettingsForm({
           path_style: pathStyle,
           access_key: accessKey,
           secret_key: secretKey,
-          passphrase,
           ...(showPassword ? { current_password: current } : {}),
         })
         toast.success(text.saved)
@@ -284,38 +317,6 @@ function SettingsForm({
           onChange={(event) => setSecretKey(event.target.value)}
         />
       </Field>
-      <Field
-        id="offsite-passphrase"
-        label={text.passphraseLabel}
-        hint={text.passphraseHint + (settings.passphrase_set ? text.keptHintSuffix : '')}
-      >
-        <PasswordInput
-          id="offsite-passphrase"
-          autoComplete="new-password"
-          placeholder={settings.passphrase_set ? text.keptPlaceholder : undefined}
-          value={passphrase}
-          onChange={(event) => {
-            setPassphrase(event.target.value)
-            setMismatch(false)
-          }}
-        />
-      </Field>
-      {passphrase !== '' && (
-        <Field id="offsite-passphrase-repeat" label={text.passphraseRepeatLabel}>
-          <PasswordInput
-            id="offsite-passphrase-repeat"
-            autoComplete="new-password"
-            value={repeat}
-            onChange={(event) => {
-              setRepeat(event.target.value)
-              setMismatch(false)
-            }}
-          />
-        </Field>
-      )}
-      <p className="text-sm text-muted-foreground">{text.passphraseWarning}</p>
-      {settings.passphrase_set && passphrase !== '' && <p className="text-sm text-muted-foreground">{text.passphraseChangeNote}</p>}
-
       {showPassword && (
         <Field id="offsite-current" label={text.currentPasswordLabel}>
           <PasswordInput
@@ -328,28 +329,12 @@ function SettingsForm({
         </Field>
       )}
 
-      {mismatch && (
-        <p role="alert" className="flex items-center gap-2 text-attention-text">
-          <WarningCircle aria-hidden="true" />
-          {text.mismatch}
-        </p>
-      )}
       {state.status === 'error' && state.error && <ErrorState error={state.error} messages={saveMessages(state.error)} />}
 
       <Button type="submit" size="lg" disabled={demo || busy || !dirty || (showPassword && current === '')}>
         {busy ? text.saving : text.save}
       </Button>
     </form>
-  )
-}
-
-function Field({ id, label, hint, children }: { id: string; label: string; hint?: string; children: React.ReactNode }) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id}>{label}</Label>
-      {children}
-      {hint && <p className="text-sm text-muted-foreground">{hint}</p>}
-    </div>
   )
 }
 

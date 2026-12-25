@@ -174,7 +174,7 @@ func (a *api) offsiteState() string {
 	switch {
 	case state != offsiteFileOK:
 		return offsiteStateNeedsAttention
-	case s.IsEmpty():
+	case !s.HasDestination():
 		return offsiteStateNotSet
 	case a.offsiteRunner != nil && a.offsiteRunner.Status().Failure != nil:
 		return offsiteStateFailing

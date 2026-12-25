@@ -15,6 +15,9 @@ Anything not listed falls through to the SPA (outside `/api` and `/report`) or a
 | POST | `/api/backup` | required |
 | GET | `/api/backups` | required |
 | POST | `/api/backups` | required |
+| GET | `/api/backups/passphrase` | required |
+| PUT | `/api/backups/passphrase` | required |
+| POST | `/api/backups/passphrase/clear` | required |
 | POST | `/api/backups/{name}` | required |
 | GET | `/api/balances` | required |
 | GET | `/api/dues-payments` | required |

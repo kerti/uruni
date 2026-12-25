@@ -32,7 +32,6 @@ const offsiteBody = (status: 'off' | 'ready' | 'needs_attention') => ({
   path_style: false,
   access_key_set: false,
   secret_key_set: false,
-  passphrase_set: false,
 })
 
 /** Every GET the index and the pages make. `failing` makes the matching URLs answer 500. */

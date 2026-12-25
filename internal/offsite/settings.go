@@ -47,9 +47,15 @@ const tempPattern = SettingsFileName + ".*.tmp"
 // other error from Load is the file being unreadable.
 var ErrInvalidSettings = errors.New("offsite: the settings file is not valid")
 
-// Settings is the whole of the file. Every field but KeyGeneration is empty when
-// the treasurer has switched the feature off, and the file then holds only
-// {"key_generation":N}, which is why those fields are omitempty.
+// Settings is the whole of the file, flat: the destination (endpoint, bucket,
+// region, path style, the two keys), the backup passphrase and its key generation.
+// The destination fields are empty while off-site storage is not set up, and the
+// file then holds {"passphrase":"...","key_generation":N}, or only
+// {"key_generation":N} while no passphrase is set either, which is why the other
+// fields are omitempty. A destination never stands without a passphrase (ADR-058,
+// M17): Validate refuses that shape. The passphrase belongs to backups as a whole
+// (off-site copies and, from ADR-058, those sent by mail), so it outlives the
+// destination.
 type Settings struct {
 	Endpoint   string `json:"endpoint,omitempty"`
 	Bucket     string `json:"bucket,omitempty"`
@@ -59,9 +65,11 @@ type Settings struct {
 	SecretKey  string `json:"secret_key,omitempty"`
 	Passphrase string `json:"passphrase,omitempty"`
 
-	// KeyGeneration is N in an off-site backup's name: which passphrase it was
-	// locked with. It goes up by one whenever the passphrase changes and outlives
-	// removal. 0 means "never chosen", which only an empty file can hold.
+	// KeyGeneration is N in a locked backup's name: which passphrase it was
+	// locked with. It goes up by one whenever the passphrase changes (and a new
+	// destination may lift it, ADR-058 M15) and outlives both removal of the
+	// destination and clearing of the passphrase. 0 means "never chosen", which
+	// only a file with no passphrase and no destination can hold.
 	KeyGeneration int `json:"key_generation"`
 }
 
@@ -70,11 +78,20 @@ func DirFor(dbPath string) string {
 	return filepath.Join(filepath.Dir(dbPath), SettingsDirName)
 }
 
-// IsEmpty reports whether nothing is configured: the state of a fresh instance
-// and of one whose settings were removed. PathStyle alone does not count.
-func (s Settings) IsEmpty() bool {
-	return s.Endpoint == "" && s.Bucket == "" && s.Region == "" &&
-		s.AccessKey == "" && s.SecretKey == "" && s.Passphrase == ""
+// HasDestination reports whether off-site storage is set up, as far as the file
+// says: any of the six destination fields is there. It is false for a fresh
+// instance, for one whose destination was removed, and for one holding only a
+// passphrase. PathStyle alone does not count. Validate decides whether what is
+// there is whole.
+func (s Settings) HasDestination() bool {
+	return s.Endpoint != "" || s.Bucket != "" || s.Region != "" ||
+		s.AccessKey != "" || s.SecretKey != ""
+}
+
+// WithoutDestination is s with the six destination fields cleared: what removing
+// off-site storage leaves. The passphrase and the key generation stay.
+func (s Settings) WithoutDestination() Settings {
+	return Settings{Passphrase: s.Passphrase, KeyGeneration: s.KeyGeneration}
 }
 
 // Config is the client configuration these settings describe.
@@ -110,15 +127,23 @@ var (
 	errNoGeneration       = errors.New("offsite: key generation is missing")
 )
 
-// Validate is the shape check that Save runs and Load repeats: every field
-// present, the endpoint and bucket well formed, an IP-literal endpoint allowed by
-// the address rules for its scheme, and the passphrase held to ValidatePassphrase.
-// It makes no network call, so a name that resolves somewhere forbidden is
-// caught where the client dials it, not here. It returns a *FieldError, or nil.
-// An empty Settings is valid (the feature is off); a partial one is not. It does
-// not look at KeyGeneration: Save chooses that after the shape is known good.
+// Validate is the shape check that Save runs and Load repeats: a passphrase, when
+// there is one, held to ValidatePassphrase; and, when any destination field is
+// set, every destination field present, the endpoint and bucket well formed, an
+// IP-literal endpoint allowed by the address rules for its scheme, and a
+// passphrase there too (never a destination without one). It makes no network
+// call, so a name that resolves somewhere forbidden is caught where the client
+// dials it, not here. It returns a *FieldError, or nil. A Settings with no
+// destination is valid (the feature is off), with or without a passphrase; a
+// partial destination is not. It does not look at KeyGeneration: Save chooses
+// that after the shape is known good.
 func (s Settings) Validate() error {
-	if s.IsEmpty() {
+	if s.Passphrase != "" {
+		if err := ValidatePassphrase(s.Passphrase); err != nil {
+			return &FieldError{"passphrase", err}
+		}
+	}
+	if !s.HasDestination() {
 		return nil
 	}
 	if s.Endpoint == "" {
@@ -160,17 +185,14 @@ func (s Settings) Validate() error {
 	if s.Passphrase == "" {
 		return &FieldError{"passphrase", errPassphraseRequired}
 	}
-	if err := ValidatePassphrase(s.Passphrase); err != nil {
-		return &FieldError{"passphrase", err}
-	}
 	return nil
 }
 
-// RequireComplete is Validate for a save: the same checks, and an empty Settings
-// is refused too, since a save sets the feature up and Remove is what switches it
-// off.
+// RequireComplete is Validate for an off-site save: the same checks, and a
+// Settings with no destination is refused too, since a save sets the feature up
+// and Remove is what switches it off.
 func (s Settings) RequireComplete() error {
-	if s.IsEmpty() {
+	if !s.HasDestination() {
 		return &FieldError{"endpoint", errEndpointRequired}
 	}
 	return s.Validate()
@@ -214,9 +236,10 @@ func LoadSettings(dir string) (Settings, error) {
 	if err := s.Validate(); err != nil {
 		return Settings{}, fmt.Errorf("%w: %w", ErrInvalidSettings, err)
 	}
-	if !s.IsEmpty() && s.KeyGeneration < 1 {
-		// Save always chooses N before it writes, so a complete file without one was
-		// not written by this app. Saving again lists the bucket and starts it afresh.
+	if (s.HasDestination() || s.Passphrase != "") && s.KeyGeneration < 1 {
+		// Save always chooses N before it writes, so a file with a passphrase or a
+		// destination and no N was not written by this app. Saving again starts it
+		// afresh (a destination save lists the bucket for it).
 		return Settings{}, fmt.Errorf("%w: %w", ErrInvalidSettings, errNoGeneration)
 	}
 	return s, nil

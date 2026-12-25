@@ -76,7 +76,7 @@ func (a *api) openOffsiteStore(r *http.Request) (store offsite.Store, s offsite.
 		a.log(r).Debug("the off-site settings file cannot be used", "error", loadErr)
 		return nil, offsite.Settings{}, offsiteNeedsAttention, nil
 	}
-	if s.IsEmpty() {
+	if !s.HasDestination() {
 		return nil, offsite.Settings{}, offsiteOff, nil
 	}
 	store, err = a.offsiteStore(s.Config())

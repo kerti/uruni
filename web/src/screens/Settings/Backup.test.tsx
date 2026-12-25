@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ToastProvider } from '@/components/toast/ToastProvider'
 import { DemoMode } from '@/lib/demoMode'
 
 import Backup from '@/screens/Settings/Backup'
@@ -102,12 +103,21 @@ function stubFetch(overrides: {
   createBackup?: () => Response
   restoreInspectOffsite?: (init: RequestInit | undefined) => Response
   undo?: () => Response
+  /** Every call to /api/backups/passphrase; the default is "not set" for a read and a failure for a write. */
+  passphrase?: (method: string, body: Record<string, unknown> | null) => Response
 }) {
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = requestURL(input)
     if (url === '/api/backup') return Promise.resolve((overrides.download ?? zipResponse)())
     // Off-site backups are not set up unless a test says so: the card hides its line.
     if (url === '/api/restore/undo') return Promise.resolve((overrides.undo ?? (() => jsonResponse({})))())
+    if (url === '/api/backups/passphrase' || url === '/api/backups/passphrase/clear') {
+      const method = init?.method ?? 'GET'
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null
+      if (overrides.passphrase) return Promise.resolve(overrides.passphrase(method, body))
+      if (method === 'GET') return Promise.resolve(jsonResponse({ set: false, key_generation: 0 }))
+      throw new Error(`stubFetch: unexpected ${method} ${url} - pass it its own response`)
+    }
     if (url === '/api/offsite') return Promise.resolve((overrides.offsite ?? (() => jsonResponse({ status: 'off' })))())
     if (url === '/api/offsite/status') return Promise.resolve((overrides.offsiteStatus ?? (() => jsonResponse(blankStatus)))())
     if (url === '/api/offsite/backups')
@@ -1118,5 +1128,207 @@ describe('Settings backup card - Kembalikan data sebelumnya', () => {
 
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(common.errors.restore_undo_unavailable)
     expect(reloadMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('Settings backup card: the backup passphrase', () => {
+  const pass = copy.settings.backup.passphrase
+  const rowButton = () => screen.findByRole('button', { name: `${pass.setVerb} ${pass.rowLabel} ${pass.rowNotSet}` })
+
+  /** A server in miniature: one passphrase, set or not, as GET answers it and a PUT or a clear changes it. */
+  function server(initial: boolean, onWrite?: (method: string, body: Record<string, unknown> | null) => Response | undefined) {
+    let isSet = initial
+    const calls: { method: string; body: Record<string, unknown> | null }[] = []
+    const passphrase = (method: string, body: Record<string, unknown> | null) => {
+      if (method === 'GET') return jsonResponse({ set: isSet, key_generation: isSet ? 1 : 0 })
+      calls.push({ method, body })
+      const answer = onWrite?.(method, body)
+      if (answer) return answer
+      isSet = method === 'PUT'
+      return method === 'PUT' ? jsonResponse({ set: true, key_generation: 1 }) : new Response(null, { status: 204 })
+    }
+    return { passphrase, calls }
+  }
+
+  function renderCard(demo = false) {
+    return render(
+      <DemoMode.Provider value={demo}>
+        <ToastProvider>
+          <Backup />
+        </ToastProvider>
+      </DemoMode.Provider>,
+    )
+  }
+
+  async function fillAndSave(user: ReturnType<typeof userEvent.setup>, dialog: HTMLElement, repeat = 'frasa-yang-panjang') {
+    await user.type(within(dialog).getByLabelText(pass.label), 'frasa-yang-panjang')
+    await user.type(within(dialog).getByLabelText(pass.repeatLabel), repeat)
+    await user.type(within(dialog).getByLabelText(text.passwordLabel), 'kata-sandi-saya')
+    await user.click(within(dialog).getByRole('button', { name: pass.save }))
+  }
+
+  it('has a row after the status lines, before the list, saying whether one is set', async () => {
+    const { passphrase } = server(false)
+    stubFetch({ passphrase })
+    renderCard()
+    const row = await rowButton()
+    const lastLine = await screen.findByText(text.lastBackupNone)
+    const listHeading = screen.getByText(text.autoHeading)
+    expect(lastLine.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(row.compareDocumentPosition(listHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('says Sudah diatur when one is set', async () => {
+    stubFetch({ passphrase: server(true).passphrase })
+    renderCard()
+    expect(await screen.findByRole('button', { name: `${pass.changeVerb} ${pass.rowLabel} ${pass.rowSet}` })).toBeInTheDocument()
+  })
+
+  it('leaves the row out, without an error, when the read fails', async () => {
+    stubFetch({ passphrase: () => errorResponse() })
+    renderCard()
+    expect(await screen.findByText(text.lastBackupNone)).toBeInTheDocument()
+    expect(screen.queryByText(pass.rowLabel)).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('sets one: the dialog, the mismatch check, the save and the row after', async () => {
+    const { passphrase, calls } = server(false)
+    stubFetch({ passphrase })
+    const user = userEvent.setup()
+    renderCard()
+    await user.click(await rowButton())
+
+    const dialog = await screen.findByRole('dialog', { name: pass.setTitle })
+    expect(within(dialog).getByText(pass.body)).toBeInTheDocument()
+    expect(within(dialog).getByText(pass.hint)).toBeInTheDocument()
+    expect(within(dialog).queryByText(pass.changeNote)).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: pass.clear })).toBeNull()
+    expect(within(dialog).getByRole('button', { name: pass.save })).toBeDisabled()
+
+    // Two different phrases are refused before anything is sent.
+    await fillAndSave(user, dialog, 'lain')
+    expect(await within(dialog).findByText(pass.mismatch)).toBeInTheDocument()
+    expect(calls).toHaveLength(0)
+
+    await user.clear(within(dialog).getByLabelText(pass.repeatLabel))
+    await user.type(within(dialog).getByLabelText(pass.repeatLabel), 'frasa-yang-panjang')
+    await user.click(within(dialog).getByRole('button', { name: pass.save }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0]).toEqual({ method: 'PUT', body: { passphrase: 'frasa-yang-panjang', current_password: 'kata-sandi-saya' } })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(await screen.findByText(pass.saved)).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: `${pass.changeVerb} ${pass.rowLabel} ${pass.rowSet}` })).toBeInTheDocument()
+  })
+
+  it('changes it: another title, the change note, and a way to clear', async () => {
+    stubFetch({ passphrase: server(true).passphrase })
+    const user = userEvent.setup()
+    renderCard()
+    await user.click(await screen.findByRole('button', { name: `${pass.changeVerb} ${pass.rowLabel} ${pass.rowSet}` }))
+    const dialog = await screen.findByRole('dialog', { name: pass.changeTitle })
+    expect(within(dialog).getByText(pass.body)).toBeInTheDocument()
+    expect(within(dialog).getByText(pass.changeNote)).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: pass.clear })).toBeEnabled()
+  })
+
+  it('words a refused passphrase by the rule and keeps what was typed', async () => {
+    const invalid = jsonResponse({ error: { code: 'invalid_argument', field: 'passphrase', message: 'x' } }, 400)
+    stubFetch({ passphrase: server(false, () => invalid).passphrase })
+    const user = userEvent.setup()
+    renderCard()
+    await user.click(await rowButton())
+    const dialog = await screen.findByRole('dialog', { name: pass.setTitle })
+    await fillAndSave(user, dialog)
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(pass.fieldError)
+    expect(within(dialog).getByLabelText(pass.label)).toHaveValue('frasa-yang-panjang')
+  })
+
+  it('says a wrong password in the dialog', async () => {
+    const wrong = jsonResponse({ error: { code: 'wrong_current_password', message: 'no' } }, 403)
+    stubFetch({ passphrase: server(false, () => wrong).passphrase })
+    const user = userEvent.setup()
+    renderCard()
+    await user.click(await rowButton())
+    const dialog = await screen.findByRole('dialog', { name: pass.setTitle })
+    await fillAndSave(user, dialog)
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(common.errors.wrong_current_password)
+  })
+
+  it('clears it in a step of the same dialog, asking the password, and the row follows', async () => {
+    const { passphrase, calls } = server(true)
+    stubFetch({ passphrase })
+    const user = userEvent.setup()
+    renderCard()
+    await user.click(await screen.findByRole('button', { name: `${pass.changeVerb} ${pass.rowLabel} ${pass.rowSet}` }))
+    await user.click(await screen.findByRole('button', { name: pass.clear }))
+
+    // The same dialog, not a second one over it.
+    expect(screen.getAllByRole('dialog')).toHaveLength(1)
+    const dialog = await screen.findByRole('dialog', { name: pass.clearTitle })
+    expect(within(dialog).getByText(pass.clearBody)).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: pass.clearConfirm })).toBeDisabled()
+    expect(calls).toHaveLength(0)
+
+    await user.type(typedInto(dialog), 'kata-sandi-saya')
+    await user.click(within(dialog).getByRole('button', { name: pass.clearConfirm }))
+    await waitFor(() => expect(calls).toHaveLength(1))
+    expect(calls[0].method).toBe('POST')
+    expect(calls[0].body).toEqual({ current_password: 'kata-sandi-saya' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(await screen.findByText(pass.cleared)).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: `${pass.setVerb} ${pass.rowLabel} ${pass.rowNotSet}` })).toBeInTheDocument()
+  })
+
+  it('goes back from the clear step to the form', async () => {
+    stubFetch({ passphrase: server(true).passphrase })
+    const user = userEvent.setup()
+    renderCard()
+    await user.click(await screen.findByRole('button', { name: `${pass.changeVerb} ${pass.rowLabel} ${pass.rowSet}` }))
+    await user.click(await screen.findByRole('button', { name: pass.clear }))
+    await user.click(await screen.findByRole('button', { name: common.back }))
+    expect(await screen.findByRole('dialog', { name: pass.changeTitle })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['backup_passphrase_used_by_offsite', common.errors.backup_passphrase_used_by_offsite],
+    ['backup_passphrase_used_by_mail', common.errors.backup_passphrase_used_by_mail],
+  ])('says why a clear is refused with %s, and stays', async (code, sentence) => {
+    const refused = jsonResponse({ error: { code, message: 'no' } }, 409)
+    stubFetch({ passphrase: server(true, () => refused).passphrase })
+    const user = userEvent.setup()
+    renderCard()
+    await user.click(await screen.findByRole('button', { name: `${pass.changeVerb} ${pass.rowLabel} ${pass.rowSet}` }))
+    await user.click(await screen.findByRole('button', { name: pass.clear }))
+    const dialog = await screen.findByRole('dialog', { name: pass.clearTitle })
+    await user.type(typedInto(dialog), 'kata-sandi-saya')
+    await user.click(within(dialog).getByRole('button', { name: pass.clearConfirm }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(sentence)
+    expect(screen.getByRole('dialog', { name: pass.clearTitle })).toBeInTheDocument()
+  })
+
+  it('in the demo the dialog says it is locked and cannot save or clear', async () => {
+    stubFetch({ passphrase: server(true).passphrase })
+    const user = userEvent.setup()
+    renderCard(true)
+    await user.click(await screen.findByRole('button', { name: `${pass.changeVerb} ${pass.rowLabel} ${pass.rowSet}` }))
+    const dialog = await screen.findByRole('dialog', { name: pass.changeTitle })
+    expect(within(dialog).getByText(common.errors.demo_offsite_locked)).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: pass.save })).toBeDisabled()
+    expect(within(dialog).getByRole('button', { name: pass.clear })).toBeDisabled()
+  })
+
+  it('starts each opening empty', async () => {
+    stubFetch({ passphrase: server(false).passphrase })
+    const user = userEvent.setup()
+    renderCard()
+    await user.click(await rowButton())
+    let dialog = await screen.findByRole('dialog', { name: pass.setTitle })
+    await user.type(within(dialog).getByLabelText(pass.label), 'frasa-yang-panjang')
+    await user.click(within(dialog).getByRole('button', { name: common.close }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await user.click(await rowButton())
+    dialog = await screen.findByRole('dialog', { name: pass.setTitle })
+    expect(within(dialog).getByLabelText(pass.label)).toHaveValue('')
   })
 })

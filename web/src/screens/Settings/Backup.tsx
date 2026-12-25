@@ -25,6 +25,7 @@ import {
 import type { OffsiteBackup, OffsiteSettings, OffsiteStatus } from '@/lib/offsite'
 import { useApi } from '@/lib/useApi'
 import BackupNow from '@/screens/Settings/BackupNow'
+import PassphraseRow from '@/screens/Settings/PassphraseRow'
 import PasswordAsk from '@/screens/Settings/PasswordAsk'
 import PasswordDialog from '@/screens/Settings/PasswordDialog'
 import RestoreDialog from '@/screens/Settings/RestoreDialog'
@@ -54,7 +55,7 @@ async function listStoredItems(
  * first, then the list, its small heading telling it apart.
  *
  * Both downloads ask the current password first (ADR-057 section 7): this one in a small dialog of its own,
- * a stored dump's inside its detail dialog.
+ * a stored dump's inside its detail dialog. The backup passphrase has its row under the status lines.
  */
 export default function Backup() {
   const [asking, setAsking] = useState(false)
@@ -79,7 +80,12 @@ export default function Backup() {
       <BackupList
         refreshKey={pressed}
         onUndo={setUndo}
-        afterStatus={undo && <UndoRestore undo={undo} />}
+        afterStatus={
+          <>
+            <PassphraseRow />
+            {undo && <UndoRestore undo={undo} />}
+          </>
+        }
         onRestore={(row) =>
           row.location === 'offsite'
             ? restoreDialogRef.current?.openForOffsiteBackup(row.name)
@@ -131,7 +137,7 @@ function BackupList({
 }: {
   onRestore: (row: BackupRow) => void
   onUndo: (undo: UndoOffer | null) => void
-  /** Rendered between the status lines and the list: the undo button, while it is on offer. */
+  /** Rendered between the status lines and the list: the passphrase row, then the undo button while it is on offer. */
   afterStatus: ReactNode
   refreshKey: number
 }) {

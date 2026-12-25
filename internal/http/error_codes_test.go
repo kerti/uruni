@@ -14,6 +14,9 @@ import (
 	"github.com/kerti/uruni/internal/ledger"
 )
 
+// reservedCodes are in the web list ahead of the handler that sends them.
+var reservedCodes = []string{"backup_passphrase_used_by_mail"}
+
 // TestErrorCodesMatchTheWebList keeps web/src/test/wire/error-codes.json equal to
 // every code this package can send: the ledger's own (each ledger.Error names
 // its code), and those read from this package's source, the first string
@@ -34,6 +37,12 @@ func TestErrorCodesMatchTheWebList(t *testing.T) {
 	codes := map[string]bool{}
 	for _, e := range ledger.Errors() {
 		codes[e.Code()] = true
+	}
+	// Codes the web list and its copy carry before the route that sends them exists
+	// (a slice of ADR-058 lands the copy first). #1014 sends this one when clearing
+	// the backup passphrase meets a Member with backups by mail on, and drops it here.
+	for _, code := range reservedCodes {
+		codes[code] = true
 	}
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") {

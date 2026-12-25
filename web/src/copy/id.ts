@@ -272,6 +272,12 @@ export const copy = {
       // and could not reach it (502). The envelope's `category` says why; the
       // settings screen words the category.
       offsite_unreachable: 'Bucket belum bisa dihubungi, jadi pengaturannya belum disimpan.',
+      // The backup passphrase (ADR-058, #1011): clearing it is refused while off-site storage or
+      // backups by mail still use it (409), and an off-site save is refused while none is set (409).
+      backup_passphrase_used_by_offsite:
+        'Frasa sandi masih dipakai cadangan di luar server. Hapus pengaturan cadangan di luar server dulu.',
+      backup_passphrase_used_by_mail: 'Frasa sandi masih dipakai cadangan lewat email. Matikan cadangan lewat email dulu.',
+      backup_passphrase_not_set: 'Atur frasa sandi dulu, lalu simpan pengaturan ini.',
       // Cadangkan sekarang could not write the dump (500, ADR-056): the file may be damaged
       // or the disk full. Nothing was changed; the next scheduled backup tries again.
       backup_write_failed: 'Cadangan belum bisa dibuat. Coba lagi nanti, ya.',
@@ -1187,16 +1193,22 @@ export const copy = {
       },
     },
     // Cadangan di luar server (ADR-053): where the daily dumps are sent, locked
-    // with a passphrase. The field labels stay English (they are the provider's
-    // own words); each carries a short Indonesian hint. The passphrase is never
-    // called a kata sandi: that is the login.
+    // with the backup passphrase, which is set on the Cadangan card (backup.passphrase,
+    // ADR-058). The field labels stay English (they are the provider's own words); each
+    // carries a short Indonesian hint. The passphrase is never called a kata sandi: that
+    // is the login.
     offsite: {
       heading: 'Cadangan di luar server',
       body: 'Kirim cadangan yang sudah dikunci ke bucket milik sendiri, supaya tetap ada kalau server rusak.',
       statusOff: 'Belum diatur.',
       statusReady: 'Sudah diatur.',
       statusNeedsAttention:
-        'Pengaturan sebelumnya tidak bisa dibaca. Isi ulang endpoint, access key, secret key, dan frasa sandi, lalu simpan.',
+        'Pengaturan sebelumnya tidak bisa dibaca. Atur lagi frasa sandinya, lalu isi ulang endpoint, access key, dan secret key.',
+      // Where the form would be while no passphrase is set: the server refuses a save without
+      // one (409 backup_passphrase_not_set), so the form waits and the button opens the same
+      // dialog as the Cadangan card's row.
+      passphraseNeeded: 'Cadangan di luar server dikunci dengan frasa sandi. Atur frasa sandinya dulu.',
+      setPassphrase: 'Atur frasa sandi',
       endpointLabel: 'Endpoint',
       endpointHint: 'Alamat penyedia penyimpanan, diawali https://.',
       bucketLabel: 'Bucket',
@@ -1213,13 +1225,6 @@ export const copy = {
       keptPlaceholder: 'Sudah tersimpan.',
       // Appended to a secret field's hint while that secret is set.
       keptHintSuffix: ' Kosongkan untuk tetap memakainya.',
-      passphraseLabel: 'Frasa sandi',
-      passphraseHint: 'Bukan kata sandi akun.',
-      passphraseRepeatLabel: 'Ulangi frasa sandi',
-      passphraseWarning:
-        'Simpan frasa sandi ini di tempat yang aman. Kalau hilang, cadangan di luar server tidak bisa dibuka lagi, oleh siapa pun.',
-      passphraseChangeNote: 'Cadangan lama tetap memakai frasa sandi lama. Simpan juga frasa sandi lama sampai cadangan itu kedaluwarsa.',
-      mismatch: 'Kedua frasa sandi belum sama.',
       currentPasswordLabel: 'Kata sandi saat ini',
       save: 'Simpan pengaturan',
       saving: 'Menyimpan\u2026',
@@ -1229,7 +1234,7 @@ export const copy = {
       testOk: 'Koneksi berhasil. Cadangan bisa dikirim ke bucket ini.',
       remove: 'Hapus pengaturan',
       removeTitle: 'Hapus pengaturan',
-      removeBody: 'Cadangan baru tidak lagi dikirim ke luar server. Yang sudah ada di bucket tetap di sana.',
+      removeBody: 'Cadangan baru tidak lagi dikirim ke luar server. Yang sudah ada di bucket tetap di sana. Frasa sandi tetap tersimpan.',
       removeConfirmAction: 'Ya, hapus',
       removing: 'Menghapus\u2026',
       removed: 'Pengaturan cadangan di luar server sudah dihapus.',
@@ -1241,7 +1246,6 @@ export const copy = {
         region: 'Region belum diisi.',
         access_key: 'Access key belum diisi.',
         secret_key: 'Secret key belum diisi.',
-        passphrase: 'Frasa sandi belum sesuai. Pakai paling sedikit 12 karakter, tanpa spasi di awal atau akhir.',
       } as Record<string, string>,
       // A failed test, and the reason offsite_unreachable gives for a refused save.
       categories: {
@@ -1468,6 +1472,37 @@ export const copy = {
       // section 7): inline in a backup's detail dialog, and in a small dialog for the full export.
       passwordLabel: 'Kata sandi saat ini',
       downloadAsk: 'Masukkan kata sandi untuk mengunduh cadangan.',
+      // The backup passphrase (ADR-058, #1011): one row on this card, one dialog for set, change
+      // and clear, shared with the off-site form. It locks what leaves the server (the bucket's
+      // copies and, later, mailed ones). Never a kata sandi: that is the login, which the
+      // dialog also asks for and the hint says apart.
+      passphrase: {
+        rowLabel: 'Frasa sandi',
+        rowSet: 'Sudah diatur',
+        rowNotSet: 'Belum diatur',
+        // Screen-reader-only verbs before the row's visible words (card-button pattern).
+        setVerb: 'Atur',
+        changeVerb: 'Ganti',
+        setTitle: 'Atur frasa sandi',
+        changeTitle: 'Ganti frasa sandi',
+        body: 'Frasa sandi mengunci cadangan yang dikirim ke luar server dan lewat email. Simpan di tempat yang aman. Kalau hilang, cadangan itu tidak bisa dibuka lagi, oleh siapa pun.',
+        changeNote: 'Cadangan lama tetap memakai frasa sandi lama. Simpan juga frasa sandi lama sampai cadangan itu kedaluwarsa.',
+        label: 'Frasa sandi',
+        hint: 'Bukan kata sandi akun.',
+        repeatLabel: 'Ulangi frasa sandi',
+        mismatch: 'Kedua frasa sandi belum sama.',
+        save: 'Simpan frasa sandi',
+        saving: 'Menyimpan\u2026',
+        saved: 'Frasa sandi sudah disimpan.',
+        // The 400's `passphrase` field, in words.
+        fieldError: 'Frasa sandi belum sesuai. Pakai paling sedikit 12 karakter, tanpa spasi di awal atau akhir.',
+        clear: 'Hapus frasa sandi',
+        clearTitle: 'Hapus frasa sandi?',
+        clearBody: 'Cadangan yang sudah dikunci tetap butuh frasa sandi ini untuk dibuka. Simpan dulu kalau masih perlu.',
+        clearConfirm: 'Ya, hapus',
+        clearing: 'Menghapus\u2026',
+        cleared: 'Frasa sandi sudah dihapus.',
+      },
       // Kembalikan data sebelumnya: shown on the card only while the last restore can still be
       // undone. The body names the restore's day, in the fund's zone.
       undoButton: 'Kembalikan data sebelumnya',

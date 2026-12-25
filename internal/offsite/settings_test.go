@@ -167,18 +167,24 @@ func TestLoadOfAMissingFileIsTheZeroSettings(t *testing.T) {
 
 func TestLoadRefusesAFileItWillNotUse(t *testing.T) {
 	good := goodSettings()
+	//nolint:gosec // not credentials: settings files the loader must refuse, with throwaway test values
 	cases := map[string]string{
-		"empty file":          ``,
-		"not json":            `{"endpoint":`,
-		"unknown field":       `{"endpoint":"https://s3.example.com","extra":1,"key_generation":1}`,
-		"two values":          `{"key_generation":1} {"key_generation":2}`,
-		"wrong type":          `{"key_generation":"1"}`,
-		"negative generation": `{"key_generation":-1}`,
-		"partial settings":    `{"endpoint":"https://s3.example.com","key_generation":1}`,
-		"no generation":       `{"endpoint":"` + good.Endpoint + `","bucket":"` + good.Bucket + `","region":"auto","access_key":"a","secret_key":"b","passphrase":"` + goodPassphrase + `"}`,
-		"short passphrase":    `{"endpoint":"` + good.Endpoint + `","bucket":"` + good.Bucket + `","region":"auto","access_key":"a","secret_key":"b","passphrase":"short","key_generation":1}`,
-		"link-local address":  `{"endpoint":"https://169.254.169.254","bucket":"` + good.Bucket + `","region":"auto","path_style":true,"access_key":"a","secret_key":"b","passphrase":"` + goodPassphrase + `","key_generation":1}`,
-		"too large":           `{"key_generation":1,"endpoint":"` + strings.Repeat("a", maxSettingsBytes) + `"}`,
+		"empty file":                       ``,
+		"not json":                         `{"endpoint":`,
+		"unknown field":                    `{"endpoint":"https://s3.example.com","extra":1,"key_generation":1}`,
+		"two values":                       `{"key_generation":1} {"key_generation":2}`,
+		"wrong type":                       `{"key_generation":"1"}`,
+		"negative generation":              `{"key_generation":-1}`,
+		"partial settings":                 `{"endpoint":"https://s3.example.com","key_generation":1}`,
+		"no generation":                    `{"endpoint":"` + good.Endpoint + `","bucket":"` + good.Bucket + `","region":"auto","access_key":"a","secret_key":"b","passphrase":"` + goodPassphrase + `"}`,
+		"short passphrase":                 `{"endpoint":"` + good.Endpoint + `","bucket":"` + good.Bucket + `","region":"auto","access_key":"a","secret_key":"b","passphrase":"short","key_generation":1}`,
+		"link-local address":               `{"endpoint":"https://169.254.169.254","bucket":"` + good.Bucket + `","region":"auto","path_style":true,"access_key":"a","secret_key":"b","passphrase":"` + goodPassphrase + `","key_generation":1}`,
+		"passphrase only, no generation":   `{"passphrase":"` + goodPassphrase + `"}`,
+		"passphrase only, short":           `{"passphrase":"short","key_generation":1}`,
+		"passphrase only, trailing space":  `{"passphrase":"` + goodPassphrase + ` ","key_generation":1}`,
+		"destination without a passphrase": `{"endpoint":"` + good.Endpoint + `","bucket":"` + good.Bucket + `","region":"auto","access_key":"a","secret_key":"b","key_generation":1}`,
+		"only a key, no passphrase":        `{"access_key":"a","key_generation":1}`,
+		"too large":                        `{"key_generation":1,"endpoint":"` + strings.Repeat("a", maxSettingsBytes) + `"}`,
 	}
 	for name, content := range cases {
 		dir := settingsDir(t)
@@ -248,8 +254,96 @@ func TestAnEmptySettingsFileHoldsOnlyTheKeyGeneration(t *testing.T) {
 		t.Errorf("file = %s, want only the key generation", got)
 	}
 	got, err := LoadSettings(dir)
-	if err != nil || got != (Settings{KeyGeneration: 3}) || !got.IsEmpty() {
+	if err != nil || got != (Settings{KeyGeneration: 3}) || got.HasDestination() {
 		t.Errorf("LoadSettings = %+v, %v; want an empty Settings at generation 3", got, err)
+	}
+}
+
+// R1 (#1011): a passphrase-only entry is flat, {passphrase, key_generation}.
+func TestAPassphraseOnlyFileHoldsThePassphraseAndTheKeyGeneration(t *testing.T) {
+	dir := settingsDir(t)
+	want := Settings{Passphrase: goodPassphrase, KeyGeneration: 2}
+	if err := SaveSettings(dir, want); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, SettingsFileName)) //nolint:gosec // the test's own temp file
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, w := strings.TrimSpace(string(raw)), `{"passphrase":"`+goodPassphrase+`","key_generation":2}`; got != w {
+		t.Errorf("file = %s, want %s", got, w)
+	}
+	got, err := LoadSettings(dir)
+	if err != nil || got != want || got.HasDestination() {
+		t.Errorf("LoadSettings = %+v, %v; want %+v, nil, with no destination", got, err, want)
+	}
+}
+
+// A file written before the passphrase had a place of its own (ADR-053 as shipped)
+// has this shape, key order and all, and must read as it always did: no migration.
+func TestAFileInTodaysShapeReadsUnchanged(t *testing.T) {
+	dir := settingsDir(t)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	today := `{"endpoint":"https://s3.example.com","bucket":"uruni-backups","region":"auto","path_style":true,` +
+		`"access_key":"AKIAEXAMPLE","secret_key":"secret-example-key","passphrase":"` + goodPassphrase + `","key_generation":4}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, SettingsFileName), []byte(today), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := Settings{
+		Endpoint: "https://s3.example.com", Bucket: "uruni-backups", Region: "auto", PathStyle: true,
+		AccessKey: "AKIAEXAMPLE", SecretKey: "secret-example-key", Passphrase: goodPassphrase, KeyGeneration: 4,
+	}
+	got, err := LoadSettings(dir)
+	if err != nil || got != want || !got.HasDestination() {
+		t.Fatalf("LoadSettings = %+v, %v; want %+v, nil", got, err, want)
+	}
+	// Saving it back writes the same bytes: the shape did not change.
+	if err := SaveSettings(dir, got); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, SettingsFileName)) //nolint:gosec // the test's own temp file
+	if err != nil || string(raw) != today {
+		t.Errorf("file after a round trip = %q, %v; want %q", raw, err, today)
+	}
+}
+
+// Removing off-site storage drops the destination and keeps the passphrase and N.
+func TestWithoutDestinationKeepsThePassphraseAndTheKeyGeneration(t *testing.T) {
+	s := goodSettings()
+	s.PathStyle = true
+	s.KeyGeneration = 5
+	got := s.WithoutDestination()
+	if got != (Settings{Passphrase: goodPassphrase, KeyGeneration: 5}) || got.HasDestination() {
+		t.Errorf("WithoutDestination = %+v, want only the passphrase and generation 5", got)
+	}
+	if err := got.Validate(); err != nil {
+		t.Errorf("Validate on a passphrase-only entry = %v, want nil", err)
+	}
+}
+
+func TestHasDestinationCountsEachDestinationFieldButNotPathStyle(t *testing.T) {
+	for name, s := range map[string]Settings{
+		"endpoint":   {Endpoint: "x"},
+		"bucket":     {Bucket: "x"},
+		"region":     {Region: "x"},
+		"access key": {AccessKey: "x"},
+		"secret key": {SecretKey: "x"},
+	} {
+		if !s.HasDestination() {
+			t.Errorf("%s alone: HasDestination = false, want true", name)
+		}
+	}
+	for name, s := range map[string]Settings{
+		"nothing":         {},
+		"path style only": {PathStyle: true},
+		"passphrase only": {Passphrase: goodPassphrase, KeyGeneration: 1},
+		"generation only": {KeyGeneration: 3},
+	} {
+		if s.HasDestination() {
+			t.Errorf("%s: HasDestination = true, want false", name)
+		}
 	}
 }
 
@@ -307,6 +401,10 @@ func TestEmptySettingsAreValidToLoadButNotToSave(t *testing.T) {
 	var fe *FieldError
 	if err := (Settings{}).RequireComplete(); !errors.As(err, &fe) || fe.Field != "endpoint" {
 		t.Errorf("RequireComplete on empty settings = %v, want a FieldError for endpoint", err)
+	}
+	// A passphrase alone is valid to hold and still not a destination to save.
+	if err := (Settings{Passphrase: goodPassphrase, KeyGeneration: 1}).RequireComplete(); !errors.As(err, &fe) || fe.Field != "endpoint" {
+		t.Errorf("RequireComplete on a passphrase-only entry = %v, want a FieldError for endpoint", err)
 	}
 }
 

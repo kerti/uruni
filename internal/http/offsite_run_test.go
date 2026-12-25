@@ -303,16 +303,26 @@ func TestSavingAndRemovingTellTheUploader(t *testing.T) {
 	t.Parallel()
 	f := newOffsiteFixture(t, false)
 
+	// With no passphrase the save is refused first, and the uploader hears nothing.
+	if rec := f.do(http.MethodPut, "/api/offsite", ofBody(nil)); rec.Code != http.StatusConflict {
+		t.Fatalf("a save with no passphrase = %d %s, want 409", rec.Code, rec.Body.String())
+	}
+	// Setting the passphrase tells it too (a new N is what makes it upload again), with no destination.
+	f.setPassphrase(ofPassphrase)
+	if got := f.runner.settingsChanges(); len(got) != 1 || got[0].HasDestination() || got[0].KeyGeneration != 1 {
+		t.Fatalf("after setting the passphrase the uploader was told %+v, want one change with no destination", got)
+	}
+
 	if rec := f.do(http.MethodPut, "/api/offsite", ofBody(func(m map[string]any) { delete(m, "region") })); rec.Code == http.StatusOK {
 		t.Fatalf("a bad save was accepted: %s", rec.Body.String())
 	}
-	if got := f.runner.settingsChanges(); len(got) != 0 {
+	if got := f.runner.settingsChanges(); len(got) != 1 {
 		t.Fatalf("a refused save told the uploader: %v", got)
 	}
 
 	f.save(nil)
 	got := f.runner.settingsChanges()
-	if len(got) != 1 || got[0].Bucket != "uruni-backups" || got[0].KeyGeneration != f.stored().KeyGeneration || got[0].Passphrase != ofPassphrase {
+	if len(got) != 2 || got[1].Bucket != "uruni-backups" || got[1].KeyGeneration != f.stored().KeyGeneration || got[1].Passphrase != ofPassphrase {
 		t.Fatalf("after a save the uploader was told %+v, want the stored settings", got)
 	}
 
@@ -320,7 +330,7 @@ func TestSavingAndRemovingTellTheUploader(t *testing.T) {
 		t.Fatalf("remove = %d", rec.Code)
 	}
 	got = f.runner.settingsChanges()
-	if len(got) != 2 || !got[1].IsEmpty() {
+	if len(got) != 3 || got[2].HasDestination() {
 		t.Errorf("after a removal the uploader was told %+v, want the empty settings", got)
 	}
 

@@ -333,6 +333,16 @@ func (a *api) routes(r chi.Router) {
 		// The bucket's dumps for Cadangan's restore list (ADR-053): one row per dump.
 		r.With(offsiteCall).Get("/offsite/backups", a.listOffsiteBackups)
 
+		// The backup passphrase (ADR-058, #1011): a setting of its own, beside the
+		// off-site destination in the one settings file. Reading is open to the
+		// session; the three writes ask the current password and are refused in the
+		// demo like the off-site settings. chi tries "/backups/passphrase/clear" and
+		// the static "/backups/passphrase" before "/backups/{name}", which is a POST
+		// of one segment and never meets them.
+		r.Get("/backups/passphrase", a.getBackupPassphrase)
+		r.With(a.refuseOffsiteInDemo).Put("/backups/passphrase", a.setBackupPassphrase)
+		r.With(a.refuseOffsiteInDemo).Post("/backups/passphrase/clear", a.clearBackupPassphrase)
+
 		// The Cadangan card's two routes (ADR-012/013): what server-side dumps
 		// exist, and downloading one by name. Distinct from the singular /backup,
 		// which builds a fresh zip on demand; these only read URUNI_BACKUP_DIR.
