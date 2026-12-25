@@ -7,7 +7,7 @@ import { ToastProvider } from '@/components/toast/ToastProvider'
 import User from '@/screens/Settings/User'
 import { copy } from '@/copy/id'
 import { DemoMode } from '@/lib/demoMode'
-import type { AuthUser } from '@/lib/auth'
+import type { CurrentUser } from '@/lib/auth'
 
 const text = copy.settings.user
 
@@ -19,7 +19,7 @@ function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 }
 
-const user = { id: 1, email: 'bendahara@example.org', created_at: 1 } satisfies AuthUser
+const user = { id: 1, email: 'bendahara@example.org', created_at: 1, mail_enabled: false } satisfies CurrentUser
 
 /** GET /api/user answers the signed-in login; each POST is recorded and
  * answered by `reply` (a success by default). */

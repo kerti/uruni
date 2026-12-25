@@ -85,6 +85,12 @@ With the email of the existing login it sets the new password and signs out ever
 | `URUNI_LOG_LEVEL` | Optional — `debug`, `info` (default), `warn`, `error`. |
 | `URUNI_LOG_FORMAT` | Optional — `text` (default) or `json`. |
 | `URUNI_SCHEDULE_MINUTE` | Optional — the minute of every hour, 0 to 59 (default `0`), at which the app does its scheduled work: the backup check, the off-site upload. See [Several instances on one box](#several-instances-on-one-box). The app refuses to start on any other value. |
+| `URUNI_SMTP_HOST` | Optional - the mail relay's host. **Mail is off while this is unset.** See [Mail](#mail). |
+| `URUNI_SMTP_PORT` | Required once the host is set - 1 to 65535 (587 is the usual one). |
+| `URUNI_SMTP_USERNAME`, `URUNI_SMTP_PASSWORD` | Optional - the relay's login. With no username, no login is attempted. |
+| `URUNI_EMAIL_FROM_ADDRESS` | Required once the host is set - the sender, one address on one line (`uruni@example.org` or `Uruni <uruni@example.org>`). |
+| `URUNI_MAIL_SEND_NOW_GAP_MINUTES` | Optional - whole minutes between two presses of "send a backup now" (default `10`). **`0` means no limit:** anyone with the treasurer's password can send as often as they ask. A negative or non-numeric value refuses to start. |
+| `URUNI_MAIL_MAX_ATTACHMENT_MB` | Optional - the largest attachment, in megabytes of 1,048,576 bytes (default `20`, at least `1`). A negative or non-numeric value refuses to start. |
 
 The compose file also sets `URUNI_DB`, `URUNI_UPLOADS_DIR` and `URUNI_BACKUP_DIR` to paths on its three volumes, and the app listens on `PORT` (16720); leave those alone unless you run the binary without compose.
 
@@ -106,6 +112,20 @@ URUNI_SCHEDULE_MINUTE=10
 ```
 
 Set it in the `.env` next to the compose file (`docker-compose.yml` passes it on). The default is `0`; sibling apps from the same family default to other minutes (Afloat 20, Balances 40) so one of each on one box is safe without setting anything.
+
+## Mail
+
+Uruni can send mail through a relay you already have (your provider's SMTP, or any relay): it is optional, and **mail is off while `URUNI_SMTP_HOST` is unset**. The app then sends nothing and shows no mail option. Set the host and the app also needs `URUNI_SMTP_PORT` and `URUNI_EMAIL_FROM_ADDRESS`, or it refuses to start; `URUNI_SMTP_USERNAME` and `URUNI_SMTP_PASSWORD` are for a relay that wants a login. Put them in the `.env` next to the compose file, which passes them on.
+
+```sh
+URUNI_SMTP_HOST=smtp.example.org
+URUNI_SMTP_PORT=587
+URUNI_SMTP_USERNAME=uruni@example.org
+URUNI_SMTP_PASSWORD=...
+URUNI_EMAIL_FROM_ADDRESS=uruni@example.org
+```
+
+The connection upgrades to TLS (STARTTLS) when the relay offers it, and the password is never sent in the clear to a relay that does not. The password is never written to the log; the log says only whether mail is on. This release only sets the transport up: nothing is sent yet, and the public demo never sends mail.
 
 ## Data & backups
 

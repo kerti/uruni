@@ -17,7 +17,7 @@ import { parseDialogTarget } from '@/lib/dialogTarget'
 import { hasCode } from '@/lib/errorCopy'
 import { useApi, useWrite } from '@/lib/useApi'
 import { useDialogParam } from '@/lib/useDialogParam'
-import type { AuthUser } from '@/lib/auth'
+import type { CurrentUser } from '@/lib/auth'
 
 const text = copy.settings.user
 
@@ -52,7 +52,7 @@ function focusField(id: string) {
  * dropped, replacing the history entry.
  */
 export default function User() {
-  const [loadState, loadRun] = useApi<AuthUser>()
+  const [loadState, loadRun] = useApi<CurrentUser>()
   const toast = useToast()
   const { value, clear } = useDialogParam()
 
@@ -141,12 +141,12 @@ function EmailForm({
   currentEmail: string
   current: string
   setCurrent: (value: string) => void
-  onChanged: (user: AuthUser) => void
+  onChanged: (user: CurrentUser) => void
 }) {
   // changeEmail answers a lost response with a plain connection error
   // (lib/auth.ts, plainConnectionError), never write_outcome_unknown, so
   // there is no unknown outcome to re-read for.
-  const [state, run] = useWrite<AuthUser>(null)
+  const [state, run] = useWrite<CurrentUser>(null)
   const [email, setEmail] = useState('')
   const demo = useDemoMode()
 

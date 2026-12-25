@@ -96,7 +96,14 @@ type Config struct {
 	// clock and not to boot. Several instances on one box should differ by at
 	// least 5 minutes (SELF-HOSTING.md).
 	ScheduleMinute int
+	// Mail is the SMTP transport settings and the two mail limits (ADR-058).
+	// Mail is off while URUNI_SMTP_HOST is unset.
+	Mail Mail
 }
+
+// MailEnabled is whether mail is on: the SMTP host is set. It is the one answer
+// GET /api/user gives the client.
+func (c Config) MailEnabled() bool { return c.Mail.Enabled }
 
 // Load reads and validates the whole environment table in ADR-019. It returns
 // the first problem found, not a list: an operator fixes one variable and
@@ -140,6 +147,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if err := loadScheduleMinute(&cfg); err != nil {
+		return Config{}, err
+	}
+	if err := loadMail(&cfg); err != nil {
 		return Config{}, err
 	}
 
