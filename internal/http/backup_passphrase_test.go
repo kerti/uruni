@@ -1,10 +1,12 @@
 package http
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -129,7 +131,8 @@ func TestBackupPassphraseChangeRaisesTheGenerationAndTheSameValueDoesNot(t *test
 }
 
 // A change with a destination set keeps the destination, raises N, tells the uploader
-// (which uploads every local dump again under the new N) and never lists the bucket.
+// (which uploads every local dump again under the new N) and lists the bucket once,
+// briefly. The same value lists nothing.
 func TestBackupPassphraseChangeWithADestinationKeepsItAndTellsTheUploader(t *testing.T) {
 	t.Parallel()
 	f := newOffsiteFixture(t, false)
@@ -146,11 +149,55 @@ func TestBackupPassphraseChangeWithADestinationKeepsItAndTellsTheUploader(t *tes
 	if len(changes) != told+1 || changes[len(changes)-1] != got {
 		t.Errorf("the uploader was told %+v, want the stored settings", changes)
 	}
-	if n := f.bucket.called("list"); n != listed {
-		t.Errorf("changing the passphrase listed the bucket (%d listings, was %d)", n, listed)
+	if n := f.bucket.called("list"); n != listed+1 {
+		t.Errorf("changing the passphrase made %d listings, want 1", n-listed)
+	}
+	if d := f.bucket.listWithin; d <= 0 || d > passphraseListTimeout {
+		t.Errorf("the listing was given %v, want at most %v", d, passphraseListTimeout)
+	}
+	wantPassphrase(t, f.putPassphrase(secondPassphrase, ofPassword), true, 2)
+	if n := f.bucket.called("list"); n != listed+1 {
+		t.Error("the same passphrase listed the bucket")
 	}
 	if st := decodeInto[offsiteResponse](t, f.do(http.MethodGet, "/api/offsite", nil)); st.Status != "ready" {
 		t.Errorf("GET /api/offsite = %+v, want ready", st)
+	}
+}
+
+// Ruling K2 (#1018): with a destination set, N goes one past the highest found there,
+// and nothing about the bucket ever stops the change.
+func TestBackupPassphraseChangeTakesTheGenerationFromTheBucketBestEffort(t *testing.T) {
+	t.Parallel()
+	const dump = "uruni-20261002-003000-utc8-daily-fv2-0123456789ab"
+	key := func(n int) []string { return []string{dump + ".k" + strconv.Itoa(n) + ".zip.age"} }
+	for _, c := range []struct {
+		name    string
+		keys    []string
+		listErr error
+		wantN   int
+		warns   bool
+	}{
+		{"nothing higher there", key(1), nil, 2, false},
+		{"a higher N there", key(7), nil, 8, false},
+		{"lands on the ceiling", key(maxKeyGeneration - 1), nil, maxKeyGeneration, false},
+		{"past the ceiling", key(maxKeyGeneration), nil, 2, true},
+		{"the bucket refuses", key(7), &offsite.Error{Op: "ListObjectsV2", Category: offsite.CategoryAccessDenied, Status: 403}, 2, true},
+		{"the bucket is too slow", key(7), context.DeadlineExceeded, 2, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newOffsiteFixture(t, false)
+			f.save(nil) // N = 1
+			f.bucket.keys, f.bucket.listErr = c.keys, c.listErr
+
+			wantPassphrase(t, f.putPassphrase(secondPassphrase, ofPassword), true, c.wantN)
+			if got := f.stored(); got.Passphrase != secondPassphrase || got.KeyGeneration != c.wantN {
+				t.Errorf("stored N = %d, new passphrase stored: %v; want N = %d", got.KeyGeneration, got.Passphrase == secondPassphrase, c.wantN)
+			}
+			if got := strings.Contains(f.logs.String(), "passphrase change"); got != c.warns {
+				t.Errorf("warned = %v, want %v:\n%s", got, c.warns, f.logs.String())
+			}
+		})
 	}
 }
 

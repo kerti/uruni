@@ -36,6 +36,7 @@
   "method_not_allowed",
   "not_found",
   "offsite_bucket_unreachable",
+  "offsite_generation_too_high",
   "offsite_not_configured",
   "offsite_unreachable",
   "password_too_common",

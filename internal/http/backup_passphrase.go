@@ -3,6 +3,7 @@ package http
 import (
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/kerti/uruni/internal/offsite"
 )
@@ -20,6 +21,10 @@ import (
 // backupPassphraseRefused is the security event every refused password check on
 // these routes logs.
 const backupPassphraseRefused = "backup_passphrase_change_refused"
+
+// passphraseListTimeout bounds the listing a passphrase change makes. It is short
+// because the listing is best effort: the change goes ahead without it.
+const passphraseListTimeout = 10 * time.Second
 
 // passphraseResponse is the body of all three routes. key_generation is N, the
 // `k<N>` in a locked backup's name; it is 0 while none was ever chosen.
@@ -65,11 +70,9 @@ func (a *api) getBackupPassphrase(w http.ResponseWriter, r *http.Request) {
 // The comparison with the stored value comes after the password, so a caller who
 // does not know it cannot learn whether a guess matched.
 //
-// A different value raises the key generation by one and signals the uploader, as
-// a passphrase change always did: every local dump is uploaded again under the new
-// N. The same value changes nothing: no write, no bump, no event. It does not list
-// the bucket: the destination, when there is one, was listed when it was saved, and
-// one bucket belongs to one instance (ADR-053).
+// A different value raises the key generation (nextGeneration) and signals the
+// uploader: every local dump is uploaded again under the new N. The same value
+// changes nothing: no listing, no write, no bump, no event.
 func (a *api) setBackupPassphrase(w http.ResponseWriter, r *http.Request) {
 	var req setPassphraseRequest
 	if !decodeJSON(w, r, &req) {
@@ -98,7 +101,7 @@ func (a *api) setBackupPassphrase(w http.ResponseWriter, r *http.Request) {
 
 	next := cur
 	next.Passphrase = req.Passphrase
-	next.KeyGeneration = cur.KeyGeneration + 1
+	next.KeyGeneration = a.nextGeneration(r, cur)
 	// A changed passphrase clears every user's last-mailed marks, the hash and the
 	// instant (ADR-058 M16), so the next pass mails the newest backup under the new
 	// one; the last failure stays, as a passphrase does not change why a send failed.
@@ -122,6 +125,36 @@ func (a *api) setBackupPassphrase(w http.ResponseWriter, r *http.Request) {
 	a.securityEvent(r, slog.LevelInfo, "backup_passphrase_changed")
 	a.offsiteSettingsChanged(next)
 	writeJSON(w, http.StatusOK, passphraseView(next))
+}
+
+// nextGeneration is N for a new passphrase (ADR-058 M15): the stored N plus one, or
+// one past the highest found in the bucket when that is larger, so the catch-up
+// never takes files under another passphrase for uploaded.
+//
+// The listing is best effort (#1018, ruling K2). With no destination there is none;
+// when it fails, runs out of time or finds an N past maxKeyGeneration, the answer is
+// the stored N plus one: an outage or a hostile bucket must never stop the treasurer
+// from replacing a leaked passphrase.
+func (a *api) nextGeneration(r *http.Request, cur offsite.Settings) int {
+	next := cur.KeyGeneration + 1
+	if !cur.HasDestination() {
+		return next
+	}
+	highest, err := a.highestGeneration(r.Context(), cur, passphraseListTimeout)
+	if err != nil {
+		// A client that went away is not the bucket's failure; the caller's next
+		// database call stops the request.
+		if r.Context().Err() == nil {
+			a.log(r).Warn("the bucket could not be listed for a passphrase change, so the key generation goes up by one",
+				"category", offsiteCategory(err), "error", err)
+		}
+		return next
+	}
+	if highest+1 > maxKeyGeneration {
+		a.log(r).Warn("the bucket's key generation is too high, so a passphrase change ignores it", "highest", highest)
+		return next
+	}
+	return max(next, highest+1)
 }
 
 // clearBackupPassphrase is POST /api/backups/passphrase/clear: removes the
