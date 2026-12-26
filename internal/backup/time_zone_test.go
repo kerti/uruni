@@ -184,7 +184,7 @@ func TestRetentionCountsOldAndNewScheduledNamesInOneQuota(t *testing.T) {
 		touch(t, dir, n)
 	}
 
-	if err := applyRetention(dir, ScheduledRetention, ManualRetention, PreRestoreRetention); err != nil {
+	if err := applyRetention(dir, "", ScheduledRetention, ManualRetention, PreRestoreRetention); err != nil {
 		t.Fatal(err)
 	}
 	remaining := map[string]bool{}
