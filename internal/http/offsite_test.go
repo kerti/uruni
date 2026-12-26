@@ -57,6 +57,8 @@ type fakeBucket struct {
 	prefixes []string
 	// listGate, when set, holds every List until it is closed or the request ends.
 	listGate chan struct{}
+	// listWithin is how long the last List was given; 0 when it had no deadline.
+	listWithin time.Duration
 }
 
 // logBuffer is a slog destination the tests can read back while handlers write.
@@ -135,6 +137,10 @@ func (b *fakeBucket) List(ctx context.Context, opts offsite.ListOptions) ([]offs
 	b.record("list")
 	b.mu.Lock()
 	b.prefixes = append(b.prefixes, opts.Prefix)
+	b.listWithin = 0
+	if d, ok := ctx.Deadline(); ok {
+		b.listWithin = time.Until(d)
+	}
 	b.mu.Unlock()
 	if b.listGate != nil {
 		select {
@@ -734,6 +740,52 @@ func TestOffsiteChangingTheDestinationListsTheNewOneAndBumps(t *testing.T) {
 				if last.Bucket != want.Bucket || last.Endpoint != want.Endpoint {
 					t.Errorf("listed %s %s, want the new destination %s %s", last.Endpoint, last.Bucket, want.Endpoint, want.Bucket)
 				}
+			}
+		})
+	}
+}
+
+// Ruling K1 (#1018): a destination that would push N past the ceiling is refused with
+// its own code and nothing is stored.
+func TestOffsiteSaveRefusesABucketThatPushesTheGenerationPastTheCeiling(t *testing.T) {
+	t.Parallel()
+	const dump = "uruni-20261002-003000-utc8-daily-fv2-0123456789ab"
+	for _, c := range []struct {
+		name    string
+		stored  int
+		highest int
+		wantN   int // 0: refused
+	}{
+		{"lands on the ceiling", 1, maxKeyGeneration - 1, maxKeyGeneration},
+		{"one past the ceiling", 1, maxKeyGeneration, 0},
+		{"the largest number a name can hold", 1, 999999999, 0},
+		{"a stored N already past it is not pushed", maxKeyGeneration + 5, maxKeyGeneration + 4, maxKeyGeneration + 5},
+		{"a stored N already past it is pushed", maxKeyGeneration + 5, maxKeyGeneration + 5, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newOffsiteFixture(t, false)
+			if err := offsite.SaveSettings(f.dir, offsite.Settings{Passphrase: ofPassphrase, KeyGeneration: c.stored}); err != nil {
+				t.Fatal(err)
+			}
+			before, told := f.rawFile(), len(f.runner.settingsChanges())
+			f.bucket.keys = []string{dump + ".k" + strconv.Itoa(c.highest) + ".zip.age"}
+
+			rec := f.do(http.MethodPut, "/api/offsite", ofBody(nil))
+			if c.wantN != 0 {
+				if rec.Code != http.StatusOK || f.stored().KeyGeneration != c.wantN {
+					t.Fatalf("PUT = %d %s, N = %d; want 200 and N = %d", rec.Code, rec.Body.String(), f.stored().KeyGeneration, c.wantN)
+				}
+				return
+			}
+			if rec.Code != http.StatusConflict || decodeError(t, rec).Code != "offsite_generation_too_high" {
+				t.Errorf("PUT = %d %s, want 409 offsite_generation_too_high", rec.Code, rec.Body.String())
+			}
+			if f.rawFile() != before {
+				t.Error("the refused save changed the file")
+			}
+			if len(f.runner.settingsChanges()) != told {
+				t.Error("the refused save told the uploader")
 			}
 		})
 	}

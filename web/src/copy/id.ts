@@ -272,6 +272,9 @@ export const copy = {
       // and could not reach it (502). The envelope's `category` says why; the
       // settings screen words the category.
       offsite_unreachable: 'Bucket belum bisa dihubungi, jadi pengaturannya belum disimpan.',
+      // The same listing found a backup file numbered past any real key generation (409, #1018).
+      offsite_generation_too_high:
+        'Bucket ini berisi file cadangan dengan nomor yang tidak wajar, jadi pengaturannya belum disimpan. Pakai bucket lain.',
       // The backup passphrase (ADR-058, #1011): clearing it is refused while off-site storage or
       // backups by mail still use it (409), and an off-site save is refused while none is set (409).
       backup_passphrase_used_by_offsite:

@@ -353,11 +353,12 @@ func (a *api) routes(r chi.Router) {
 		// The backup passphrase (ADR-058, #1011): a setting of its own, beside the
 		// off-site destination in the one settings file. Reading is open to the
 		// session; the three writes ask the current password and are refused in the
-		// demo like the off-site settings. chi tries "/backups/passphrase/clear" and
-		// the static "/backups/passphrase" before "/backups/{name}", which is a POST
-		// of one segment and never meets them.
+		// demo like the off-site settings. A change may wait for a save that is listing
+		// the bucket and then list it too, so it has the longer deadline. chi tries
+		// "/backups/passphrase/clear" and the static "/backups/passphrase" before
+		// "/backups/{name}", which is a POST of one segment and never meets them.
 		r.Get("/backups/passphrase", a.getBackupPassphrase)
-		r.With(a.refuseOffsiteInDemo).Put("/backups/passphrase", a.setBackupPassphrase)
+		r.With(a.refuseOffsiteInDemo, offsiteCall).Put("/backups/passphrase", a.setBackupPassphrase)
 		r.With(a.refuseOffsiteInDemo).Post("/backups/passphrase/clear", a.clearBackupPassphrase)
 
 		// The Cadangan card's two routes (ADR-012/013): what server-side dumps

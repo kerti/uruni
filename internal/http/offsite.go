@@ -30,6 +30,12 @@ import (
 // encryptions (which queue behind any upload or restore holding the scrypt slot).
 const offsiteCallTimeout = 90 * time.Second
 
+// maxKeyGeneration is the highest key generation a bucket's listing may lead to
+// (#1018, ruling K1). N rises by one for a new passphrase or a used bucket, so a
+// real one never comes near it; a name that would push N past it is foreign or
+// planted, and following it would run N up to where object names no longer parse.
+const maxKeyGeneration = 1_000_000
+
 // The settings' status, as GET reports it.
 const (
 	offsiteOff            = "off"             // nothing configured
@@ -261,13 +267,21 @@ func (a *api) saveOffsite(w http.ResponseWriter, r *http.Request) {
 	// catch-up would take for uploaded: it lists that bucket once and takes the
 	// larger of the stored N and one past the highest found. Removing the
 	// destination and adding one under the same passphrase therefore keeps N when
-	// the new bucket holds nothing at or above it.
+	// the new bucket holds nothing at or above it. A bucket that would push N past
+	// maxKeyGeneration is refused and nothing is stored: skipping its files would
+	// leave names the catch-up may take for uploaded.
 	destinationChanged := next.Endpoint != cur.Endpoint || next.Bucket != cur.Bucket
 	next.KeyGeneration = cur.KeyGeneration
 	if destinationChanged {
-		highest, err := a.highestGeneration(r.Context(), next)
+		highest, err := a.highestGeneration(r.Context(), next, offsiteCallTimeout)
 		if err != nil {
 			a.answerOffsiteUnreachable(w, r, err)
+			return
+		}
+		if highest+1 > cur.KeyGeneration && highest+1 > maxKeyGeneration {
+			a.log(r).Warn("the bucket's key generation is too high, so the off-site settings were not saved", "highest", highest)
+			writeAPIError(w, http.StatusConflict, "offsite_generation_too_high",
+				"The bucket holds backup files with an implausibly high number, so the settings were not saved.")
 			return
 		}
 		next.KeyGeneration = max(cur.KeyGeneration, highest+1)
@@ -285,13 +299,14 @@ func (a *api) saveOffsite(w http.ResponseWriter, r *http.Request) {
 }
 
 // highestGeneration lists the whole bucket s names, once, and returns the highest
-// key generation among the names that parse, or 0 when none does.
-func (a *api) highestGeneration(ctx context.Context, s offsite.Settings) (int, error) {
+// key generation among the names that parse, or 0 when none does. It gives up after
+// timeout.
+func (a *api) highestGeneration(ctx context.Context, s offsite.Settings, timeout time.Duration) (int, error) {
 	store, err := a.offsiteStore(s.Config())
 	if err != nil {
 		return 0, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, offsiteCallTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	objects, err := store.List(ctx, offsite.ListOptions{Prefix: backup.RemoteNamePrefix})
 	if err != nil {
