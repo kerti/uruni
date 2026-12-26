@@ -590,14 +590,22 @@ func writeKindWith(ctx context.Context, read documentReader, assemble zipAssembl
 // be deleted must not refuse the restore or rollback it was taken for. An error
 // here means no safety net exists. logger must not be nil.
 func WritePreRestoreDump(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, now time.Time, logger *slog.Logger) (name string, err error) {
-	name, written, err := writePreRestoreWith(ctx, readDocumentFrom(sqlDB), assembleZip, uploadsDir, backupDir, now)
+	name, _, err = writePreRestorePlan(ctx, sqlDB, uploadsDir, backupDir, "", now, logger)
+	return name, err
+}
+
+// writePreRestorePlan is WritePreRestoreDump that also returns the state the dump
+// holds, for Restore to compare with the live rows once its transaction is open. With
+// wantHash set, a fund that no longer hashes to it is ErrUndoGone and nothing is written.
+func writePreRestorePlan(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir, wantHash string, now time.Time, logger *slog.Logger) (name string, plan dumpPlan, err error) {
+	name, plan, written, err := writePreRestoreWith(ctx, readDocumentFrom(sqlDB), assembleZip, uploadsDir, backupDir, wantHash, now)
 	if err != nil {
-		return "", err
+		return "", dumpPlan{}, err
 	}
 	if written {
 		pruneAfterWrite(backupDir, name, logger)
 	}
-	return name, nil
+	return name, plan, nil
 }
 
 // writePreRestoreWith is WritePreRestoreDump's decision over an injectable
@@ -605,29 +613,32 @@ func WritePreRestoreDump(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupD
 // pre-restore dump when its hash and format match the live state, otherwise a
 // fresh one. Only the newest is compared: it is the one a retry would have
 // written, and the one that stays longest in its slots.
-func writePreRestoreWith(ctx context.Context, read documentReader, assemble zipAssembler, uploadsDir, backupDir string, now time.Time) (name string, written bool, err error) {
+func writePreRestoreWith(ctx context.Context, read documentReader, assemble zipAssembler, uploadsDir, backupDir, wantHash string, now time.Time) (name string, plan dumpPlan, written bool, err error) {
 	dumps, err := ListDumps(backupDir)
 	if err != nil {
-		return "", false, err
+		return "", dumpPlan{}, false, err
 	}
-	plan, err := planDump(ctx, read, uploadsDir)
+	plan, err = planDump(ctx, read, uploadsDir)
 	if err != nil {
-		return "", false, err
+		return "", dumpPlan{}, false, err
+	}
+	if wantHash != "" && plan.hash != wantHash {
+		return "", dumpPlan{}, false, ErrUndoGone
 	}
 	for _, d := range dumps { // newest first
 		if d.Kind != KindPreRestore {
 			continue
 		}
 		if d.Hash == shortHash(plan.hash) && d.FormatVersion == plan.doc.FormatVersion {
-			return d.Name, false, nil
+			return d.Name, plan, false, nil
 		}
 		break
 	}
 	name = BuildDumpName(now, KindPreRestore, plan.doc.FormatVersion, plan.hash)
 	if err := plan.writeTo(assemble, uploadsDir, backupDir, name); err != nil {
-		return "", false, err
+		return "", dumpPlan{}, false, err
 	}
-	return name, true, nil
+	return name, plan, true, nil
 }
 
 // removeOldDump deletes one dump file for applyRetention. It is os.Remove; a
@@ -684,12 +695,13 @@ func applyRetention(backupDir, written string, scheduledKeep, manualKeep, preRes
 
 	quota := map[Kind]int{KindScheduled: scheduledKeep, KindManual: manualKeep, KindPreRestore: preRestoreKeep}
 	seen := map[Kind]int{}
-	// The dump an undo offer points to stays while the offer's file does (undo.go).
-	keep := protectedDump(backupDir)
+	// The dump an undo offer points to stays while the offer's file does (undo.go), and
+	// every pre-restore dump does while that file cannot be read (#1028).
+	keep, unreadable := protectedDump(backupDir)
 
 	for _, d := range dumps {
 		seen[d.Kind]++
-		if seen[d.Kind] <= quota[d.Kind] || d.Name == keep || d.Name == written {
+		if seen[d.Kind] <= quota[d.Kind] || d.Name == keep || d.Name == written || (unreadable && d.Kind == KindPreRestore) {
 			continue
 		}
 		if err := removeOldDump(filepath.Join(backupDir, d.Name)); err != nil && !errors.Is(err, os.ErrNotExist) {

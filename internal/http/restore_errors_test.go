@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image/color"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -350,4 +352,22 @@ func TestTheSweepLeavesATakenStageAlone(t *testing.T) {
 			t.Errorf("stat(taken file) = %v, want it untouched", err)
 		}
 	})
+}
+
+// The refusals backup.Restore makes when the data moved under it (#1028), wrapped or not:
+// a restore can be started again, an undo's offer is gone.
+func TestARestoreRefusedForChangedDataHasItsOwnAnswer(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{backup.ErrDataChanged, http.StatusConflict, "restore_data_changed"},
+		{fmt.Errorf("wrapped: %w", backup.ErrUndoGone), http.StatusGone, "restore_undo_unavailable"},
+	} {
+		rec := httptest.NewRecorder()
+		writeRestoreCommitError(rec, slog.New(slog.DiscardHandler), c.err)
+		assertAPIError(t, rec, c.status, c.code)
+	}
 }

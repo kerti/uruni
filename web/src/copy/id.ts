@@ -460,6 +460,10 @@ export const copy = {
         'Jumlah di file ini tidak cocok dengan catatan di dalamnya, jadi file ini tidak bisa dipakai untuk memulihkan. Coba file cadangan yang lain.',
       // A rolled-back restore (ADR-012's numbers check) - nothing in the kas
       // changed, and the wording says so rather than leaving her to guess.
+      // Something was saved between the safety net and the restore itself (409, #1028). The staged file
+      // is used up, so she starts from picking the backup again.
+      restore_data_changed:
+        'Ada catatan yang berubah saat pemulihan berjalan, jadi tidak ada yang dipulihkan. Ulangi pemulihannya dari awal, ya.',
       restore_totals_mismatch: 'Ada yang tidak cocok saat memeriksa hasil pemulihan, jadi tidak ada yang diubah.',
       restore_upload_expired: 'Unggahan ini sudah kedaluwarsa. Unggah lagi file cadangannya.',
       // Kembalikan data sebelumnya (ADR-057 section 7): the offer ends the moment the data changes

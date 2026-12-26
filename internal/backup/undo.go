@@ -50,7 +50,13 @@ type undoRecord struct {
 type UndoOffer struct {
 	Name       string
 	RestoredAt time.Time
+	// loadedHash is what the fund must still hash to when the undo runs.
+	loadedHash string
 }
+
+// ErrUndoGone is Restore's refusal of an undo whose offer stopped holding: the fund
+// changed after CurrentUndo read it. Nothing was changed.
+var ErrUndoGone = errors.New("backup: the data changed since the restore, so it can no longer be undone")
 
 // readUndoRecord reads the file as it stands. A missing, unreadable-as-JSON or
 // incomplete file is no record (ok false) and is not an error: the next restore
@@ -73,12 +79,17 @@ func readUndoRecord(backupDir string) (rec undoRecord, ok bool, err error) {
 // protectedDump is the dump name retention must keep, or "" when there is no
 // record. Retention has no database to ask whether the record still holds, so a
 // record that is on disk protects its dump; CurrentUndo removes one that no longer holds.
-func protectedDump(backupDir string) string {
+// unreadable is true when a record may be there and could not be read: which dump it
+// names is unknown then, so retention keeps them all.
+func protectedDump(backupDir string) (name string, unreadable bool) {
 	rec, ok, err := readUndoRecord(backupDir)
-	if err != nil || !ok {
-		return ""
+	if err != nil {
+		return "", true
 	}
-	return rec.PreRestore
+	if !ok {
+		return "", false
+	}
+	return rec.PreRestore, false
 }
 
 // removeUndoRecord deletes the file; one that is already gone is fine.
@@ -152,5 +163,5 @@ func currentUndoWith(ctx context.Context, read documentReader, uploadsDir, backu
 	if plan.hash != rec.LoadedHash {
 		return UndoOffer{}, false, removeUndoRecord(backupDir)
 	}
-	return UndoOffer{Name: rec.PreRestore, RestoredAt: when}, true, nil
+	return UndoOffer{Name: rec.PreRestore, RestoredAt: when, loadedHash: rec.LoadedHash}, true, nil
 }

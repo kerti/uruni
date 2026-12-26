@@ -524,8 +524,8 @@ func (a *api) confirmRestore(w http.ResponseWriter, r *http.Request) {
 // restoreNote is what finishRestore tells the alert about the restore it makes: where
 // the backup came from, or, for an undo, the restore that is being undone.
 type restoreNote struct {
-	from   restoreFrom
-	undoOf time.Time
+	from restoreFrom
+	undo *backup.UndoOffer
 }
 
 // alertRestore sends the restore (or undo) alert after a restore committed. It is the
@@ -542,8 +542,8 @@ type restoreNote struct {
 // the mailer. A failure is logged by its code and changes nothing (best effort).
 func (a *api) alertRestore(r *http.Request, at time.Time, note restoreNote, before []string) {
 	a.alerts.Detach(r.Context(), func(ctx context.Context) {
-		if !note.undoOf.IsZero() {
-			a.alerts.RestoreUndone(ctx, at, note.undoOf, before)
+		if note.undo != nil {
+			a.alerts.RestoreUndone(ctx, at, note.undo.RestoredAt, before)
 			return
 		}
 		a.alerts.RestoreDone(ctx, alerts.RestoreDone{
@@ -563,7 +563,7 @@ func (a *api) finishRestore(w http.ResponseWriter, r *http.Request, parsed backu
 	before := a.alerts.Recipients(r.Context())
 	at := a.now()
 	restoreErr := backup.Restore(r.Context(), backup.RestoreParams{
-		DB: a.sqlDB, UploadsDir: a.uploadsDir, BackupDir: a.backupDir, Parsed: parsed, Now: at, Logger: a.log(r),
+		DB: a.sqlDB, UploadsDir: a.uploadsDir, BackupDir: a.backupDir, Parsed: parsed, Now: at, Logger: a.log(r), Undo: note.undo,
 	})
 	if err := os.Remove(parsed.StagingPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		a.log(r).Error("removing restore staging file after confirm", "error", err)
@@ -596,6 +596,16 @@ func (a *api) finishRestore(w http.ResponseWriter, r *http.Request, parsed backu
 func writeRestoreCommitError(w http.ResponseWriter, logger interface {
 	Error(msg string, args ...any)
 }, err error) {
+	if errors.Is(err, backup.ErrDataChanged) {
+		writeAPIError(w, http.StatusConflict, "restore_data_changed",
+			"The data changed while the restore was running, so nothing was restored. Start the restore again.")
+		return
+	}
+	if errors.Is(err, backup.ErrUndoGone) {
+		writeAPIError(w, http.StatusGone, "restore_undo_unavailable",
+			"There is no restore to undo: the data has changed since the last restore.")
+		return
+	}
 	if errors.Is(err, backup.ErrTotalsMismatch) {
 		writeAPIError(w, http.StatusUnprocessableEntity, "restore_totals_mismatch",
 			"The restored totals did not match the file, so nothing was changed.")

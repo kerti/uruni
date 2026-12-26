@@ -585,6 +585,31 @@ type RestoreParams struct {
 	// safety-net dump's prune warning. Required, never nil (internal/http
 	// passes the request's logger).
 	Logger *slog.Logger
+	// Undo is set when this restore undoes the last one: the offer CurrentUndo gave.
+	// The restore is then refused (ErrUndoGone) unless the fund is still exactly what
+	// that offer was made for, up to the moment its rows are replaced.
+	Undo *UndoOffer
+}
+
+// ErrDataChanged is Restore's refusal when something was saved between the safety-net
+// dump and the restore's own transaction. Nothing was changed: going on would erase
+// that write, which no dump holds.
+var ErrDataChanged = errors.New("backup: the data changed while the restore was starting")
+
+// restoreHooks are the instants a test needs to reach inside a restore; nil in production.
+type restoreHooks struct {
+	afterSafetyNet func() // the dump is written, the transaction is not open yet
+	afterCommit    func() // the rows are committed, the new undo record is not written yet
+}
+
+// liveGuard is what Restore asks of restoreCore beyond the restore itself. The zero
+// value asks nothing (the rebuild: its target is a fresh file nobody else writes to).
+type liveGuard struct {
+	// want is the live document's bytes as the safety-net dump holds them; the rows
+	// must still read as these inside the transaction, or it is ErrDataChanged.
+	want []byte
+	// beforeCommit runs once everything is proven, right before COMMIT.
+	beforeCommit func()
 }
 
 // Restore is the in-app write side of ADR-012's restore path: a safety-net
@@ -605,13 +630,43 @@ type RestoreParams struct {
 // connection before the write transaction asks for it. Only a failure to write
 // that dump refuses the restore; an old dump it could not prune afterward is
 // logged on p.Logger and the restore goes on.
+//
+// Another request can commit in that gap, so the transaction reads the live rows
+// again before it clears any (ADR-057 section 7, #1028) and refuses with ErrDataChanged,
+// or ErrUndoGone for an undo, when they are not what the dump holds.
 func Restore(ctx context.Context, p RestoreParams) error {
-	preRestore, err := WritePreRestoreDump(ctx, p.DB, p.UploadsDir, p.BackupDir, p.Now, p.Logger)
+	return restoreWith(ctx, p, restoreHooks{})
+}
+
+func restoreWith(ctx context.Context, p RestoreParams, hooks restoreHooks) error {
+	wantHash := ""
+	if p.Undo != nil {
+		wantHash = p.Undo.loadedHash
+	}
+	preRestore, plan, err := writePreRestorePlan(ctx, p.DB, p.UploadsDir, p.BackupDir, wantHash, p.Now, p.Logger)
 	if err != nil {
 		return fmt.Errorf("backup: writing the safety-net dump: %w", err)
 	}
-	if _, err := restoreCore(ctx, p.DB, p.UploadsDir, p.Parsed, keepLiveUser); err != nil {
+	if hooks.afterSafetyNet != nil {
+		hooks.afterSafetyNet()
+	}
+	guard := liveGuard{want: plan.docBytes, beforeCommit: func() {
+		// The standing offer goes before the commit, not after (#1028): a crash between
+		// the commit and the new record would leave it, and when this restore loads the
+		// same data as the last one it would hold again and lead back past the edits
+		// made in between. The price is that a COMMIT that fails loses that offer.
+		if err := removeUndoRecord(p.BackupDir); err != nil {
+			p.Logger.Warn("backup: could not clear the previous undo offer", "error", err)
+		}
+	}}
+	if _, err := restoreCore(ctx, p.DB, p.UploadsDir, p.Parsed, keepLiveUser, guard); err != nil {
+		if p.Undo != nil && errors.Is(err, ErrDataChanged) {
+			return ErrUndoGone
+		}
 		return err
+	}
+	if hooks.afterCommit != nil {
+		hooks.afterCommit()
 	}
 	// The restore is committed: offer to undo it (undo.go). The offer is a
 	// convenience, so a failure to write it never reports the restore as failed;
@@ -650,7 +705,7 @@ func RestoreForRebuild(ctx context.Context, sqlDB *sql.DB, uploadsDir string, pa
 	if err := CheckRebuildLogin(parsed.Document); err != nil {
 		return nil, err
 	}
-	return restoreCore(ctx, sqlDB, uploadsDir, parsed, carryBackupUser)
+	return restoreCore(ctx, sqlDB, uploadsDir, parsed, carryBackupUser, liveGuard{})
 }
 
 // RemoveCreatedReceipts deletes the files RestoreForRebuild reported, best
@@ -661,7 +716,7 @@ func RemoveCreatedReceipts(paths []string) { removeFiles(paths) }
 // then the one write transaction. A restore that fails removes the receipt
 // files it created, so a refused restore changes nothing on disk but what the
 // caller wrote before it.
-func restoreCore(ctx context.Context, sqlDB *sql.DB, uploadsDir string, parsed ParsedUpload, users userMode) (created []string, err error) {
+func restoreCore(ctx context.Context, sqlDB *sql.DB, uploadsDir string, parsed ParsedUpload, users userMode, guard liveGuard) (created []string, err error) {
 	// Receipt files this restore created (not ones already on disk under the
 	// same name) are removed if anything fails before the commit.
 	written, err := extractReceipts(uploadsDir, parsed.Document, parsed.StagingPath)
@@ -680,6 +735,24 @@ func restoreCore(ctx context.Context, sqlDB *sql.DB, uploadsDir string, parsed P
 		return nil, fmt.Errorf("backup: beginning the restore transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }() // no-op once Commit has run
+
+	// From here no other request can write: the pool has one connection (ADR-004) and
+	// this transaction holds it. The document's bytes are compared, not the change hash:
+	// the hash also counts receipt files missing from disk, and extractReceipts above
+	// may just have put some back.
+	if guard.want != nil {
+		doc, _, err := readDocument(ctx, store.New(tx))
+		if err != nil {
+			return nil, err
+		}
+		live, err := marshalDocument(doc)
+		if err != nil {
+			return nil, err
+		}
+		if !bytes.Equal(live, guard.want) {
+			return nil, ErrDataChanged
+		}
+	}
 
 	if _, err := tx.ExecContext(ctx, "PRAGMA defer_foreign_keys = ON"); err != nil {
 		return nil, fmt.Errorf("backup: setting defer_foreign_keys: %w", err)
@@ -742,6 +815,9 @@ func restoreCore(ctx context.Context, sqlDB *sql.DB, uploadsDir string, parsed P
 		return nil, err
 	}
 
+	if guard.beforeCommit != nil {
+		guard.beforeCommit()
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("backup: committing the restore: %w", err)
 	}
