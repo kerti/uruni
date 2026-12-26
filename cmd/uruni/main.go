@@ -20,6 +20,7 @@ import (
 	"github.com/kerti/uruni/internal/alerts"
 	"github.com/kerti/uruni/internal/auth"
 	"github.com/kerti/uruni/internal/backup"
+	"github.com/kerti/uruni/internal/backupmail"
 	"github.com/kerti/uruni/internal/config"
 	"github.com/kerti/uruni/internal/demo"
 	uruniHTTP "github.com/kerti/uruni/internal/http"
@@ -93,8 +94,9 @@ func serveContext(parent context.Context) error {
 
 	// Mail (ADR-058): config.Load judged the settings, so a host with no port or
 	// sender has already refused this boot. The demo never sends mail, whatever
-	// else is set. The alerts (internal/alerts) send through it; backups by mail
-	// will. Never log the settings beyond whether mail is on.
+	// else is set. The alerts (internal/alerts) and backups by mail
+	// (internal/backupmail) send through it. Never log the settings beyond whether
+	// mail is on.
 	mailCfg := cfg.Mail
 	if cfg.Demo {
 		mailCfg = config.Mail{}
@@ -172,6 +174,16 @@ func serveContext(parent context.Context) error {
 	// so the restore routes and the uploader hold it either way.
 	alerter := alerts.New(alerts.Config{Mailer: mailer, Enabled: mailCfg.Enabled, Queries: q, BaseURL: cfg.BaseURL, Logger: logger})
 
+	// Backups by mail (ADR-058 section 4), on a goroutine of its own. The settings
+	// lock is the one the settings routes hold, so a passphrase change and a send's
+	// marks cannot cross.
+	settingsLock := offsite.NewSettingsLock()
+	mailedBackups := backupmail.New(backupmail.Config{
+		Mailer: mailer, Enabled: mailCfg.Enabled, Catalog: alerter, Queries: q,
+		BackupDir: cfg.BackupDir, SettingsDir: offsite.DirFor(cfg.DBPath), SettingsLock: settingsLock,
+		MaxAttachmentBytes: mailCfg.MaxAttachmentBytes, SendNowGap: mailCfg.SendNowGap, Logger: logger,
+	})
+
 	// URUNI_DEMO (ADR-045): the project's public demo. Seeds an empty database,
 	// and refuses to boot over anyone's real data. Before the boot dump and the
 	// listener, so the server never answers on a half-seeded demo.
@@ -213,9 +225,10 @@ func serveContext(parent context.Context) error {
 	// the database (who to tell, and the fund's zone).
 	// At boot it lists the bucket and uploads nothing (ListAtBoot), so the Cadangan
 	// card and /healthz are right within seconds; uploads wait for the first pass.
-	// Both are joined by the one schedulerDone, concurrently, under the one
-	// schedulerShutdownTimeout: the shutdown budget gains no line, and a PUT in
-	// flight is cancelled by the same ctx.
+	// The backup sender runs beside them, told of the same ticks. All three are
+	// joined by the one schedulerDone, concurrently, under the one
+	// schedulerShutdownTimeout: the shutdown budget gains no line, and a PUT or a
+	// mail in flight (a "send now" included) is cancelled by the same ctx.
 	// "Cadangkan sekarang" (ADR-056) reaches the scheduler's goroutine through presses: the
 	// handler waits for how the press's tick ended and never writes a dump itself.
 	presses := backup.NewPresses()
@@ -225,11 +238,19 @@ func serveContext(parent context.Context) error {
 	uploader.ListAtBoot()
 	schedulerDone := make(chan struct{})
 	var background sync.WaitGroup
-	background.Add(2)
+	afterTick := func(r backup.TickResult) {
+		uploader.AfterTick(r)
+		mailedBackups.AfterTick(r)
+	}
+	background.Add(3)
 	go func() {
 		defer background.Done()
-		backup.RunSchedulerWithHooks(ctx, sqlDB, cfg.UploadsDir, cfg.BackupDir, logger,
-			backup.SchedulerHooks{Minute: cfg.ScheduleMinute, Presses: presses, AfterTick: uploader.AfterTick})
+		runScheduler(ctx, sqlDB, cfg.UploadsDir, cfg.BackupDir, logger,
+			backup.SchedulerHooks{Minute: cfg.ScheduleMinute, Presses: presses, AfterTick: afterTick})
+	}()
+	go func() {
+		defer background.Done()
+		mailedBackups.Run(ctx)
 	}()
 	go func() {
 		defer background.Done()
@@ -256,6 +277,7 @@ func serveContext(parent context.Context) error {
 			Ledger: l, Queries: q, DB: sqlDB, DBFileCheck: dbFile.Check, Logger: logger,
 			Auth: au, BaseURL: cfg.BaseURL, UploadsDir: cfg.UploadsDir, BackupDir: cfg.BackupDir, TrustedProxies: cfg.TrustedProxies, Demo: demoLogin,
 			OffsiteDir: offsite.DirFor(cfg.DBPath), Offsite: uploader, Backups: presses, MailEnabled: mailCfg.Enabled, Alerts: alerter,
+			BackupMail: mailedBackups, SettingsLock: settingsLock,
 		}))
 
 	errc := make(chan error, 1)
@@ -299,6 +321,10 @@ func serveContext(parent context.Context) error {
 		return shutdown(srv, requests, scheduler, alerter.Wait, bounds, logger)
 	}
 }
+
+// runScheduler is the backup scheduler. A variable only so a test can make a pass
+// happen without waiting for the set minute; nothing sets it in production.
+var runScheduler = backup.RunSchedulerWithHooks
 
 // demoMaxUptime is how long `serve` runs under URUNI_DEMO before it shuts down
 // and exits 0 (ADR-045 decision 3): no demo state outlives an hour. A variable

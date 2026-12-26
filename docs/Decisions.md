@@ -2,7 +2,7 @@
 
 *A running record of what we've decided and why. Anything here can still change.*
 
-Last updated: 2026-10-21 (epic #523 closed out: the schema before v1.0)
+Last updated: 2026-12-26 (mail is back, for backups only)
 
 ## What belongs in this file
 
@@ -402,7 +402,7 @@ Grill A, pulled into M6. The rulings live in [ADR-012](./ADR/012-backup-and-expo
 - **The backup is one `.zip`** (`uruni.json` + `receipts/`), because a JSON-only file restores receipt rows pointing at nothing.
 - **Restore is in the app**, atomic in one transaction, a safety-net backup first, and proved by recomputed totals. Not CLI-only: recovery should not need SSH. No maintenance mode: the single connection already gives it.
 - **Daily server-side dumps are on by default**, change-only, last 7 plus 3 safety nets (plus the last 3 made with *Cadangkan sekarang*, [ADR-056](./ADR/056-one-backup-button-and-a-bucket-that-never-goes-stale.md)), listed and restorable in the app. PRD section 7.10 said "host can enable"; the calm default is on. ~~Off-site copies are an operator recommendation, never an app feature.~~ Reversed 2026-12-13 by [ADR-053](./ADR/053-off-site-backups-to-s3.md) (#940).
-- **Email is cut**, backups and reports both. Photos outgrow attachments, members hold no address, and scheduled mail is reminder machinery (PRD section 4). The public report link is the monthly-report channel.
+- **Email is cut**, backups and reports both. Photos outgrow attachments, members hold no address, and scheduled mail is reminder machinery (PRD section 4). The public report link is the monthly-report channel. *Reversed for backups 2026-12-24 - see "Mail is back, for backups only" below; reports stay cut.*
 - **Excel stays, as `.xlsx`, in M8** - CSV breaks on Indonesian-locale Excel.
 - **The importer's format upgrade chain gates `v1.0.0`.**
 
@@ -480,3 +480,7 @@ The app is treated as feature-complete apart from the Excel workbook. #386 (chan
 ## The hero leads with what the fund can use (decided 2026-11-19)
 
 **While any talangan is owed, Beranda's hero headline is *Dana tersedia*: the balance less what is owed** (#836), with *Saldo kas* and *Talangan* (the owed total) as a subtraction on their own lines beneath; the public report and PDF match. It reverses #406's "never a subtraction": a live treasurer read Rp600.000 when three quarters of it was owed back to her, because the owed row sat below Saldo per pos, out of a glance's reach. Nothing in the ledger changed - the balance is still the cash, Saldo per lokasi and cek kas still count it, and the owed total is the same sum as before. A negative headline keeps the hero's calm style; the lines beneath explain it. The levy case (PRD section 7.6, ADR-024) still has no second figure: a levy is owed to no one until paid, a talangan is a named member's claim.
+
+## Mail is back, for backups only (decided 2026-12-24)
+
+**Uruni sends mail again, and only about backups** ([ADR-058](./ADR/058-backup-alerts-and-backups-by-mail.md), #1002), reversing the 2026-09-28 cut. Off-site storage needs an S3 bucket, which many treasurers cannot set up; a mailbox they already have. Two things go out, both to the treasurer's own login address and only where the operator has set up SMTP: alerts about the backups themselves, and the newest backup, always encrypted under her passphrase. The line that keeps it from growing: **mail never carries a reminder or anything about dues, and never goes to a member**, who has no address here (PRD sections 4 and 6).

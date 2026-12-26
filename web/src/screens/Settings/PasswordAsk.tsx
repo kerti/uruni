@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { DialogFooter } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { copy } from '@/copy/id'
+import type { ErrorMessages } from '@/lib/errorCopy'
 import { useWrite } from '@/lib/useApi'
 
 /**
@@ -22,6 +23,7 @@ export default function PasswordAsk({
   confirmLabel,
   busyLabel,
   cancelLabel,
+  messages,
   onSubmit,
   onCancel,
 }: {
@@ -31,6 +33,8 @@ export default function PasswordAsk({
   busyLabel: string
   /** Tutup in a dialog of its own; Kembali where the form stands in for a dialog's actions. */
   cancelLabel: string
+  /** This ask's own words for some error codes, ahead of the shared ones. */
+  messages?: ErrorMessages
   onSubmit: (password: string) => Promise<void>
   onCancel: () => void
 }) {
@@ -61,7 +65,7 @@ export default function PasswordAsk({
           disabled={busy}
         />
       </div>
-      {state.status === 'error' && state.error && <ErrorState error={state.error} />}
+      {state.status === 'error' && state.error && <ErrorState error={state.error} messages={messages} />}
       <DialogFooter className="mt-1">
         <Button type="button" variant="outline" size="lg" disabled={busy} onClick={onCancel}>
           {cancelLabel}

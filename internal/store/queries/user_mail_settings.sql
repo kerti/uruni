@@ -54,3 +54,36 @@ SELECT u.id AS user_id, u.email, CAST(COALESCE(m.backup_alerts, 1) AS INTEGER) A
 FROM "user" u
 LEFT JOIN user_mail_settings m ON m.user_id = u.id
 ORDER BY u.id;
+
+-- Who the send pass looks at: every user with backups by mail on.
+-- name: ListBackupByMailUsers :many
+SELECT user_id
+FROM user_mail_settings
+WHERE backups_by_mail <> 'off'
+ORDER BY user_id;
+
+-- A backup mail the relay accepted: both marks move and the last failure is
+-- cleared. A user with no row gets one with the column defaults. The address the
+-- mail went to is checked inside the statement, so an email change (which clears
+-- the marks) cannot slip between a check and the write: no row is touched then.
+-- name: RecordMailSent :execrows
+INSERT INTO user_mail_settings (user_id, last_mailed_hash12, last_mailed_at)
+SELECT u.id, CAST(sqlc.arg(hash12) AS TEXT), CAST(sqlc.arg(mailed_at) AS INTEGER)
+FROM "user" u
+WHERE u.id = sqlc.arg(user_id) AND u.email = sqlc.arg(email)
+ON CONFLICT (user_id) DO UPDATE SET
+  last_mailed_hash12 = excluded.last_mailed_hash12,
+  last_mailed_at     = excluded.last_mailed_at,
+  last_failure_code  = NULL,
+  last_failure_at    = NULL;
+
+-- A backup mail that failed: the one failure mark, overwritten by each (M11),
+-- with the same address check. The last-mailed marks stay.
+-- name: RecordMailFailure :execrows
+INSERT INTO user_mail_settings (user_id, last_failure_code, last_failure_at)
+SELECT u.id, CAST(sqlc.arg(code) AS TEXT), CAST(sqlc.arg(failed_at) AS INTEGER)
+FROM "user" u
+WHERE u.id = sqlc.arg(user_id) AND u.email = sqlc.arg(email)
+ON CONFLICT (user_id) DO UPDATE SET
+  last_failure_code = excluded.last_failure_code,
+  last_failure_at   = excluded.last_failure_at;

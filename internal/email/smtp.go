@@ -9,11 +9,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"mime"
 	"net"
 	"net/mail"
 	"net/smtp"
+	"os"
 	"strings"
 	"time"
 )
@@ -23,6 +25,17 @@ import (
 // and never answers) would block the caller for ever, since neither the dial
 // nor the smtp.Client calls time out on their own.
 const defaultSendTimeout = 30 * time.Second
+
+// defaultAnswerTimeout is how long the relay may take to answer after the final
+// dot of a mail with an attachment: it may scan or store the whole message first.
+const defaultAnswerTimeout = 2 * time.Minute
+
+// attachmentChunk is how much of a file goes out per deadline extension: whole
+// 57-byte lines, about 40 kB of base64.
+const (
+	base64LineBytes = 57 // 76 characters once encoded
+	attachmentChunk = 512 * base64LineBytes
+)
 
 // SMTPConfig configures an SMTPMailer. In development it points at Mailpit (no
 // auth, no TLS); in production at the operator's relay.
@@ -61,6 +74,8 @@ type SMTPMailer struct {
 	// to the bare address here, or the relay answers 501 (Balances #192).
 	envelope string
 	timeout  time.Duration
+	// answerTimeout bounds the wait after an attachment's final dot.
+	answerTimeout time.Duration
 	// dial is net.Dialer's DialContext; a test replaces it to stand in for a
 	// relay whose address never answers the TCP handshake.
 	dial func(ctx context.Context, network, address string) (net.Conn, error)
@@ -102,7 +117,7 @@ func NewSMTPMailer(cfg SMTPConfig) (*SMTPMailer, error) {
 		return nil, errors.New("smtp: from address is not an email address")
 	}
 	var d net.Dialer
-	return &SMTPMailer{cfg: cfg, envelope: addr.Address, timeout: defaultSendTimeout, dial: d.DialContext}, nil
+	return &SMTPMailer{cfg: cfg, envelope: addr.Address, timeout: defaultSendTimeout, answerTimeout: defaultAnswerTimeout, dial: d.DialContext}, nil
 }
 
 // Send is smtp.SendMail's sequence (dial, EHLO, opportunistic STARTTLS, AUTH,
@@ -110,14 +125,33 @@ func NewSMTPMailer(cfg SMTPConfig) (*SMTPMailer, error) {
 // ctx and bounded by a deadline: smtp.SendMail takes no context and never times
 // out. Every failure is a *SendError, so a caller logs its code and nothing
 // else.
+//
+// The timeout bounds a whole send without an attachment. With one it bounds the
+// handshake, and then every chunk of progress earns it again, so a large file on
+// a slow uplink goes through while a stalled relay still fails; the answer after
+// the final dot gets answerTimeout. ctx bounds and cancels all of it.
 func (m *SMTPMailer) Send(ctx context.Context, msg Message) error {
 	rcpt, err := validate(msg)
 	if err != nil {
 		return err
 	}
-	body, err := buildMultipartMessage(m.cfg.From, rcpt, msg)
+	var body, tail []byte
+	var file *os.File
+	if msg.Attachment == nil {
+		body, err = buildMultipartMessage(m.cfg.From, rcpt, msg)
+	} else {
+		body, tail, err = buildMixedMessage(m.cfg.From, rcpt, msg)
+		if err == nil {
+			// Opened before anything is dialled: a file that is not there is this
+			// side's fault and reaches no relay.
+			file, err = os.Open(msg.Attachment.Path)
+		}
+	}
 	if err != nil {
 		return &SendError{CodeInvalidMessage}
+	}
+	if file != nil {
+		defer func() { _ = file.Close() }()
 	}
 
 	// The deadline is set before the dial so that it bounds the dial too: a relay
@@ -190,9 +224,28 @@ func (m *SMTPMailer) Send(ctx context.Context, msg Message) error {
 	if err != nil {
 		return failed(ctx, CodeData, err)
 	}
-	if _, err := w.Write(body); err != nil {
-		_ = w.Close()
-		return failed(ctx, CodeData, err)
+	if file == nil {
+		if _, err := w.Write(body); err != nil {
+			_ = w.Close()
+			return failed(ctx, CodeData, err)
+		}
+	} else {
+		extend := func(d time.Duration) error {
+			next := time.Now().Add(d)
+			if dl, ok := ctx.Deadline(); ok && dl.Before(next) {
+				next = dl
+			}
+			return conn.SetDeadline(next)
+		}
+		// On a failure w is left open: closing it would send the final dot, and the
+		// relay would deliver a cut-off file as a whole mail. The deferred Close
+		// drops the connection instead.
+		if err := writeAttached(w, body, file, tail, func() error { return extend(m.timeout) }); err != nil {
+			return failed(ctx, CodeData, err)
+		}
+		if err := extend(m.answerTimeout); err != nil {
+			return failed(ctx, CodeData, err)
+		}
 	}
 	if err := w.Close(); err != nil {
 		return failed(ctx, CodeData, err)
@@ -202,6 +255,42 @@ func (m *SMTPMailer) Send(ctx context.Context, msg Message) error {
 	// about delivery, and reporting it as a failure would be a lie.
 	_ = client.Quit()
 	return nil
+}
+
+// writeAttached streams head, the file as base64 in 76-character lines, and tail
+// to w, calling progress before each write.
+func writeAttached(w io.Writer, head []byte, file io.Reader, tail []byte, progress func() error) error {
+	write := func(p []byte) error {
+		if err := progress(); err != nil {
+			return err
+		}
+		_, err := w.Write(p)
+		return err
+	}
+	if err := write(head); err != nil {
+		return err
+	}
+	in := make([]byte, attachmentChunk)
+	out := make([]byte, 0, attachmentChunk/base64LineBytes*(76+2))
+	for {
+		n, readErr := io.ReadFull(file, in)
+		out = out[:0]
+		for i := 0; i < n; i += base64LineBytes {
+			out = base64.StdEncoding.AppendEncode(out, in[i:min(i+base64LineBytes, n)])
+			out = append(out, '\r', '\n')
+		}
+		if len(out) > 0 {
+			if err := write(out); err != nil {
+				return err
+			}
+		}
+		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
+			return write(tail)
+		}
+		if readErr != nil {
+			return readErr
+		}
+	}
 }
 
 // failed is the SendError for code, unless the context ended or the deadline
@@ -232,6 +321,9 @@ func validate(msg Message) (*mail.Address, error) {
 	if msg.HTML == "" && msg.Text == "" {
 		return nil, &SendError{CodeInvalidMessage}
 	}
+	if a := msg.Attachment; a != nil && !usableAttachment(a) {
+		return nil, &SendError{CodeInvalidMessage}
+	}
 	addr, err := mail.ParseAddress(msg.To)
 	if err != nil {
 		return nil, &SendError{CodeInvalidMessage}
@@ -244,6 +336,22 @@ func validate(msg Message) (*mail.Address, error) {
 	return addr, nil
 }
 
+// usableAttachment reports whether a's name may stand inside a quoted header
+// parameter: printable ASCII with no quote or backslash, so no line break and
+// nothing that closes the quotes early.
+func usableAttachment(a *Attachment) bool {
+	if a.Name == "" || a.Path == "" {
+		return false
+	}
+	for _, r := range a.Name {
+		if r < ' ' || r > 0x7E || r == '"' || r == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+// buildMultipartMessage is a whole mail with no attachment: multipart/alternative.
 func buildMultipartMessage(from string, to *mail.Address, msg Message) ([]byte, error) {
 	boundary, err := randomBoundary()
 	if err != nil {
@@ -251,32 +359,65 @@ func buildMultipartMessage(from string, to *mail.Address, msg Message) ([]byte, 
 	}
 
 	var buf bytes.Buffer
+	writeHeaders(&buf, from, to, msg.Subject, "multipart/alternative", boundary)
+	writeAlternatives(&buf, boundary, msg)
+	return buf.Bytes(), nil
+}
+
+// buildMixedMessage is a mail with an attachment, as what goes before the file's
+// base64 and what goes after it: multipart/mixed holding the same
+// multipart/alternative, then the file.
+func buildMixedMessage(from string, to *mail.Address, msg Message) (head, tail []byte, err error) {
+	mixed, err := randomBoundary()
+	if err != nil {
+		return nil, nil, err
+	}
+	alternative, err := randomBoundary()
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var buf bytes.Buffer
+	writeHeaders(&buf, from, to, msg.Subject, "multipart/mixed", mixed)
+	buf.WriteString("--" + mixed + "\r\n")
+	buf.WriteString(`Content-Type: multipart/alternative; boundary="` + alternative + `"` + "\r\n\r\n")
+	writeAlternatives(&buf, alternative, msg)
+	buf.WriteString("--" + mixed + "\r\n")
+	buf.WriteString("Content-Type: application/octet-stream\r\n")
+	buf.WriteString("Content-Transfer-Encoding: base64\r\n")
+	buf.WriteString(`Content-Disposition: attachment; filename="` + msg.Attachment.Name + `"` + "\r\n\r\n")
+	return buf.Bytes(), []byte("--" + mixed + "--\r\n"), nil
+}
+
+func writeHeaders(buf *bytes.Buffer, from string, to *mail.Address, subject, contentType, boundary string) {
 	headers := []string{
 		"From: " + from,
 		"To: " + toHeader(to),
 		// Q-encoded when it is not ASCII, unchanged when it is.
-		"Subject: " + mime.QEncoding.Encode("utf-8", msg.Subject),
+		"Subject: " + mime.QEncoding.Encode("utf-8", subject),
 		"MIME-Version: 1.0",
-		`Content-Type: multipart/alternative; boundary="` + boundary + `"`,
+		"Content-Type: " + contentType + `; boundary="` + boundary + `"`,
 	}
 	for _, h := range headers {
 		buf.WriteString(h)
 		buf.WriteString("\r\n")
 	}
 	buf.WriteString("\r\n")
+}
 
-	// Plain first and HTML last: the last alternative a client can show is the
-	// one it prefers.
+// writeAlternatives is the text and HTML parts and the closing boundary. Plain
+// first and HTML last: the last alternative a client can show is the one it
+// prefers.
+func writeAlternatives(buf *bytes.Buffer, boundary string, msg Message) {
 	if msg.Text != "" {
-		writePart(&buf, boundary, "text/plain; charset=utf-8", msg.Text)
+		writePart(buf, boundary, "text/plain; charset=utf-8", msg.Text)
 	}
 	if msg.HTML != "" {
-		writePart(&buf, boundary, "text/html; charset=utf-8", msg.HTML)
+		writePart(buf, boundary, "text/html; charset=utf-8", msg.HTML)
 	}
 	buf.WriteString("--")
 	buf.WriteString(boundary)
 	buf.WriteString("--\r\n")
-	return buf.Bytes(), nil
 }
 
 // toHeader is the bare address, or with a display name the form String gives,

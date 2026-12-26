@@ -122,6 +122,105 @@ func (q *Queries) ListAlertRecipients(ctx context.Context) ([]ListAlertRecipient
 	return items, nil
 }
 
+const listBackupByMailUsers = `-- name: ListBackupByMailUsers :many
+SELECT user_id
+FROM user_mail_settings
+WHERE backups_by_mail <> 'off'
+ORDER BY user_id
+`
+
+// Who the send pass looks at: every user with backups by mail on.
+func (q *Queries) ListBackupByMailUsers(ctx context.Context) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, listBackupByMailUsers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var user_id int64
+		if err := rows.Scan(&user_id); err != nil {
+			return nil, err
+		}
+		items = append(items, user_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const recordMailFailure = `-- name: RecordMailFailure :execrows
+INSERT INTO user_mail_settings (user_id, last_failure_code, last_failure_at)
+SELECT u.id, CAST(?1 AS TEXT), CAST(?2 AS INTEGER)
+FROM "user" u
+WHERE u.id = ?3 AND u.email = ?4
+ON CONFLICT (user_id) DO UPDATE SET
+  last_failure_code = excluded.last_failure_code,
+  last_failure_at   = excluded.last_failure_at
+`
+
+type RecordMailFailureParams struct {
+	Code     string
+	FailedAt int64
+	UserID   int64
+	Email    string
+}
+
+// A backup mail that failed: the one failure mark, overwritten by each (M11),
+// with the same address check. The last-mailed marks stay.
+func (q *Queries) RecordMailFailure(ctx context.Context, arg RecordMailFailureParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordMailFailure,
+		arg.Code,
+		arg.FailedAt,
+		arg.UserID,
+		arg.Email,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const recordMailSent = `-- name: RecordMailSent :execrows
+INSERT INTO user_mail_settings (user_id, last_mailed_hash12, last_mailed_at)
+SELECT u.id, CAST(?1 AS TEXT), CAST(?2 AS INTEGER)
+FROM "user" u
+WHERE u.id = ?3 AND u.email = ?4
+ON CONFLICT (user_id) DO UPDATE SET
+  last_mailed_hash12 = excluded.last_mailed_hash12,
+  last_mailed_at     = excluded.last_mailed_at,
+  last_failure_code  = NULL,
+  last_failure_at    = NULL
+`
+
+type RecordMailSentParams struct {
+	Hash12   string
+	MailedAt int64
+	UserID   int64
+	Email    string
+}
+
+// A backup mail the relay accepted: both marks move and the last failure is
+// cleared. A user with no row gets one with the column defaults. The address the
+// mail went to is checked inside the statement, so an email change (which clears
+// the marks) cannot slip between a check and the write: no row is touched then.
+func (q *Queries) RecordMailSent(ctx context.Context, arg RecordMailSentParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordMailSent,
+		arg.Hash12,
+		arg.MailedAt,
+		arg.UserID,
+		arg.Email,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const upsertUserMailSettings = `-- name: UpsertUserMailSettings :one
 INSERT INTO user_mail_settings (user_id, backup_alerts, backups_by_mail)
 VALUES (?, ?, ?)

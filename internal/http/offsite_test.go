@@ -22,6 +22,7 @@ import (
 	"github.com/kerti/uruni/internal/alerts"
 	"github.com/kerti/uruni/internal/auth"
 	"github.com/kerti/uruni/internal/backup"
+	"github.com/kerti/uruni/internal/backupmail"
 	"github.com/kerti/uruni/internal/ledger"
 	"github.com/kerti/uruni/internal/offsite"
 	"github.com/kerti/uruni/internal/store"
@@ -180,6 +181,9 @@ type offsiteFixture struct {
 	// mailer and alerts are the restore alerts' (ADR-058), set only on a mail fixture.
 	mailer *alertMailer
 	alerts *alerts.Alerter
+	// sender is "Send a backup now"'s, over senderCfg; set only on a mail fixture.
+	sender    *backupmail.Sender
+	senderCfg backupmail.Config
 }
 
 func newOffsiteFixture(t *testing.T, demo bool) *offsiteFixture {
@@ -229,6 +233,15 @@ func newOffsiteFixtureOpts(t *testing.T, demo, mail bool, saveFile func(dir stri
 		f.alerts = alerts.New(alerts.Config{Mailer: f.mailer, Enabled: true, Queries: store.New(sqlDB), Logger: testLogger()})
 		t.Cleanup(f.alerts.Wait)
 		deps.Alerts = f.alerts
+		lock := offsite.NewSettingsLock()
+		deps.SettingsLock = lock
+		f.senderCfg = backupmail.Config{
+			Mailer: f.mailer, Enabled: true, Catalog: f.alerts, Queries: store.New(sqlDB), Logger: testLogger(),
+			BackupDir: f.backupDir, SettingsDir: f.dir, SettingsLock: lock,
+			MaxAttachmentBytes: 1 << 20, SendNowGap: 10 * time.Minute, Encrypt: cheapEncrypt,
+		}
+		f.sender = backupmail.New(f.senderCfg)
+		deps.BackupMail = fixtureSender{f}
 	}
 	f.router = New(deps)
 	reg := postRegister(t, f.router, ofLogin, ofPassword)
@@ -1293,23 +1306,23 @@ func TestOffsiteRemoveWithNothingToRemoveEmitsNoEvent(t *testing.T) {
 
 func TestCtxLockGivesUpWhenItsContextEnds(t *testing.T) {
 	t.Parallel()
-	l := newCtxLock()
-	if err := l.lock(context.Background()); err != nil {
+	l := offsite.NewSettingsLock()
+	if err := l.Lock(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- l.lock(ctx) }()
+	go func() { done <- l.Lock(ctx) }()
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Errorf("a queued lock returned %v, want context.Canceled", err)
 	}
 	// A cancelled context never wins a free slot.
-	l.unlock()
-	if err := l.lock(ctx); !errors.Is(err, context.Canceled) {
+	l.Unlock()
+	if err := l.Lock(ctx); !errors.Is(err, context.Canceled) {
 		t.Errorf("lock with a cancelled context on a free lock = %v, want context.Canceled", err)
 	}
-	if err := l.lock(context.Background()); err != nil {
+	if err := l.Lock(context.Background()); err != nil {
 		t.Errorf("the lock was left taken: %v", err)
 	}
 }

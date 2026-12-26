@@ -73,6 +73,9 @@ type api struct {
 	// mailEnabled is Deps.MailEnabled: the one fact GET /api/user adds about mail.
 	mailEnabled bool
 
+	// backupMail answers "Send a backup now" (ADR-058 section 4); nil in a test with none.
+	backupMail BackupMailer
+
 	// alerts sends the restore and undo alerts; nil (or mail off) sends none.
 	alerts *alerts.Alerter
 
@@ -93,12 +96,12 @@ type api struct {
 	// offsiteDir is the directory of the off-site settings file (ADR-053), beside
 	// the database; offsiteStore builds the S3 client for a set of settings and
 	// offsiteSave writes the file (tests swap both); offsiteMu serialises the
-	// read-modify-write of a save or remove, and a queued request gives up when its
-	// context ends.
+	// read-modify-write of a save or remove (and the backup sender's marks, which
+	// share it), and a queued request gives up when its context ends.
 	offsiteDir   string
 	offsiteStore func(offsite.Config) (offsite.Store, error)
 	offsiteSave  func(dir string, s offsite.Settings) error
-	offsiteMu    ctxLock
+	offsiteMu    offsite.SettingsLock
 	// offsiteRunner is the uploader the status reads and a press tells; nil in a test with none.
 	offsiteRunner OffsiteRunner
 	// presses carries "Cadangkan sekarang" to the scheduler's goroutine; nil in a test with none.
@@ -169,6 +172,9 @@ func (a *api) routes(r chi.Router) {
 		// instance sends no mail, which the demo never does, so no demo guard is needed.
 		r.Get("/user/mail", a.getMail)
 		r.Put("/user/mail", a.putMail)
+		// "Send a backup now" answers only when the relay has, and a large file on a
+		// slow uplink takes minutes, so it has the backup transfer deadlines.
+		r.With(extendDeadlines(a.logger, backupTransferTimeout)).Post("/user/mail/send-now", a.sendMailNow)
 
 		// POST /setup sits inside the gate (ADR-030's ruling). Registration closes
 		// after first use, but between registering and finishing setup a public

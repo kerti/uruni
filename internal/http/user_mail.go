@@ -148,7 +148,7 @@ func (a *api) putMail(w http.ResponseWriter, r *http.Request) {
 		if !a.lockOffsite(w, r) {
 			return
 		}
-		defer a.offsiteMu.unlock()
+		defer a.offsiteMu.Unlock()
 	}
 
 	cur, found, err := a.readMail(r, userID)

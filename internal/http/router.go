@@ -118,6 +118,15 @@ type Deps struct {
 	// never does (ADR-058).
 	MailEnabled bool
 
+	// BackupMail answers "Send a backup now" (internal/backupmail). nil is no
+	// sender: with mail on, the route answers an error.
+	BackupMail BackupMailer
+
+	// SettingsLock is the lock over the settings file, shared with the backup
+	// sender so its marks and a passphrase change cannot cross. nil is a private
+	// one.
+	SettingsLock offsite.SettingsLock
+
 	// Alerts sends the restore alerts (ADR-058 section 3). nil sends none: a test
 	// with no mail, and an instance with mail off wired through alerts.New with
 	// Enabled false, behave the same.
@@ -188,11 +197,15 @@ func New(d Deps) http.Handler {
 		offsiteDir:      d.OffsiteDir,
 		offsiteStore:    d.OffsiteStore,
 		offsiteSave:     d.OffsiteSave,
-		offsiteMu:       newCtxLock(),
+		offsiteMu:       d.SettingsLock,
 		offsiteRunner:   d.Offsite,
 		presses:         d.Backups,
 		mailEnabled:     d.MailEnabled,
+		backupMail:      d.BackupMail,
 		alerts:          d.Alerts,
+	}
+	if a.offsiteMu == nil {
+		a.offsiteMu = offsite.NewSettingsLock()
 	}
 	if a.offsiteStore == nil {
 		a.offsiteStore = newOffsiteClient

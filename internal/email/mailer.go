@@ -10,13 +10,24 @@ package email
 
 import "context"
 
-// Message is what any Mailer sends: one recipient, a subject, and an HTML part
-// and a plain-text part, at least one of them non-empty.
+// Message is what any Mailer sends: one recipient, a subject, an HTML part and a
+// plain-text part, at least one of them non-empty, and optionally one file.
 type Message struct {
 	To      string
 	Subject string
 	HTML    string
 	Text    string
+	// Attachment, when set, is sent with the mail as multipart/mixed.
+	Attachment *Attachment
+}
+
+// Attachment is one file sent with a Message. Name is what the recipient sees: a
+// fixed-form name of the caller's, never typed text, since it goes into a header
+// (printable ASCII, no quote). Path is read while the mail is sent, so the file
+// is never held in memory whole.
+type Attachment struct {
+	Name string
+	Path string
 }
 
 // Mailer sends one message. A caller treats the error as information to log,

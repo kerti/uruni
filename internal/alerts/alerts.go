@@ -1,6 +1,7 @@
 // Package alerts sends the four alert mails ADR-058 section 3 names: a restore was
 // done, a restore was undone, off-site backups have been failing for 24h, and they
-// recovered. It builds each mail from the server-side copy catalog (copy.go) and the
+// recovered. It also words the two mails of backups by mail, which
+// internal/backupmail sends: the catalog is one. It builds each mail from the server-side copy catalog (copy.go) and the
 // one layout (internal/email), and sends it through the Mailer, best effort: a send
 // that fails is logged by its code and never fails what caused it.
 //
@@ -265,6 +266,30 @@ func (a *Alerter) sendAll(ctx context.Context, name, subject string, content ema
 		a.cfg.Logger.Warn("an alert mail had no one to go to", "alert", name)
 	}
 	return accepted
+}
+
+// BackupNote is what a mail that carries a backup, or stands in for one, says
+// about it (ADR-058 section 4).
+type BackupNote struct {
+	// TakenAt is the instant the dump was taken (its name's), Kind what wrote it.
+	TakenAt time.Time
+	Kind    BackupKind
+	// Size is the encrypted file's, in bytes.
+	Size int64
+	// TooBig is the mail with no file: the encrypted backup is over the limit.
+	TooBig bool
+}
+
+// BackupMail is the mail to `to` for n, with no attachment: the caller adds the
+// file. It sends nothing. The instant is read in the fund's zone, and the link is
+// the Cadangan page.
+func (a *Alerter) BackupMail(ctx context.Context, to string, n BackupNote) (email.Message, error) {
+	loc, label := a.zone(ctx)
+	created, link := instant(n.TakenAt.In(loc), label), a.link("/settings/backup")
+	if n.TooBig {
+		return email.Compose(to, subjectBackupTooBig, backupTooBigContent(created, n.Kind, n.Size, link))
+	}
+	return email.Compose(to, subjectBackup, backupContent(created, n.Kind, n.Size, link))
 }
 
 // zone is the fund's zone and its label, read as the report reads it: the one fund

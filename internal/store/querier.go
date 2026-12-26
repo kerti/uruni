@@ -414,6 +414,8 @@ type Querier interface {
 	// restore alerts ignore the switch; only the off-site-failing alert and its recovery
 	// read it. The password hash is not selected: a mail never needs it.
 	ListAlertRecipients(ctx context.Context) ([]ListAlertRecipientsRow, error)
+	// Who the send pass looks at: every user with backups by mail on.
+	ListBackupByMailUsers(ctx context.Context) ([]int64, error)
 	// Every row of the dues payments a list page shows, for the group items of
 	// GET /api/transactions (ADR-048): the payments' own dues rows AND the reversal
 	// rows that undo them, each tagged with the payment it belongs to
@@ -848,6 +850,14 @@ type Querier interface {
 	// int64 rather than interface{} - sqlc's SQLite engine cannot infer the type of
 	// a summed expression (ADR-024).
 	ReconciliationDifferenceTotal(ctx context.Context, reconciliationID int64) (int64, error)
+	// A backup mail that failed: the one failure mark, overwritten by each (M11),
+	// with the same address check. The last-mailed marks stay.
+	RecordMailFailure(ctx context.Context, arg RecordMailFailureParams) (int64, error)
+	// A backup mail the relay accepted: both marks move and the last failure is
+	// cleared. A user with no row gets one with the column defaults. The address the
+	// mail went to is checked inside the statement, so an email change (which clears
+	// the marks) cannot slip between a check and the write: no row is touched then.
+	RecordMailSent(ctx context.Context, arg RecordMailSentParams) (int64, error)
 	// The way back (ADR-031): closed_on to NULL, a plain UPDATE like
 	// CloseIncidental. Unscoped: Ledger.ReopenIncidental fetches through
 	// GetIncidental's fund-scoped join first.

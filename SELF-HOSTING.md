@@ -89,7 +89,7 @@ With the email of the existing login it sets the new password and signs out ever
 | `URUNI_SMTP_PORT` | Required once the host is set - 1 to 65535 (587 is the usual one). |
 | `URUNI_SMTP_USERNAME`, `URUNI_SMTP_PASSWORD` | Optional - the relay's login. With no username, no login is attempted. |
 | `URUNI_EMAIL_FROM_ADDRESS` | Required once the host is set - the sender, one address on one line (`uruni@example.org` or `Uruni <uruni@example.org>`). |
-| `URUNI_MAIL_SEND_NOW_GAP_MINUTES` | Optional - whole minutes between two presses of "send a backup now" (default `10`). **`0` means no limit:** anyone with the treasurer's password can send as often as they ask. A negative or non-numeric value refuses to start. |
+| `URUNI_MAIL_SEND_NOW_GAP_MINUTES` | Optional - whole minutes after a backup was last mailed, a daily or weekly one included, before "send a backup now" sends again (default `10`). **`0` means no limit:** anyone with the treasurer's password can send as often as they ask. A negative or non-numeric value refuses to start. |
 | `URUNI_MAIL_MAX_ATTACHMENT_MB` | Optional - the largest attachment, in megabytes of 1,048,576 bytes (default `20`, at least `1`). A negative or non-numeric value refuses to start. |
 
 The compose file also sets `URUNI_DB`, `URUNI_UPLOADS_DIR` and `URUNI_BACKUP_DIR` to paths on its three volumes, and the app listens on `PORT` (16720); leave those alone unless you run the binary without compose.
@@ -127,12 +127,19 @@ URUNI_EMAIL_FROM_ADDRESS=uruni@example.org
 
 The connection upgrades to TLS (STARTTLS) when the relay offers it, and the password is never sent in the clear to a relay that does not. The password is never written to the log; the log says only whether mail is on. The public demo never sends mail.
 
-**What it sends.** Four short alert mails, each to the address the treasurer signs in with, in Indonesian, with no attachment and nothing of the fund's data in them (no amounts, no names, no entries): only a time, a backup's date and kind, or a failure's category. A link in a mail is a plain page of the app, built from `URUNI_BASE_URL`, and signs no one in.
+**What it sends.** Two things: alerts about the backups, and, if the treasurer asks for them, the backups themselves. The alerts are four short mails, each to the address the treasurer signs in with, in Indonesian, with no attachment and nothing of the fund's data in them (no amounts, no names, no entries): only a time, a backup's date and kind, or a failure's category. A link in a mail is a plain page of the app, built from `URUNI_BASE_URL`, and signs no one in.
 
 - **The data was restored** and **the data was put back as it was before a restore**: sent after every restore or undo made in the app, whenever mail is set up, whatever the treasurer's alerts switch. A restore replaces everything, so this is a tripwire, not a preference; it also goes to the logins as they were just before the restore.
 - **Off-site backups have been failing for about 24 hours** (one mail per run of failures, naming the cause), and **they are being sent again**. These two follow the alerts switch on the Cadangan card. The failure's start is kept in `streak.json` in the `offsite/` folder beside the database, so a restart neither hides a run of failures nor sends its alert twice; changing the bucket or the passphrase does not reset it, and removing the off-site settings ends it without a mail.
 
 A mail that cannot be sent is logged by its failure code (never the address or the relay's reply) and never stops what caused it: a restore still goes through. With mail off nothing is sent; if off-site backups failed for more than a day while it was off, the alert goes out at the first failing run after you turn mail on.
+
+**Backups by mail.** On the Cadangan card the treasurer can have the newest backup mailed to her own address every day or every week (at most one in any 23 hours 55 minutes, or 7 days less 5 minutes, and only when it differs from the last one mailed), and *Kirim cadangan sekarang* sends it at once. Both send a backup that already exists, a `scheduled` or `manual` dump; neither writes one. A daily or weekly send that fails is tried again at the next hourly pass; *Kirim cadangan sekarang* says at once why it failed. The card shows why the last send failed.
+
+- **The file is always encrypted.** It is the same [age](https://age-encryption.org) file an off-site copy is, under the backup passphrase set on the Cadangan card, and is named the same way (`...k<N>.zip.age`). A plain backup is never mailed, so backups by mail need a passphrase. Whoever loses it cannot open what was mailed.
+- **To open it**, either restore it in the app (*Pulihkan dari file* on the Cadangan page, which asks for the passphrase), or run `age -d -o backup.zip <the attached file>` and enter the passphrase.
+- **Too big to attach.** An encrypted backup over `URUNI_MAIL_MAX_ATTACHMENT_MB` (default 20) is not attached: the mail says so and points to the download on the Cadangan page. Receipt photos are what make a backup large.
+- **Check your relay's own message limit.** An attachment grows by about a third on the wire (base64), so the relay, and the mailbox that receives it, must allow messages of about **1.4 times** `URUNI_MAIL_MAX_ATTACHMENT_MB`: about 28 MB at the default. If the relay allows less, lower the variable below its limit divided by 1.4, so an oversized backup arrives as the notice instead of failing at every hourly pass.
 
 ## Data & backups
 
