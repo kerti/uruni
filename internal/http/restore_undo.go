@@ -21,16 +21,28 @@ import (
 )
 
 // currentPasswordRequest is the body of every route that re-asks the password and
-// takes nothing else: the two downloads and the undo.
+// takes nothing else: the two downloads.
 type currentPasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+}
+
+// undoRestoreRequest is POST /api/restore/undo's body. name is the offer's, as
+// GET /api/backups gave it.
+type undoRestoreRequest struct {
+	Name            string `json:"name"`
 	CurrentPassword string `json:"current_password"`
 }
 
 // undoRestore is POST /api/restore/undo. Order: the body, the password (one budget
 // with every other re-ask, confirmCurrentPassword), then the offer. Asking the
 // password first means a caller without it learns nothing about whether an offer exists.
+//
+// The request names the dump it goes back to (#1025). An undo leaves an offer of its
+// own, so a stale screen or a repeated press would otherwise undo the undo while
+// saying the opposite. A name that is not the current offer's, or none, is refused as
+// no offer is, and nothing changes.
 func (a *api) undoRestore(w http.ResponseWriter, r *http.Request) {
-	var req currentPasswordRequest
+	var req undoRestoreRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
@@ -44,7 +56,7 @@ func (a *api) undoRestore(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
 		return
 	}
-	if !ok {
+	if !ok || req.Name != offer.Name {
 		writeAPIError(w, http.StatusGone, "restore_undo_unavailable",
 			"There is no restore to undo: the data has changed since the last restore.")
 		return

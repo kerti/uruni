@@ -33,7 +33,7 @@ func postBackupWith(t *testing.T, r http.Handler, password string) *httptest.Res
 }
 
 // postPasswordBody posts {"current_password": password} to path: the body the two
-// downloads and the undo route share.
+// downloads share.
 func postPasswordBody(t *testing.T, r http.Handler, path, password string) *httptest.ResponseRecorder {
 	t.Helper()
 	b, err := json.Marshal(currentPasswordRequest{CurrentPassword: password})
