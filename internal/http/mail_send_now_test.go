@@ -249,6 +249,25 @@ func TestThePassphraseCanChangeWhileASendIsInFlight(t *testing.T) {
 	}
 }
 
+// P6: a press behind a mail that is still going out gets its own answer.
+func TestSendNowWhileAnotherMailIsStillSending(t *testing.T) {
+	t.Parallel()
+	f := newMailFixture(t, true)
+	f.setPassphrase(ofPassphrase)
+	f.rebuildSender(func(c *backupmail.Config) { c.InProgressWait = 20 * time.Millisecond })
+	f.writeDump(time.Now().Add(-time.Hour), 10)
+	f.mailer.block, f.mailer.arrived = make(chan struct{}), make(chan struct{})
+
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- f.sendNow(ofPassword) }()
+	<-f.mailer.arrived
+	wantSendNowAnswer(t, f.sendNow(ofPassword), http.StatusConflict, "send_now_in_progress", "a second press")
+	close(f.mailer.block)
+	if rec := <-answered; rec.Code != http.StatusOK {
+		t.Errorf("the first press = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 // The route answers after the relay has, past the server's short write deadline.
 func TestSendNowOutlivesTheServersWriteTimeout(t *testing.T) {
 	t.Parallel()

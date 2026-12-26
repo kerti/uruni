@@ -83,6 +83,7 @@
   "reversal_reimbursement",
   "reversal_transfer",
   "send_now_failed",
+  "send_now_in_progress",
   "send_now_needs_passphrase",
   "send_now_no_backup",
   "send_now_too_soon",

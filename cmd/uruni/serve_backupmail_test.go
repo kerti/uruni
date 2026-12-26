@@ -220,42 +220,14 @@ func TestServeWiresBackupsByMail(t *testing.T) {
 		}
 	}
 
-	// The boot's listing has failed: whatever connects next is the tick's upload run.
 	eventually(t, "the boot listing", func() bool {
 		_, body := call(http.MethodGet, "/api/offsite/status", nil, http.StatusOK)
 		return strings.Contains(body, `"category"`)
 	})
-	listed := bucket.conns.Load()
-
-	// An ordinary tick: the sender mails the dump, and the uploader is still told.
-	ticks <- struct{}{}
-	m := backupMail(t, mails)
-	if !strings.Contains(m, `.k3.zip.age"`) {
-		t.Errorf("the attachment's name lacks the key generation: %q", m)
-	}
-	if !strings.Contains(m, "https://uruni.test/settings/backup") {
-		t.Errorf("no link to the Cadangan page: %q", m)
-	}
-	var plain strings.Builder
-	if err := offsite.Decrypt(context.Background(), &plain, strings.NewReader(string(attachedBytes(t, m))), passphrase, 1<<20); err != nil {
-		t.Errorf("decrypting the attachment: %v", err)
-	}
-	eventually(t, "the uploader's run", func() bool { return bucket.conns.Load() > listed })
-
-	// The minimum gap is wired: the route waits for the pass, then finds it too soon.
 	again := map[string]string{"current_password": password}
-	resp, body := call(http.MethodPost, "/api/user/mail/send-now", again, http.StatusTooManyRequests)
-	if !strings.Contains(body, "send_now_too_soon") || resp.Header.Get("Retry-After") == "" {
-		t.Errorf("a second send = %s, Retry-After %q", body, resp.Header.Get("Retry-After"))
-	}
 
 	// One lock: a save listing a bucket that never answers holds it, so a send that
 	// has already gone cannot write its marks, and answers only once it is freed.
-	// The passphrase change wakes the uploader too: its connection is let through first,
-	// so the next one can only be the save's.
-	woken := bucket.conns.Load()
-	call(http.MethodPut, "/api/backups/passphrase", map[string]string{"passphrase": "a second serve passphrase", "current_password": password}, http.StatusOK)
-	eventually(t, "the uploader's run under the new passphrase", func() bool { return bucket.conns.Load() > woken })
 	bucket.hang.Store(true)
 	before := bucket.conns.Load()
 	saving, abandon := context.WithCancel(context.Background())
@@ -295,4 +267,34 @@ func TestServeWiresBackupsByMail(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("send now never answered")
 	}
+	bucket.hang.Store(false)
+
+	// The minimum gap is wired, and a changed passphrase does not reset it (P8). The
+	// change wakes the uploader; its connection is let through before the tick's.
+	resp, body := call(http.MethodPost, "/api/user/mail/send-now", again, http.StatusTooManyRequests)
+	if !strings.Contains(body, "send_now_too_soon") || resp.Header.Get("Retry-After") == "" {
+		t.Errorf("a second send = %s, Retry-After %q", body, resp.Header.Get("Retry-After"))
+	}
+	woken := bucket.conns.Load()
+	const second = "a second serve passphrase"
+	call(http.MethodPut, "/api/backups/passphrase", map[string]string{"passphrase": second, "current_password": password}, http.StatusOK)
+	eventually(t, "the uploader's run under the new passphrase", func() bool { return bucket.conns.Load() > woken })
+	call(http.MethodPost, "/api/user/mail/send-now", again, http.StatusTooManyRequests)
+
+	// An ordinary tick: the sender mails the dump under the new passphrase, and the
+	// uploader is still told.
+	listed := bucket.conns.Load()
+	ticks <- struct{}{}
+	m := backupMail(t, mails)
+	if !strings.Contains(m, `.k4.zip.age"`) {
+		t.Errorf("the attachment's name lacks the key generation: %q", m)
+	}
+	if !strings.Contains(m, "https://uruni.test/settings/backup") {
+		t.Errorf("no link to the Cadangan page: %q", m)
+	}
+	var plain strings.Builder
+	if err := offsite.Decrypt(context.Background(), &plain, strings.NewReader(string(attachedBytes(t, m))), second, 1<<20); err != nil {
+		t.Errorf("decrypting the attachment: %v", err)
+	}
+	eventually(t, "the uploader's run", func() bool { return bucket.conns.Load() > listed })
 }

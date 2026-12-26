@@ -1079,3 +1079,103 @@ func TestASendPastItsLimitIsAFailure(t *testing.T) {
 		t.Errorf("recorded %q, want timeout", got)
 	}
 }
+
+// What changed while the backup was being encrypted counts: the mail goes to the
+// address as it is when it leaves, and a scheduled one only if it is still wanted.
+func TestTheRecipientIsReadAgainAfterEncrypting(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		change string
+		wantTo string
+	}{
+		{"the email changed", `UPDATE "user" SET email = 'baru@example.org' WHERE id = ?`, "baru@example.org"},
+		{"backups by mail turned off", `UPDATE user_mail_settings SET backups_by_mail = 'off' WHERE user_id = ?`, ""},
+	} {
+		var f *fixture
+		f = newFixture(t, func(cfg *Config) {
+			cfg.Encrypt = func(ctx context.Context, dst io.Writer, src io.Reader, p string) error {
+				if _, err := f.sqlDB.Exec(c.change, f.userID); err != nil {
+					t.Error(err)
+				}
+				return plainCopy(ctx, dst, src, p)
+			}
+		})
+		f.mode(f.userID, modeDaily)
+		_, hash, _ := f.dump(now.Add(-time.Hour), backup.KindScheduled, 10)
+		f.pass()
+		mails := f.mailer.mails()
+		if c.wantTo == "" {
+			if len(mails) != 0 || f.failure(f.userID) != "" {
+				t.Errorf("%s: %d mails, failure %q; want neither", c.name, len(mails), f.failure(f.userID))
+			}
+			f.wantNoMarks(f.userID)
+		} else if len(mails) != 1 || mails[0].msg.To != c.wantTo {
+			t.Errorf("%s: mails = %+v, want one to %s", c.name, mails, c.wantTo)
+		} else {
+			f.wantMarks(f.userID, hash, now)
+		}
+		f.noTemps()
+	}
+}
+
+// Send now is asked for, so the cadence being off does not drop it.
+func TestSendNowGoesOutWhateverTheCadence(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	f.mode(f.userID, "off")
+	f.dump(now.Add(-time.Hour), backup.KindScheduled, 10)
+	if attached, err := f.sendNow(); err != nil || !attached || len(f.mailer.mails()) != 1 {
+		t.Errorf("SendNow() = %v, %v, mails %d", attached, err, len(f.mailer.mails()))
+	}
+}
+
+// P6: behind a mail that is still going, send now gives up and says so.
+func TestSendNowSaysWhenAnotherMailIsStillSending(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, func(c *Config) { c.InProgressWait = 20 * time.Millisecond })
+	f.dump(now.Add(-time.Hour), backup.KindScheduled, 10)
+	f.mode(f.userID, modeDaily)
+	h := holdSends(f)
+	passed := make(chan struct{})
+	go func() { f.pass(); close(passed) }()
+	<-h.entered
+	if _, err := f.sendNow(); !errors.Is(err, ErrInProgress) {
+		t.Errorf("SendNow() = %v, want ErrInProgress", err)
+	}
+	close(h.release)
+	<-passed
+	if n := len(f.mailer.mails()); n != 1 || f.failure(f.userID) != "" {
+		t.Errorf("mails %d, failure %q; want the pass's one and none", n, f.failure(f.userID))
+	}
+}
+
+// P8: a change of email or passphrase clears the marks, not the gap. A failed send
+// opens none.
+func TestTheGapOutlivesClearedMarks(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, nil)
+	f.mode(f.userID, modeDaily)
+	f.dump(now.Add(-time.Hour), backup.KindScheduled, 10)
+	f.mailer.fail = &email.SendError{Code: email.CodeDial}
+	if _, err := f.sendNow(); codeOf(err) != "dial" {
+		t.Fatalf("SendNow() = %v", err)
+	}
+	f.mailer.fail = nil
+	if _, err := f.sendNow(); err != nil {
+		t.Fatalf("a retry after a failure = %v", err)
+	}
+	if err := f.q.ClearAllMailedMarks(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.at(now.Add(4 * time.Minute))
+	var soon *TooSoonError
+	if _, err := f.sendNow(); !errors.As(err, &soon) || soon.Wait != 6*time.Minute {
+		t.Errorf("SendNow() with the marks cleared = %v, want too soon by 6m", err)
+	}
+	// The next pass is not send now: it mails under the new passphrase at once (M16).
+	f.pass()
+	if n := len(f.mailer.mails()); n != 2 {
+		t.Errorf("mails = %d, want the pass's too", n)
+	}
+}
