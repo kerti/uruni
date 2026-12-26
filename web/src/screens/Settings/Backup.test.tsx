@@ -42,7 +42,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-/** The body a download or an undo is sent with (ADR-057 section 7). */
+/** The body a download is sent with (ADR-057 section 7). */
 const passwordBody = (password: string) => JSON.stringify({ current_password: password })
 const typedInto = (dialog: HTMLElement) => within(dialog).getByLabelText(text.passwordLabel)
 
@@ -1098,7 +1098,7 @@ describe('Settings backup card - Kembalikan data sebelumnya', () => {
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
         '/api/restore/undo',
-        expect.objectContaining({ method: 'POST', body: passwordBody('correct-horse-battery') }),
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({ name: undo.name, current_password: 'correct-horse-battery' }) }),
       ),
     )
     await waitFor(() => expect(reloadMock).toHaveBeenCalled())
@@ -1120,17 +1120,50 @@ describe('Settings backup card - Kembalikan data sebelumnya', () => {
     expect(reloadMock).not.toHaveBeenCalled()
   })
 
-  it('says the offer is gone when the data changed meanwhile', async () => {
-    stubFetch({ list: withUndo, undo: () => jsonResponse({ error: { code: 'restore_undo_unavailable', message: 'gone' } }, 410) })
+  /** Presses the undo of `undo`, which the server refuses, while the list then answers `after`. */
+  async function refusedUndo(after: () => Response) {
+    let refused = false
+    const fetchMock = stubFetch({
+      list: () => (refused ? after() : withUndo()),
+      undo: () => {
+        refused = true
+        return jsonResponse({ error: { code: 'restore_undo_unavailable', message: 'gone' } }, 410)
+      },
+    })
     const user = userEvent.setup()
     render(<Backup />)
     await user.click(await screen.findByRole('button', { name: text.undoButton }))
     const dialog = await screen.findByRole('dialog', { name: text.undoHeading })
     await user.type(typedInto(dialog), 'correct-horse-battery')
     await user.click(within(dialog).getByRole('button', { name: text.undoConfirm }))
-
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent(common.errors.restore_undo_unavailable)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(await screen.findByRole('alert')).toHaveTextContent(common.errors.restore_undo_unavailable)
     expect(reloadMock).not.toHaveBeenCalled()
+    return { fetchMock, user }
+  }
+
+  it('closes the dialog, says why and drops the button when no offer holds any more', async () => {
+    await refusedUndo(emptyListResponse)
+    await waitFor(() => expect(screen.queryByRole('button', { name: text.undoButton })).toBeNull())
+    expect(screen.getByRole('alert')).toHaveTextContent(common.errors.restore_undo_unavailable)
+  })
+
+  it('shows the offer that holds now after a refusal, and undoes that one by its name', async () => {
+    const newer: UndoOffer = { name: 'uruni-20261225-010203-utc-pre-restore-fv1-cccccccccccc.zip', restored_at: '2026-12-25T01:02:03Z' }
+    const { fetchMock, user } = await refusedUndo(() => jsonResponse(listBody([], newer)))
+
+    await user.click(await screen.findByRole('button', { name: text.undoButton }))
+    const dialog = await screen.findByRole('dialog', { name: text.undoHeading })
+    expect(await within(dialog).findByText(text.undoBody(formatOffsiteTime(newer.restored_at)))).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).toBeNull()
+    await user.type(typedInto(dialog), 'correct-horse-battery')
+    await user.click(within(dialog).getByRole('button', { name: text.undoConfirm }))
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/restore/undo',
+        expect.objectContaining({ body: JSON.stringify({ name: newer.name, current_password: 'correct-horse-battery' }) }),
+      ),
+    )
   })
 })
 

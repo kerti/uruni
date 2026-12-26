@@ -102,12 +102,16 @@ export async function createBackup(): Promise<{ created: boolean; backup: Stored
   return { created: status === 201, backup: body }
 }
 
-/** The body both downloads and the undo send: the current password (ADR-057 section 7). */
-function passwordRequest(password: string): { method: 'POST'; headers: Record<string, string>; body: string; timeoutMs: number } {
+/** The body both downloads and the undo send: the current password (ADR-057 section 7), and for the
+ * undo the name of the backup it goes back to. */
+function passwordRequest(
+  password: string,
+  name?: string,
+): { method: 'POST'; headers: Record<string, string>; body: string; timeoutMs: number } {
   return {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ current_password: password }),
+    body: JSON.stringify({ name, current_password: password }),
     // The server builds the zip before it answers, which can take a while.
     timeoutMs: UPLOAD_TIMEOUT_MS,
   }
@@ -138,8 +142,10 @@ export async function downloadStoredBackup(name: string, password: string): Prom
 
 /**
  * POST /api/restore/undo: restores the pre_restore dump the last restore wrote, after the
- * current password. Like any restore, a success signs everyone out, this session included.
+ * current password. `name` is the offer's: one that no longer holds is a 410
+ * `restore_undo_unavailable` and changes nothing, so a stale screen cannot undo the undo (#1025).
+ * Like any restore, a success signs everyone out, this session included.
  */
-export function undoRestore(password: string): Promise<void> {
-  return apiFetch<void>('/api/restore/undo', passwordRequest(password)).catch(plainConnectionError)
+export function undoRestore(name: string, password: string): Promise<void> {
+  return apiFetch<void>('/api/restore/undo', passwordRequest(password, name)).catch(plainConnectionError)
 }

@@ -286,7 +286,7 @@ func TestUndoSendsItsOwnAlertNamingTheRestoreItUndid(t *testing.T) {
 		t.Fatalf("switching alerts off: %v", err)
 	}
 
-	if rec := postPasswordBody(t, f.h, "/api/restore/undo", fixturePassword); rec.Code != http.StatusOK {
+	if rec := postUndo(t, f.h, currentOffer(t, f.h), fixturePassword); rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/restore/undo = %d %s", rec.Code, rec.Body.String())
 	}
 	f.alerts.Wait()

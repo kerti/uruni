@@ -25,6 +25,7 @@ import {
   runCategoryText,
 } from '@/lib/offsite'
 import type { OffsiteBackup, OffsiteSettings, OffsiteStatus } from '@/lib/offsite'
+import { ApiError } from '@/lib/api'
 import { useApi } from '@/lib/useApi'
 import BackupNow from '@/screens/Settings/BackupNow'
 import MailSettings from '@/screens/Settings/MailSettings'
@@ -67,10 +68,12 @@ export default function Backup() {
   // instance runs the preview/confirm flow whether it started from a picked
   // file or a stored dump's name (see RestoreDialog.tsx).
   const restoreDialogRef = useRef<RestoreDialogHandle>(null)
-  // Bumped when Cadangkan sekarang has been answered: the lists and the off-site line read again.
+  // Bumped when Cadangkan sekarang has been answered or an undo refused: the lists and the off-site line read again.
   const [pressed, setPressed] = useState(0)
   // Read with the list: set while the last restore can still be undone.
   const [undo, setUndo] = useState<UndoOffer | null>(null)
+  // The last undo was refused because its offer no longer holds. Kept here: the re-read may take the button away.
+  const [undoRefused, setUndoRefused] = useState<ApiError | null>(null)
   // Whether a backup passphrase is set: the Frasa sandi row shows it and the mail settings below it follow it.
   const [passphrase, passphraseRun] = useApi<BackupPassphrase>()
   useEffect(() => {
@@ -93,7 +96,17 @@ export default function Backup() {
           <>
             <PassphraseRow state={passphrase} onChanged={() => void passphraseRun(getBackupPassphrase, { silent: true })} />
             <MailSettings passphraseSet={passphrase.status === 'success' ? passphrase.data?.set : undefined} />
-            {undo && <UndoRestore undo={undo} />}
+            {undoRefused && <ErrorState error={undoRefused} />}
+            {undo && (
+              <UndoRestore
+                undo={undo}
+                onAsk={() => setUndoRefused(null)}
+                onRefused={(error) => {
+                  setUndoRefused(error)
+                  setPressed((n) => n + 1)
+                }}
+              />
+            )}
           </>
         }
         onRestore={(row) =>
@@ -302,13 +315,23 @@ function BackupList({
  * Kembalikan data sebelumnya (ADR-057 section 7): present only while the last restore can still be
  * undone, which the server decides (the fund still equals what that restore loaded). The password
  * is the confirm. Like any restore it signs everyone out, so on success the page reloads to the
- * sign-in screen, as RestoreDialog does.
+ * sign-in screen, as RestoreDialog does. An offer that no longer holds closes the dialog and goes to
+ * `onRefused`, so the card can say so and show what holds now (#1025).
  */
-function UndoRestore({ undo }: { undo: UndoOffer }) {
+function UndoRestore({ undo, onAsk, onRefused }: { undo: UndoOffer; onAsk: () => void; onRefused: (error: ApiError) => void }) {
   const [asking, setAsking] = useState(false)
   return (
     <>
-      <Button type="button" variant="outline" size="lg" className="w-full justify-center gap-2" onClick={() => setAsking(true)}>
+      <Button
+        type="button"
+        variant="outline"
+        size="lg"
+        className="w-full justify-center gap-2"
+        onClick={() => {
+          onAsk()
+          setAsking(true)
+        }}
+      >
         <ArrowCounterClockwise aria-hidden="true" />
         {text.undoButton}
       </Button>
@@ -319,7 +342,13 @@ function UndoRestore({ undo }: { undo: UndoOffer }) {
         confirmLabel={text.undoConfirm}
         busyLabel={text.undoConfirming}
         onConfirm={async (password) => {
-          await undoRestore(password)
+          try {
+            await undoRestore(undo.name, password)
+          } catch (error) {
+            if (!(error instanceof ApiError) || error.code !== 'restore_undo_unavailable') throw error
+            onRefused(error)
+            return
+          }
           // Every session is gone now, this one included: a full reload lands on the sign-in.
           window.location.reload()
         }}

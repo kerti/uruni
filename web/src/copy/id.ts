@@ -464,9 +464,9 @@ export const copy = {
       restore_upload_expired: 'Unggahan ini sudah kedaluwarsa. Unggah lagi file cadangannya.',
       // Kembalikan data sebelumnya (ADR-057 section 7): the offer ends the moment the data changes
       // after a restore, so the way back is the Sebelum pemulihan row in the list. Never "batalkan":
-      // that word is a ledger reversal here.
+      // that word is a ledger reversal here. Shown on the card, where a newer offer's button may stand below it.
       restore_undo_unavailable:
-        'Data sudah berubah sejak pemulihan terakhir, jadi tidak bisa dikembalikan dari sini. Pakai cadangan berjenis Sebelum pemulihan di daftar.',
+        'Data sudah berubah sejak pemulihan itu, jadi tidak ada yang dikembalikan. Untuk kembali, pakai cadangan berjenis Sebelum pemulihan di daftar.',
     },
     // Shown for a code not in the map above.
     unknownError: 'Ada yang tidak beres. Coba lagi sebentar lagi.',

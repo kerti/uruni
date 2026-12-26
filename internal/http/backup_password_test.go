@@ -223,8 +223,11 @@ func TestUndoRestoreBringsTheDataBackAndOffersTheWayBack(t *testing.T) {
 		t.Fatalf("fund is %q after the restore, want the backup's name", got)
 	}
 	first := f.list().Undo
+	if first == nil {
+		t.Fatal("no undo offer after the restore")
+	}
 
-	rec := postPasswordBody(t, f.h, "/api/restore/undo", fixturePassword)
+	rec := postUndo(t, f.h, first.Name, fixturePassword)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/restore/undo = %d %s, want 200", rec.Code, rec.Body.String())
 	}
@@ -236,11 +239,11 @@ func TestUndoRestoreBringsTheDataBackAndOffersTheWayBack(t *testing.T) {
 		t.Errorf("fund after the undo = %q, want the name it had just before the restore", got)
 	}
 	second := f.list().Undo
-	if second == nil || first == nil || second.Name == first.Name {
-		t.Errorf("offer after the undo = %+v (first %+v), want a fresh one: undoing an undo is just another restore", second, first)
+	if second == nil || second.Name == first.Name {
+		t.Fatalf("offer after the undo = %+v (first %+v), want a fresh one: undoing an undo is just another restore", second, first)
 	}
 	// And that one works: round trip back to the restored data.
-	if rec := postPasswordBody(t, f.h, "/api/restore/undo", fixturePassword); rec.Code != http.StatusOK {
+	if rec := postUndo(t, f.h, second.Name, fixturePassword); rec.Code != http.StatusOK {
 		t.Fatalf("second undo = %d %s", rec.Code, rec.Body.String())
 	}
 	f.signIn()
@@ -249,19 +252,50 @@ func TestUndoRestoreBringsTheDataBackAndOffersTheWayBack(t *testing.T) {
 	}
 }
 
+// #1025: an undo leaves an offer of its own, so a second press with the first one's
+// name (a stale tab, a lost answer) must not undo the undo.
+func TestUndoRestoreRefusesANameThatIsNotTheCurrentOffer(t *testing.T) {
+	t.Parallel()
+	f := newUndoFixture(t)
+	first := f.list().Undo
+	restored := f.fundName()
+	for _, name := range []string{"", "uruni-20200101-000000-utc-pre-restore-fv1-bbbbbbbbbbbb.zip"} {
+		assertAPIError(t, postUndo(t, f.h, name, fixturePassword), http.StatusGone, "restore_undo_unavailable")
+		if got := f.fundName(); got != restored {
+			t.Fatalf("a refused undo (name %q) changed the fund to %q", name, got)
+		}
+	}
+	if after := f.list().Undo; after == nil || *after != *first {
+		t.Fatalf("offer after refused names = %+v, want it untouched (%+v)", after, first)
+	}
+
+	if rec := postUndo(t, f.h, first.Name, fixturePassword); rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/restore/undo = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	f.signIn()
+	undone, second := f.fundName(), f.list().Undo
+	assertAPIError(t, postUndo(t, f.h, first.Name, fixturePassword), http.StatusGone, "restore_undo_unavailable")
+	if got := f.fundName(); got != undone || got == restored {
+		t.Errorf("fund after pressing the same undo twice = %q, want it to stay undone (%q)", got, undone)
+	}
+	if after := f.list().Undo; after == nil || second == nil || *after != *second {
+		t.Errorf("offer after the refused press = %+v, want the undo's own (%+v)", after, second)
+	}
+}
+
 // No restore, no undo: its own code, after the password.
 func TestUndoRestoreWithNoOfferIsItsOwnError(t *testing.T) {
 	t.Parallel()
 	r, _, _ := stubbedAuthRouterWithDirs(t)
 	setUpFund(t, r)
-	assertAPIError(t, postPasswordBody(t, r, "/api/restore/undo", fixturePassword), http.StatusGone, "restore_undo_unavailable")
+	assertAPIError(t, postUndo(t, r, "uruni-20261224-010203-utc-pre-restore-fv1-bbbbbbbbbbbb.zip", fixturePassword), http.StatusGone, "restore_undo_unavailable")
 }
 
 func TestUndoRestoreAsksThePasswordFirst(t *testing.T) {
 	t.Parallel()
 	f := newUndoFixture(t)
 	before := f.list().Undo
-	assertAPIError(t, postPasswordBody(t, f.h, "/api/restore/undo", "not-the-password"), http.StatusForbidden, "wrong_current_password")
+	assertAPIError(t, postUndo(t, f.h, before.Name, "not-the-password"), http.StatusForbidden, "wrong_current_password")
 	assertAPIError(t, postRaw(f.h, "/api/restore/undo", ""), http.StatusBadRequest, "invalid_json")
 	if after := f.list().Undo; after == nil || *after != *before {
 		t.Errorf("offer after refused attempts = %+v, want it untouched (%+v)", after, before)
@@ -276,19 +310,40 @@ func TestUndoRestoreAsksThePasswordFirst(t *testing.T) {
 func TestUndoOfferEndsWhenTheFundChangesAfterTheRestore(t *testing.T) {
 	t.Parallel()
 	f := newUndoFixture(t)
+	offered := f.list().Undo
 	if rec := patchFund(t, f.h, `{"name":"Work after the restore"}`); rec.Code != http.StatusOK {
 		t.Fatalf("PATCH /api/fund = %d %s", rec.Code, rec.Body.String())
 	}
 	if list := f.list(); list.Undo != nil {
 		t.Errorf("GET /api/backups after new work = %+v, want no undo offer", list.Undo)
 	}
-	assertAPIError(t, postPasswordBody(t, f.h, "/api/restore/undo", fixturePassword), http.StatusGone, "restore_undo_unavailable")
+	assertAPIError(t, postUndo(t, f.h, offered.Name, fixturePassword), http.StatusGone, "restore_undo_unavailable")
 	if got := f.fundName(); got != "Work after the restore" {
 		t.Errorf("fund = %q, want the new work untouched", got)
 	}
 	if _, err := os.Stat(filepath.Join(f.backupDir, backup.UndoFileName)); err == nil {
 		t.Error("the stale record was not cleared")
 	}
+}
+
+// currentOffer is the name GET /api/backups gives the undo offer that holds now.
+func currentOffer(t *testing.T, r http.Handler) string {
+	t.Helper()
+	list := decodeInto[backupListResponse](t, getBackups(t, r))
+	if list.Undo == nil {
+		t.Fatal("no undo offer")
+	}
+	return list.Undo.Name
+}
+
+// postUndo posts the undo of the offer called name.
+func postUndo(t *testing.T, r http.Handler, name, password string) *httptest.ResponseRecorder {
+	t.Helper()
+	b, err := json.Marshal(undoRestoreRequest{Name: name, CurrentPassword: password})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return postRaw(r, "/api/restore/undo", string(b))
 }
 
 // postRaw posts body as it is (possibly empty) to path.
