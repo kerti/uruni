@@ -174,7 +174,7 @@ func TestRestoreStagingFileIsInvisibleToListDumpsAndRetention(t *testing.T) {
 
 	// A retention pass small enough to prune everything else still leaves the
 	// staging file: it was never in ListDumps' result.
-	if err := applyRetention(dir, 0, 0, 0); err != nil {
+	if err := applyRetention(dir, "", 0, 0, 0); err != nil {
 		t.Fatalf("applyRetention() = %v, want no error", err)
 	}
 	if _, err := os.Stat(stagingPath); err != nil {
@@ -216,7 +216,7 @@ func TestApplyRetentionKeepsOnlyEachKindsOwnQuotaAndTouchesNothingElse(t *testin
 	const foreignName = "operators-own-file.txt"
 	writeDumpFile(t, dir, foreignName)
 
-	if err := applyRetention(dir, 2, 2, 1); err != nil {
+	if err := applyRetention(dir, "", 2, 2, 1); err != nil {
 		t.Fatalf("applyRetention() = %v, want no error", err)
 	}
 

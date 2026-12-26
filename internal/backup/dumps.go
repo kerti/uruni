@@ -485,7 +485,7 @@ func writeKind(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string,
 	if err != nil || !written {
 		return dump, written, err
 	}
-	pruneAfterWrite(backupDir, logger)
+	pruneAfterWrite(backupDir, dump.Name, logger)
 	return dump, true, nil
 }
 
@@ -595,7 +595,7 @@ func WritePreRestoreDump(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupD
 		return "", err
 	}
 	if written {
-		pruneAfterWrite(backupDir, logger)
+		pruneAfterWrite(backupDir, name, logger)
 	}
 	return name, nil
 }
@@ -638,12 +638,12 @@ func writePreRestoreWith(ctx context.Context, read documentReader, assemble zipA
 var removeOldDump = os.Remove
 
 // pruneAfterWrite is the one prune every dump write ends with: applyRetention
-// at the standing quotas. A failure is a warning, never the write's failure:
-// the dump the caller asked for exists, repeated failures only pile dumps up
-// and keep warning, and a full disk fails the next write itself. logger must
-// not be nil.
-func pruneAfterWrite(backupDir string, logger *slog.Logger) {
-	if err := applyRetention(backupDir, ScheduledRetention, ManualRetention, PreRestoreRetention); err != nil {
+// at the standing quotas, sparing written, the dump it follows. A failure is a
+// warning, never the write's failure: the dump the caller asked for exists,
+// repeated failures only pile dumps up and keep warning, and a full disk fails
+// the next write itself. logger must not be nil.
+func pruneAfterWrite(backupDir, written string, logger *slog.Logger) {
+	if err := applyRetention(backupDir, written, ScheduledRetention, ManualRetention, PreRestoreRetention); err != nil {
 		logger.Warn("backup: pruning old dumps failed", "error", err, "backup_dir", backupDir)
 	}
 }
@@ -670,7 +670,13 @@ func needsFormatVersionDump(backupDir string) (bool, error) {
 // KindPreRestore (ADR-012, ADR-056). The quotas are separate: a dump of one kind
 // never evicts another's. It only removes names ListDumps matched against
 // dumpNamePattern, never globs, so a foreign file in backupDir is safe.
-func applyRetention(backupDir string, scheduledKeep, manualKeep, preRestoreKeep int) error {
+//
+// written is the dump the caller has just written, or "". It is never removed
+// (#1024): "newest" is read from the names, so after the server's clock steps back
+// a new dump can sort behind a full quota of later-stamped ones, and pruning it
+// would take away the backup just reported, or a restore's only safety net. Its
+// kind may then hold one more than its quota.
+func applyRetention(backupDir, written string, scheduledKeep, manualKeep, preRestoreKeep int) error {
 	dumps, err := ListDumps(backupDir) // newest first
 	if err != nil {
 		return err
@@ -683,7 +689,7 @@ func applyRetention(backupDir string, scheduledKeep, manualKeep, preRestoreKeep 
 
 	for _, d := range dumps {
 		seen[d.Kind]++
-		if seen[d.Kind] <= quota[d.Kind] || d.Name == keep {
+		if seen[d.Kind] <= quota[d.Kind] || d.Name == keep || d.Name == written {
 			continue
 		}
 		if err := removeOldDump(filepath.Join(backupDir, d.Name)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -738,6 +744,6 @@ func EnsureFormatVersionDump(ctx context.Context, sqlDB *sql.DB, uploadsDir, bac
 	// One message for both triggers needsFormatVersionDump covers, so the log
 	// never says a version changed when none did.
 	logger.Info("wrote backup dump (none yet in the current format)", "name", name, "format_version", FormatVersion)
-	pruneAfterWrite(backupDir, logger)
+	pruneAfterWrite(backupDir, info.Name, logger)
 	return info, true, nil
 }
