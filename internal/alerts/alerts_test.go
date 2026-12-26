@@ -467,3 +467,22 @@ func TestNoFundReadsInWIB(t *testing.T) {
 		t.Errorf("text:\n%s", got)
 	}
 }
+
+// Logins that cannot be read are not "no one to tell": the recovery mail is still owed,
+// so the uploader keeps the streak and tries again. A shutdown right after a good run
+// cancels the read just so.
+func TestOffsiteMailsAreStillOwedWhenTheLoginsCannotBeRead(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, "Asia/Jakarta", "bendahara@example.org")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if f.a.OffsiteRecovered(ctx, instantUTC) {
+		t.Error("OffsiteRecovered() = true with the logins unreadable, want false")
+	}
+	if f.a.OffsiteFailing(ctx, instantUTC, "other") {
+		t.Error("OffsiteFailing() = true with the logins unreadable, want false")
+	}
+	if n := len(f.mailer.messages()); n != 0 {
+		t.Errorf("sent %d mails, want none", n)
+	}
+}

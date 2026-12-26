@@ -209,7 +209,8 @@ func serveContext(parent context.Context) error {
 	// above runs, so a tick never writes a dump against a closed database.
 	//
 	// The off-site uploader (ADR-053) runs beside it on its own goroutine, so a slow
-	// upload never delays a dump tick. It reads dump files and never the database.
+	// upload never delays a dump tick. It reads dump files; only its alert mails read
+	// the database (who to tell, and the fund's zone).
 	// At boot it lists the bucket and uploads nothing (ListAtBoot), so the Cadangan
 	// card and /healthz are right within seconds; uploads wait for the first pass.
 	// Both are joined by the one schedulerDone, concurrently, under the one
@@ -450,7 +451,13 @@ func waitFor(done <-chan struct{}, d time.Duration) bool {
 	case <-done:
 		return true
 	case <-t.C:
-		return false
+		// Both can be ready at once (always so with d 0), and select picks either.
+		select {
+		case <-done:
+			return true
+		default:
+			return false
+		}
 	}
 }
 

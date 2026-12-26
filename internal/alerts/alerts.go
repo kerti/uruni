@@ -179,8 +179,8 @@ func (a *Alerter) OffsiteFailing(ctx context.Context, since time.Time, category 
 	if !a.Enabled() {
 		return false
 	}
-	to := a.alertSubscribers(ctx)
-	if len(to) == 0 {
+	to, err := a.alertSubscribers(ctx)
+	if err != nil || len(to) == 0 {
 		return false
 	}
 	loc, label := a.zone(ctx)
@@ -190,14 +190,17 @@ func (a *Alerter) OffsiteFailing(ctx context.Context, since time.Time, category 
 
 // OffsiteRecovered sends the recovery mail to the logins whose alerts switch is on,
 // and reports whether it is done with: true once a send was accepted, or when no one
-// has the switch on (nothing is owed then); false with mail off or every send
-// refused, so the uploader tries again at the next good run (M3, which the
+// has the switch on (nothing is owed then); false with mail off, every send refused
+// or the logins unreadable (which is not "no one"), so the uploader tries again at the next good run (M3, which the
 // maintainer applied to the recovery mail on #1013).
 func (a *Alerter) OffsiteRecovered(ctx context.Context, at time.Time) bool {
 	if !a.Enabled() {
 		return false
 	}
-	to := a.alertSubscribers(ctx)
+	to, err := a.alertSubscribers(ctx)
+	if err != nil {
+		return false
+	}
 	if len(to) == 0 {
 		return true
 	}
@@ -205,12 +208,12 @@ func (a *Alerter) OffsiteRecovered(ctx context.Context, at time.Time) bool {
 	return a.sendAll(ctx, "offsite_recovered", subjectOffsiteBack, offsiteRecoveredContent(instant(at.In(loc), label)), to) > 0
 }
 
-// alertSubscribers is the logins whose alerts switch is on.
-func (a *Alerter) alertSubscribers(ctx context.Context) []string {
+// alertSubscribers is the logins whose alerts switch is on. An error is logged here.
+func (a *Alerter) alertSubscribers(ctx context.Context) ([]string, error) {
 	rows, err := a.cfg.Queries.ListAlertRecipients(ctx)
 	if err != nil {
 		a.cfg.Logger.Warn("alert recipients could not be read", "error", err)
-		return nil
+		return nil, err
 	}
 	var out []string
 	for _, r := range rows {
@@ -218,7 +221,7 @@ func (a *Alerter) alertSubscribers(ctx context.Context) []string {
 			out = append(out, r.Email)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // everyone is the logins now plus also, each address once (compared without regard

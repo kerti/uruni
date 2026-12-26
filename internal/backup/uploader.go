@@ -175,9 +175,15 @@ type Uploader struct {
 	epoch       int
 
 	// streakMu orders every read-modify-write of the streak file against a Remove's
-	// delete: both take it, and a write re-checks the epoch under it, so a run that
-	// began before a Remove can never put the file back after it.
+	// delete: both take it, and a write re-checks under it that the streak on disk is
+	// still the one it read, so a run that began before a Remove can never put the
+	// file back after it.
 	streakMu sync.Mutex
+	// alertedSince and recoveredSince name, by its start, the last streak whose alert
+	// and whose recovery mail were accepted. The file says so too, but a data folder
+	// that cannot be written (a full disk) would otherwise send the same mail again
+	// at every pass. Touched only by the run goroutine.
+	alertedSince, recoveredSince time.Time
 }
 
 func (u *Uploader) currentFingerprint() string {
@@ -841,7 +847,20 @@ func (u *Uploader) noteFailure(res runResult) time.Time {
 	}
 	// A streak whose recovery mail is still owed is over: a failure now starts a new
 	// one, and the unannounced recovery is dropped, since it is no longer true.
-	if ok && s.RecoveredAt.IsZero() {
+	if ok && s.RecoveredAt.IsZero() && !u.recoveredSince.Equal(s.Since) {
+		now := u.cfg.Now().UTC().Truncate(time.Second)
+		if !s.Since.After(now) {
+			return s.Since
+		}
+		// Written while the clock was ahead: left alone, the alert would wait until
+		// the real time caught up. The streak counts from now, its mark kept.
+		if u.alertedSince.Equal(s.Since) {
+			u.alertedSince = now
+		}
+		s.Since = now
+		if err := SaveStreak(dir, s); err != nil {
+			u.cfg.Logger.Warn("the off-site failure streak could not be saved", "error", err)
+		}
 		return s.Since
 	}
 	s = Streak{Since: u.cfg.Now().UTC().Truncate(time.Second)}
@@ -885,13 +904,17 @@ func (u *Uploader) afterRun(ctx context.Context, res runResult, listOnly bool) {
 	switch {
 	case res.err != nil:
 		s, ok, err := LoadStreak(dir)
-		if err != nil || !ok || s.Alerted || !s.RecoveredAt.IsZero() || now.Sub(s.Since) < OffsiteAlertAfter || u.cfg.Notify == nil {
+		if err != nil || !ok || s.Alerted || !s.RecoveredAt.IsZero() {
 			return
 		}
-		if !u.cfg.Notify.OffsiteFailing(ctx, s.Since, string(res.category)) {
-			return
+		if !u.alertedSince.Equal(s.Since) {
+			if now.Sub(s.Since) < OffsiteAlertAfter || u.cfg.Notify == nil || !u.cfg.Notify.OffsiteFailing(ctx, s.Since, string(res.category)) {
+				return
+			}
+			u.alertedSince = s.Since
 		}
-		u.markAlerted(res, s)
+		s.Alerted = true
+		u.saveStreak(s)
 	case !listOnly:
 		s, ok, err := LoadStreak(dir)
 		if err != nil || !ok {
@@ -900,18 +923,20 @@ func (u *Uploader) afterRun(ctx context.Context, res runResult, listOnly bool) {
 		// The recovery mail is owed only for an alerted streak, and is retried until it
 		// is done with: the streak's file stays, marked recovered at the first good run,
 		// and the instant the mail names is that first one, not the retry's.
-		if s.Alerted {
+		if (s.Alerted || u.alertedSince.Equal(s.Since)) && !u.recoveredSince.Equal(s.Since) {
+			s.Alerted = true
 			if s.RecoveredAt.IsZero() {
 				s.RecoveredAt = now.UTC().Truncate(time.Second)
 			}
 			if u.cfg.Notify == nil || !u.cfg.Notify.OffsiteRecovered(ctx, s.RecoveredAt) {
-				u.saveIfCurrent(res, s)
+				u.saveStreak(s)
 				return
 			}
+			u.recoveredSince = s.Since
 		}
 		u.streakMu.Lock()
 		defer u.streakMu.Unlock()
-		if res.epoch != u.currentEpoch() {
+		if !u.streakOnDisk(s) {
 			return
 		}
 		if err := RemoveStreak(dir); err != nil {
@@ -920,25 +945,23 @@ func (u *Uploader) afterRun(ctx context.Context, res runResult, listOnly bool) {
 	}
 }
 
-// markAlerted saves the streak as alerted, unless the destination was removed or
-// replaced meanwhile (a Remove ended it).
-func (u *Uploader) markAlerted(res runResult, s Streak) {
-	s.Alerted = true
-	u.saveIfCurrent(res, s)
-}
-
-// saveIfCurrent writes s over the saved streak, unless the destination was removed or
-// replaced meanwhile (a Remove ended it) or the file is gone.
-func (u *Uploader) saveIfCurrent(res runResult, s Streak) {
+// saveStreak writes s over the saved streak, unless a Remove ended that streak while
+// its mail was sending. A change of destination, key or passphrase meanwhile does not
+// stop it: the mark is the streak's, not the destination's (M2).
+func (u *Uploader) saveStreak(s Streak) {
 	u.streakMu.Lock()
 	defer u.streakMu.Unlock()
-	if res.epoch != u.currentEpoch() {
-		return
-	}
-	if _, ok, _ := LoadStreak(u.cfg.SettingsDir); !ok {
+	if !u.streakOnDisk(s) {
 		return
 	}
 	if err := SaveStreak(u.cfg.SettingsDir, s); err != nil {
 		u.cfg.Logger.Warn("the off-site failure streak could not be saved", "error", err)
 	}
+}
+
+// streakOnDisk reports whether the saved streak is still s, known by its start. With
+// streakMu held.
+func (u *Uploader) streakOnDisk(s Streak) bool {
+	saved, ok, err := LoadStreak(u.cfg.SettingsDir)
+	return err == nil && ok && saved.Since.Equal(s.Since)
 }

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kerti/uruni/internal/alerts"
 	"github.com/kerti/uruni/internal/auth"
 	"github.com/kerti/uruni/internal/backup"
 	"github.com/kerti/uruni/internal/ledger"
@@ -176,6 +177,9 @@ type offsiteFixture struct {
 	saveFile func(dir string, s offsite.Settings) error
 	// db is the database the router runs on, for tests that read or seed a table directly.
 	db *sql.DB
+	// mailer and alerts are the restore alerts' (ADR-058), set only on a mail fixture.
+	mailer *alertMailer
+	alerts *alerts.Alerter
 }
 
 func newOffsiteFixture(t *testing.T, demo bool) *offsiteFixture {
@@ -219,6 +223,12 @@ func newOffsiteFixtureOpts(t *testing.T, demo, mail bool, saveFile func(dir stri
 	}
 	if demo {
 		deps.Demo = &DemoLogin{Email: ofLogin, Password: ofPassword}
+	}
+	if mail {
+		f.mailer = &alertMailer{}
+		f.alerts = alerts.New(alerts.Config{Mailer: f.mailer, Enabled: true, Queries: store.New(sqlDB), Logger: testLogger()})
+		t.Cleanup(f.alerts.Wait)
+		deps.Alerts = f.alerts
 	}
 	f.router = New(deps)
 	reg := postRegister(t, f.router, ofLogin, ofPassword)
