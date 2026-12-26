@@ -480,6 +480,19 @@ func TestShutdownBudgetFitsTheComposeGracePeriod(t *testing.T) {
 	}
 }
 
+// Work already done is done, however little time is left: select alone would pick
+// either ready case at random.
+func TestWaitForReportsFinishedWorkEvenWithNoTimeLeft(t *testing.T) {
+	t.Parallel()
+	done := make(chan struct{})
+	close(done)
+	for range 200 {
+		if !waitFor(done, 0) {
+			t.Fatal("waitFor(done, 0) = false, want true")
+		}
+	}
+}
+
 // TestShutdownWaitsForAnAlertMailInFlight: a restore's tripwire mail is detached
 // from the request (internal/alerts), so a SIGTERM right after a restore must not
 // close the database under it. It is waited for inside the scheduler's bound.

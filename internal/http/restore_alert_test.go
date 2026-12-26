@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -164,14 +165,40 @@ func TestRestoreFromAStoredDumpNamesItsKindAndDate(t *testing.T) {
 	}
 }
 
-func TestRestoreFromABucketDumpNamesItsKind(t *testing.T) {
+// The two encrypted routes send the alert too, each naming where its backup came from:
+// the bucket's by the dump's own name, a hand-carried .age file as an upload.
+func TestEncryptedRestoresNameWhereTheBackupCameFrom(t *testing.T) {
 	t.Parallel()
-	// The off-site route stages with fromDump(name) too; the name alone says what it was.
-	name := backup.BuildDumpName(time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC), backup.KindPreRestore, backup.FormatVersion, "ffffffffffffffff")
-	from := fromDump(name)
-	if from.Kind != alerts.KindPreRestore || from.At.IsZero() {
-		t.Errorf("fromDump(%q) = %+v, want a pre_restore with its instant", name, from)
+	for name, c := range map[string]struct {
+		inspect func(f *restoreFixture, cipher []byte) *httptest.ResponseRecorder
+		want    string
+	}{
+		"bucket": {func(f *restoreFixture, cipher []byte) *httptest.ResponseRecorder {
+			return f.inspectOffsite(f.put(1, cipher), nil) // 2 December 2026, 07.30 WIB
+		}, "Cadangan: 2 Desember 2026, Harian\n"},
+		"age upload": {func(f *restoreFixture, cipher []byte) *httptest.ResponseRecorder {
+			return f.uploadForm(formPart{"passphrase", []byte(ofPassphrase)}, formPart{"file", cipher})
+		}, ", file yang diunggah\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newRestoreFixtureOn(t, newMailFixture(t, true))
+			f.configure(1)
+			f.wantRestoredThrough(c.inspect(f, encryptBytes(t, f.zip, ofPassphrase)))
+			f.alerts.Wait()
+			msgs := f.mailer.messages()
+			if len(msgs) != 1 {
+				t.Fatalf("sent %d mails, want 1", len(msgs))
+			}
+			if !strings.Contains(msgs[0].Text, c.want) {
+				t.Errorf("text lacks %q:\n%s", c.want, msgs[0].Text)
+			}
+		})
 	}
+}
+
+func TestFromDumpReadsAnUnknownNameAsAnUpload(t *testing.T) {
+	t.Parallel()
 	if got := fromDump("not a dump name"); got.Kind != alerts.KindUpload || !got.At.IsZero() {
 		t.Errorf("fromDump(garbage) = %+v, want an upload", got)
 	}

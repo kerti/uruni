@@ -139,7 +139,11 @@ type restoreFixture struct {
 
 func newRestoreFixture(t *testing.T, demo bool) *restoreFixture {
 	t.Helper()
-	of := newOffsiteFixture(t, demo)
+	return newRestoreFixtureOn(t, newOffsiteFixture(t, demo))
+}
+
+func newRestoreFixtureOn(t *testing.T, of *offsiteFixture) *restoreFixture {
+	t.Helper()
 	f := &restoreFixture{
 		offsiteFixture: of, sized: newSizedBucket(),
 		h:      withSessionCookie{Handler: of.router, token: of.cookie},

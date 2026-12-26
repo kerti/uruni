@@ -25,6 +25,8 @@ type fakeNotifier struct {
 	refuseRecovery bool
 	failing        []notifiedFailing
 	recovered      []time.Time
+	// during, when set, runs inside each send: what happens while a mail is in flight.
+	during func()
 }
 
 type notifiedFailing struct {
@@ -36,6 +38,9 @@ func (n *fakeNotifier) OffsiteFailing(_ context.Context, since time.Time, catego
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.failing = append(n.failing, notifiedFailing{since, category})
+	if n.during != nil {
+		n.during()
+	}
 	return n.accept
 }
 
@@ -43,6 +48,9 @@ func (n *fakeNotifier) OffsiteRecovered(_ context.Context, at time.Time) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.recovered = append(n.recovered, at)
+	if n.during != nil {
+		n.during()
+	}
 	return !n.refuseRecovery
 }
 
@@ -519,5 +527,156 @@ func TestAFailureWhileTheRecoveryIsOwedStartsANewStreak(t *testing.T) {
 	}
 	if n, _ := f.notify.counts(); n != 1 {
 		t.Errorf("alerts = %d, want still 1: the new streak has not lasted a day", n)
+	}
+}
+
+// changeDestination saves another bucket, as PUT /api/offsite does.
+func (f *streakFixture) changeDestination(bucket string, n int) {
+	f.set(func(s *offsite.Settings) { s.Bucket = bucket; s.KeyGeneration = n })
+	f.u.SettingsChanged(f.settings)
+}
+
+// M2 and M3 hold for a save that lands while the mail is being sent: the mark is the
+// streak's, not the destination's, so neither mail goes twice.
+func TestAChangeOfDestinationDuringASendKeepsTheMark(t *testing.T) {
+	t.Parallel()
+	f := newStreakFixture(t)
+	f.fail()
+	f.run()
+	f.notify.during = func() { f.changeDestination("second-bucket", 2) }
+	f.at(25 * time.Hour)
+	f.run()
+	f.notify.during = nil
+	if s, ok := f.streak(); !ok || !s.Alerted {
+		t.Fatalf("streak after a save during the alert = %+v, %v; want alerted", s, ok)
+	}
+	f.restart() // the file alone must carry the mark
+	f.at(26 * time.Hour)
+	f.run()
+	if n, _ := f.notify.counts(); n != 1 {
+		t.Errorf("alerts = %d, want 1", n)
+	}
+
+	f.heal()
+	f.notify.during = func() { f.changeDestination("third-bucket", 3) }
+	f.at(27 * time.Hour)
+	f.run()
+	f.notify.during = nil
+	if s, ok := f.streak(); ok {
+		t.Errorf("streak after a save during the accepted recovery = %+v, want it ended", s)
+	}
+	f.restart()
+	f.at(28 * time.Hour)
+	f.run()
+	if _, rec := f.notify.counts(); rec != 1 {
+		t.Errorf("recovery mails = %d, want 1", rec)
+	}
+}
+
+// A Remove that lands while a mail is being sent wins: the run never puts the file back.
+func TestARemoveDuringASendIsNotUndone(t *testing.T) {
+	t.Parallel()
+	for name, accept := range map[string]bool{"accepted": true, "refused": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newStreakFixture(t)
+			f.fail()
+			f.run()
+			f.at(25 * time.Hour)
+			f.notify.accept = accept
+			f.notify.during = func() { f.u.SettingsChanged(offsite.Settings{}) }
+			f.run()
+			if s, ok := f.streak(); ok {
+				t.Errorf("streak after a Remove during the alert = %+v, want none", s)
+			}
+		})
+	}
+	t.Run("recovery", func(t *testing.T) {
+		t.Parallel()
+		f := newStreakFixture(t)
+		f.fail()
+		f.run()
+		f.at(25 * time.Hour)
+		f.run()
+		f.heal()
+		f.notify.refuseRecovery = true // a refused one is what would be saved
+		f.notify.during = func() { f.u.SettingsChanged(offsite.Settings{}) }
+		f.at(26 * time.Hour)
+		f.run()
+		if s, ok := f.streak(); ok {
+			t.Errorf("streak after a Remove during the recovery mail = %+v, want none", s)
+		}
+	})
+}
+
+// A Remove or a change of destination while the run itself is going: its failure is
+// about a destination that is gone, so it starts no streak.
+func TestARunThatOutlivesItsDestinationStartsNoStreak(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(f *streakFixture){
+		"removed":  func(f *streakFixture) { f.u.SettingsChanged(offsite.Settings{}) },
+		"replaced": func(f *streakFixture) { f.changeDestination("another-bucket", 2) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newStreakFixture(t)
+			f.fail()
+			f.remote.onList = func() { change(f) }
+			f.run()
+			if s, ok := f.streak(); ok {
+				t.Errorf("streak = %+v, want none", s)
+			}
+		})
+	}
+}
+
+// Each mail still goes once when the folder cannot be written, as on a full disk or a
+// volume gone read-only.
+func TestAnUnwritableFolderSendsEachMailOnce(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to a read-only directory")
+	}
+	f := newStreakFixture(t)
+	f.fail()
+	f.run()
+	if err := os.Chmod(f.sdir, 0o500); err != nil { //nolint:gosec // a directory needs its execute bit
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(f.sdir, 0o700) }) //nolint:gosec // as above, so TempDir can clean up
+	for h := 25; h < 28; h++ {
+		f.at(time.Duration(h) * time.Hour)
+		f.run()
+	}
+	if n, _ := f.notify.counts(); n != 1 {
+		t.Errorf("alerts over three failing runs = %d, want 1", n)
+	}
+	f.heal()
+	for h := 28; h < 31; h++ {
+		f.at(time.Duration(h) * time.Hour)
+		f.run()
+	}
+	if _, rec := f.notify.counts(); rec != 1 {
+		t.Errorf("recovery mails over three good runs = %d, want 1", rec)
+	}
+}
+
+// A start written while the clock was ahead counts from now, or the alert would wait
+// for the real time to catch up.
+func TestAStreakFromTheFutureCountsFromNow(t *testing.T) {
+	t.Parallel()
+	f := newStreakFixture(t)
+	if err := SaveStreak(f.sdir, Streak{Since: f.now.Add(365 * 24 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	f.fail()
+	f.run()
+	if s, _ := f.streak(); !s.Since.Equal(f.now) {
+		t.Fatalf("since = %v, want now, %v", s.Since, f.now)
+	}
+	f.at(24 * time.Hour)
+	f.run()
+	if n, _ := f.notify.counts(); n != 1 {
+		t.Errorf("alerts a day later = %d, want 1", n)
 	}
 }
