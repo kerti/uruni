@@ -55,9 +55,9 @@ How the run is numbered is up to each implementation.
 - **7-day refresh.** Re-put the **newest local backup that is not dated in the future** when its held copy's `LastModified` is more than 7 days old. This is Uruni's choice of target: it protects the newest copy this server can still re-put. `last_offsite_at` is clamped to now as well.
 - **Remove.** Remove clears the button result at once, whether pending or answered, so the status goes blank. Remove does **not** start a run.
 - **Save to a different destination.** This clears an answered press and answers a pending one `failed`/`other` at once.
-- **Save that keeps the destination** (for example a rotated key). The button result is kept.
+- **Save that keeps the destination.** The button result is kept. The destination is the endpoint, bucket, region, path style, access key and key generation, so a new access key counts as a different one, and a new secret key alone does not.
 - **Failure.** `failure` is `{category, since, at}` over ADR-053's ten categories.
-- **Connection test.** It answers put, get and list each on its own, with a per-tenant probe name.
+- **Connection test.** It answers put, get and list each on its own (get is not tried after a put that failed), with a per-tenant probe name.
 
 ### 6. The API contract
 - `GET /api/backups` returns `{items, offsite_state, last_backup_at?}`. Each item is `{name, kind, taken_at, format_version, size_bytes, location}`, where `location` is `server` or `server_and_offsite`. The app may add fields of its own, such as Uruni's `can_restore`.
@@ -85,7 +85,7 @@ How the run is numbered is up to each implementation.
 ### 8. The screen (the Cadangan card or its counterpart)
 Top to bottom:
 1. **Cadangkan sekarang** (primary).
-2. Its press line (`role=status`), shown only when off-site is set up.
+2. Its press line (`role=status`), about the copy to the bucket, when off-site is set up. **A press always gets an answer:** with no off-site storage the app still says that a backup was made or that nothing changed, each app in its own way (Uruni on this line, Afloat in a toast).
 3. The status, on **two lines**: *Cadangan terakhir: \<time\>*, then *Di luar server: \<time\>* only when off-site is set up.
 4. The failure line, if there is one.
 5. **One list** merging local and bucket rows by plain name, newest `taken_at` first, then name descending. Each row is one whole-row button:
@@ -156,3 +156,5 @@ The app being copied stays the reference, not the authority (see the status line
 An amendment corrects a statement of fact about the code that has since become false. It never changes a decision, a trade-off or an accepted cost; that is still a superseding ADR. See the [ADR index](./README.md) for the rule.
 
 **2026-12-26 ([#1025](https://github.com/kerti/uruni/issues/1025))** - section 7 described *Undo last restore* as asking the password only. The request now also names the backup it goes back to, and a name that is not the current offer's is refused (Uruni: the same `410 restore_undo_unavailable` as no offer). The decision is unchanged: undo still brings back the data from just before the last restore, and this is what makes it do only that. Approved by the maintainer as an amendment, following the ruling for Afloat (U7, kerti/afloat#374).
+
+**2026-12-26 ([#1029](https://github.com/kerti/uruni/issues/1029))** - the parity check between Uruni and Afloat found two statements that neither app's code matched, and the maintainer approved correcting the text. Section 8 said the press line is shown "only when off-site is set up", which left a press without off-site storage unanswered; both apps do answer it. Section 5 gave "a rotated key" as a save that keeps the destination and the button result; in both apps the access key is part of what names the destination, so changing it drops the result, and only a secret key changed alone keeps it. Section 5 also now says what both apps do with the test's get after a failed put. No decision changed.

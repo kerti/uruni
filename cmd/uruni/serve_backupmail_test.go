@@ -237,7 +237,7 @@ func TestServeWiresBackupsByMail(t *testing.T) {
 		defer close(saved)
 		_, _, _ = request(saving, http.MethodPut, "/api/offsite", map[string]any{
 			"endpoint": settings.Endpoint, "bucket": "uruni-elsewhere", "region": "auto", "path_style": true,
-			"access_key": "", "secret_key": "", "current_password": "",
+			"access_key": "", "secret_key": "", "current_password": password,
 		})
 	}()
 	eventually(t, "the save's listing", func() bool { return bucket.conns.Load() > before })

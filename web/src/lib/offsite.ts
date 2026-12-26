@@ -1,5 +1,5 @@
 import { copy } from '@/copy/id'
-import { apiFetch, plainConnectionError } from '@/lib/api'
+import { UPLOAD_TIMEOUT_MS, apiFetch, plainConnectionError } from '@/lib/api'
 import { formatUnixSecondsWithTime } from '@/lib/dates'
 
 /** The off-site backup settings as GET /api/offsite answers them (ADR-053).
@@ -16,7 +16,7 @@ export interface OffsiteSettings {
 }
 
 /** PUT /api/offsite's body. A blank access key or secret key keeps the stored one; the
- * current password is sent only when the change needs it. The server answers 409
+ * current password goes with every change. The server answers 409
  * `backup_passphrase_not_set` while no passphrase is set. */
 export interface OffsiteInput {
   endpoint: string
@@ -28,7 +28,20 @@ export interface OffsiteInput {
   current_password?: string
 }
 
-export type OffsiteTestResult = { ok: true } | { ok: false; category: string }
+export type OffsiteTestResult = { ok: true } | OffsiteTestFailure
+
+/** A failed test: how each step went, or, when it could not run at all, why (`category`). */
+export type OffsiteTestFailure =
+  { ok: false; category: string; steps?: undefined } | { ok: false; category?: undefined; steps: OffsiteTestSteps }
+
+/** The three permissions the keys need, each tried on its own (ADR-057 section 5). */
+export type OffsiteTestSteps = Record<'put' | 'list' | 'get', OffsiteTestStep>
+
+export interface OffsiteTestStep {
+  /** `not_tried` is only ever the get, after a put that failed. */
+  status: 'ok' | 'failed' | 'not_tried'
+  category?: string
+}
 
 /** How the upload run a "Cadangkan sekarang" press started ended (POST /api/backups, ADR-056).
  * `category` comes only with `failed`. */
@@ -64,7 +77,8 @@ export function saveOffsite(input: OffsiteInput): Promise<OffsiteSettings> {
 
 /** Tests the SAVED settings; a failed test is a successful answer with a category. */
 export function testOffsite(): Promise<OffsiteTestResult> {
-  return apiFetch<OffsiteTestResult>('/api/offsite/test', { method: 'POST' }).catch(plainConnectionError)
+  // Several calls to a bucket that may answer none of them: the server allows itself 90 seconds.
+  return apiFetch<OffsiteTestResult>('/api/offsite/test', { method: 'POST', timeoutMs: UPLOAD_TIMEOUT_MS }).catch(plainConnectionError)
 }
 
 export function getOffsiteStatus(): Promise<OffsiteStatus> {

@@ -78,8 +78,8 @@ func (m *memStore) List(_ context.Context, opts ListOptions) ([]ObjectInfo, erro
 
 func TestCheckConnectionWritesListsReadsAndDecryptsTheProbe(t *testing.T) {
 	m := newMemStore()
-	if err := CheckConnection(context.Background(), m, goodPassphrase); err != nil {
-		t.Fatal(err)
+	if r, err := CheckConnection(context.Background(), m, goodPassphrase); err != nil || !r.OK() {
+		t.Fatalf("CheckConnection() = %+v, %v; want every step to work", r, err)
 	}
 	if got := strings.Join(m.calls, ","); got != "put "+ProbeKey+",list,get "+ProbeKey {
 		t.Errorf("calls = %s, want put, list, get of %s", got, ProbeKey)
@@ -90,69 +90,74 @@ func TestCheckConnectionWritesListsReadsAndDecryptsTheProbe(t *testing.T) {
 	if err := Decrypt(context.Background(), &plain, bytes.NewReader(m.objects[ProbeKey]), goodPassphrase, probeMaxPlain); err != nil {
 		t.Fatalf("the probe does not open with the passphrase: %v", err)
 	}
-	if err := CheckConnection(context.Background(), m, goodPassphrase); err != nil {
-		t.Fatal(err)
+	if r, err := CheckConnection(context.Background(), m, goodPassphrase); err != nil || !r.OK() {
+		t.Fatalf("CheckConnection() = %+v, %v; want every step to work", r, err)
 	}
 	if len(m.objects) != 1 {
 		t.Errorf("bucket holds %d objects after two runs, want the one probe", len(m.objects))
 	}
 }
 
-func TestCheckConnectionAnswersACategoryForEachFailingStep(t *testing.T) {
-	denied := &Error{Op: opPut, Category: CategoryAccessDenied, Status: 403, Code: "AccessDenied"}
+// Each step is answered on its own (ADR-057 section 5): one that fails never hides
+// how the others went. "" is a step that worked, "-" one that was not tried.
+func TestCheckConnectionAnswersEachStepOnItsOwn(t *testing.T) {
+	refused := func(op string, c Category) error { return &Error{Op: op, Category: c, Status: 403} }
+	comesBackAs := func(plain, passphrase string) func(string, []byte) []byte {
+		return func(string, []byte) []byte {
+			var other bytes.Buffer
+			_ = Encrypt(context.Background(), &other, strings.NewReader(plain), passphrase)
+			return other.Bytes()
+		}
+	}
 	cases := []struct {
-		name  string
-		setup func(*memStore)
-		want  Category
+		name           string
+		setup          func(*memStore)
+		put, list, get string
 	}{
-		{"put refused", func(m *memStore) { m.putErr = denied }, CategoryAccessDenied},
-		{"list refused", func(m *memStore) {
-			m.listErr = &Error{Op: opList, Category: CategoryAccessDenied, Status: 403}
-		}, CategoryAccessDenied},
-		{"get refused", func(m *memStore) {
-			m.getErr = &Error{Op: opGet, Category: CategoryNotFound, Status: 404}
-		}, CategoryNotFound},
-		{"bucket missing", func(m *memStore) {
-			m.putErr = &Error{Op: opPut, Category: CategoryBucketMissing, Status: 404}
-		}, CategoryBucketMissing},
-		{"the object read back opens under another passphrase", func(m *memStore) {
-			m.afterPut = func(_ string, _ []byte) []byte {
-				var other bytes.Buffer
-				_ = Encrypt(context.Background(), &other, strings.NewReader("x"), "some other passphrase")
-				return other.Bytes()
-			}
-		}, CategoryBadPassphrase},
-		{"the object read back is not age at all", func(m *memStore) {
+		{"everything works", func(*memStore) {}, "", "", ""},
+		{"put refused", func(m *memStore) { m.putErr = refused(opPut, CategoryAccessDenied) }, "access_denied", "", "-"},
+		{"put refused, with a probe from an earlier test there", func(m *memStore) {
+			m.objects[ProbeKey] = comesBackAs("an older probe", goodPassphrase)("", nil)
+			m.putErr = refused(opPut, CategoryAccessDenied)
+		}, "access_denied", "", "-"},
+		{"list refused", func(m *memStore) { m.listErr = refused(opList, CategoryAccessDenied) }, "", "access_denied", ""},
+		{"get refused", func(m *memStore) { m.getErr = refused(opGet, CategoryAccessDenied) }, "", "", "access_denied"},
+		{"nothing reachable", func(m *memStore) {
+			m.putErr, m.listErr = refused(opPut, CategoryCannotConnect), refused(opList, CategoryCannotConnect)
+		}, "cannot_connect", "cannot_connect", "-"},
+		{"two steps fail for their own reasons", func(m *memStore) {
+			m.listErr, m.getErr = refused(opList, CategoryAccessDenied), refused(opGet, CategoryNotFound)
+		}, "", "access_denied", "not_found"},
+		{"it opens under another passphrase", func(m *memStore) { m.afterPut = comesBackAs("x", "some other passphrase") }, "", "", "bad_passphrase"},
+		{"it is not age at all", func(m *memStore) {
 			m.afterPut = func(string, []byte) []byte { return []byte("<html>captive portal</html>") }
-		}, CategoryOther},
-		{"the object read back is another valid file", func(m *memStore) {
-			m.afterPut = func(string, []byte) []byte {
-				var other bytes.Buffer
-				_ = Encrypt(context.Background(), &other, strings.NewReader("an older probe"), goodPassphrase)
-				return other.Bytes()
-			}
-		}, CategoryOther},
+		}, "", "", "other"},
+		{"it is another valid file", func(m *memStore) { m.afterPut = comesBackAs("an older probe", goodPassphrase) }, "", "", "other"},
+	}
+	say := func(r StepResult) string {
+		switch {
+		case !r.Tried:
+			return "-"
+		case r.Err == nil:
+			return ""
+		default:
+			return string(CategoryOf(r.Err))
+		}
 	}
 	for _, c := range cases {
 		m := newMemStore()
 		c.setup(m)
-		err := CheckConnection(context.Background(), m, goodPassphrase)
-		if err == nil {
-			t.Errorf("%s: succeeded", c.name)
+		r, err := CheckConnection(context.Background(), m, goodPassphrase)
+		if err != nil {
+			t.Errorf("%s: err = %v, want a report", c.name, err)
 			continue
 		}
-		if got := CategoryOf(err); got != c.want {
-			t.Errorf("%s: category = %s, want %s (err: %v)", c.name, got, c.want, err)
+		if put, list, get := say(r.Put), say(r.List), say(r.Get); put != c.put || list != c.list || get != c.get {
+			t.Errorf("%s: put %q list %q get %q, want %q %q %q", c.name, put, list, get, c.put, c.list, c.get)
 		}
-	}
-}
-
-func TestCheckConnectionStopsAtTheFirstFailure(t *testing.T) {
-	m := newMemStore()
-	m.putErr = &Error{Op: opPut, Category: CategoryCannotConnect}
-	_ = CheckConnection(context.Background(), m, goodPassphrase)
-	if got := strings.Join(m.calls, ","); got != "put "+ProbeKey {
-		t.Errorf("calls after a failed put = %s, want only the put", got)
+		if want := c.put+c.list+c.get == ""; r.OK() != want {
+			t.Errorf("%s: OK() = %v, want %v", c.name, r.OK(), want)
+		}
 	}
 }
 
@@ -160,7 +165,7 @@ func TestCheckConnectionHonoursACancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	m := newMemStore()
-	if err := CheckConnection(ctx, m, goodPassphrase); !errors.Is(err, context.Canceled) {
+	if _, err := CheckConnection(ctx, m, goodPassphrase); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
 	}
 	if len(m.calls) != 0 {

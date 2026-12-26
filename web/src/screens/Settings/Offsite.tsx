@@ -12,11 +12,11 @@ import { Input } from '@/components/ui/input'
 import { copy } from '@/copy/id'
 import type { ApiError } from '@/lib/api'
 import { useDemoMode } from '@/lib/demoMode'
-import { errorText, hasCode, type ErrorMessages } from '@/lib/errorCopy'
+import { errorText, type ErrorMessages } from '@/lib/errorCopy'
 import { getBackupPassphrase } from '@/lib/backupPassphrase'
 import type { BackupPassphrase } from '@/lib/backupPassphrase'
 import { categoryText, getOffsite, removeOffsite, saveOffsite, testOffsite } from '@/lib/offsite'
-import type { OffsiteSettings, OffsiteTestResult } from '@/lib/offsite'
+import type { OffsiteSettings, OffsiteTestFailure, OffsiteTestResult } from '@/lib/offsite'
 import { useApi, useWrite } from '@/lib/useApi'
 import Field from '@/screens/Settings/Field'
 import PassphraseDialog from '@/screens/Settings/PassphraseDialog'
@@ -158,12 +158,7 @@ export default function Offsite() {
               {text.testOk}
             </p>
           )}
-          {testResult?.ok === false && (
-            <p role="alert" className="flex items-start gap-2 text-sm text-attention-text">
-              <WarningCircle aria-hidden="true" className="mt-0.5 shrink-0" />
-              {categoryText(testResult.category)}
-            </p>
-          )}
+          {testResult?.ok === false && <TestFailure result={testResult} />}
           {testState.status === 'error' && testState.error && <ErrorState error={testState.error} />}
         </>
       )}
@@ -193,6 +188,33 @@ export default function Offsite() {
   )
 }
 
+/** How each step of a failed test went, then why, each reason once. A test that could not run has only the reason. */
+function TestFailure({ result }: { result: OffsiteTestFailure }) {
+  const steps = result.steps
+    ? (['put', 'list', 'get'] as const).map((name) => ({ name, status: result.steps[name].status, category: result.steps[name].category }))
+    : []
+  const reasons = result.steps
+    ? steps.filter((step) => step.status === 'failed').map((step) => categoryText(step.category))
+    : [categoryText(result.category)]
+  return (
+    <div role="alert" className="flex items-start gap-2 text-sm text-attention-text">
+      <WarningCircle aria-hidden="true" className="mt-0.5 shrink-0" />
+      <div className="flex flex-col gap-2">
+        {steps.length > 0 && (
+          <ul>
+            {steps.map((step) => (
+              <li key={step.name}>{text.testLine(text.testSteps[step.name], text.testStatus[step.status])}</li>
+            ))}
+          </ul>
+        )}
+        {[...new Set(reasons)].map((reason) => (
+          <p key={reason}>{reason}</p>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function SettingsForm({
   settings,
   onSaved,
@@ -210,39 +232,36 @@ function SettingsForm({
   const [accessKey, setAccessKey] = useState('')
   const [secretKey, setSecretKey] = useState('')
   const [current, setCurrent] = useState('')
-  const [serverAsked, setServerAsked] = useState(false)
   const demo = useDemoMode()
   const toast = useToast()
 
   const busy = state.status === 'loading'
-  // The server's rule, mirrored: bucket, region and path-style hand nothing over.
-  const needsPassword = endpoint.trim() !== settings.endpoint || accessKey !== '' || secretKey !== ''
-  const showPassword = needsPassword || serverAsked
-  const dirty = needsPassword || bucket.trim() !== settings.bucket || region.trim() !== settings.region || pathStyle !== settings.path_style
+  // The server's rule, mirrored: every change asks the current password (ADR-057 section 7).
+  const dirty =
+    endpoint.trim() !== settings.endpoint ||
+    bucket.trim() !== settings.bucket ||
+    region.trim() !== settings.region ||
+    pathStyle !== settings.path_style ||
+    accessKey !== '' ||
+    secretKey !== ''
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault()
-    if (demo || !dirty || (showPassword && current === '')) return
+    if (demo || !dirty || current === '') return
     onSaveStart()
     void run(async () => {
-      try {
-        const next = await saveOffsite({
-          endpoint,
-          bucket,
-          region,
-          path_style: pathStyle,
-          access_key: accessKey,
-          secret_key: secretKey,
-          ...(showPassword ? { current_password: current } : {}),
-        })
-        toast.success(text.saved)
-        onSaved(next)
-        return next
-      } catch (err) {
-        // The server judged otherwise than this mirror did: ask for the password.
-        if (hasCode(err, 'wrong_current_password') && !showPassword) setServerAsked(true)
-        throw err
-      }
+      const next = await saveOffsite({
+        endpoint,
+        bucket,
+        region,
+        path_style: pathStyle,
+        access_key: accessKey,
+        secret_key: secretKey,
+        current_password: current,
+      })
+      toast.success(text.saved)
+      onSaved(next)
+      return next
     })
   }
 
@@ -317,7 +336,7 @@ function SettingsForm({
           onChange={(event) => setSecretKey(event.target.value)}
         />
       </Field>
-      {showPassword && (
+      {dirty && (
         <Field id="offsite-current" label={text.currentPasswordLabel}>
           <PasswordInput
             id="offsite-current"
@@ -331,7 +350,7 @@ function SettingsForm({
 
       {state.status === 'error' && state.error && <ErrorState error={state.error} messages={saveMessages(state.error)} />}
 
-      <Button type="submit" size="lg" disabled={demo || busy || !dirty || (showPassword && current === '')}>
+      <Button type="submit" size="lg" disabled={demo || busy || !dirty || current === ''}>
         {busy ? text.saving : text.save}
       </Button>
     </form>

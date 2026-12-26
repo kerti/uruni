@@ -189,39 +189,38 @@ describe('Offsite save', () => {
     expect(field(text.secretKeyLabel)).toHaveValue('')
   })
 
-  it('does not ask for the password when only bucket, region or path-style change', async () => {
+  it('sends a bucket and path-style change with the password', async () => {
     const calls = stub(ready)
     await renderCard()
     await userEvent.clear(field(text.bucketLabel))
     await userEvent.type(field(text.bucketLabel), 'kas-baru')
-    await userEvent.click(field(text.regionLabel))
     await userEvent.click(screen.getByRole('checkbox', { name: text.pathStyleLabel }))
-    expect(screen.queryByLabelText(text.currentPasswordLabel)).toBeNull()
+    expect(button(text.save)).toBeDisabled()
+    await userEvent.type(field(text.currentPasswordLabel), 'pw')
     await userEvent.click(button(text.save))
     await waitFor(() => expect(calls).toHaveLength(1))
-    expect(calls[0].body).toMatchObject({ bucket: 'kas-baru', path_style: true, access_key: '', secret_key: '' })
-    expect(calls[0].body).not.toHaveProperty('current_password')
+    expect(calls[0].body).toMatchObject({ bucket: 'kas-baru', path_style: true, access_key: '', secret_key: '', current_password: 'pw' })
   })
 
-  it.each([
-    [text.endpointLabel, 'x'],
-    [text.accessKeyLabel, 'x'],
-    [text.secretKeyLabel, 'x'],
-  ])('asks for the password when %s changes', async (label, typed) => {
+  it.each([text.endpointLabel, text.bucketLabel, text.regionLabel, text.accessKeyLabel, text.secretKeyLabel])(
+    'asks for the password when %s changes',
+    async (label) => {
+      stub(ready)
+      await renderCard()
+      expect(screen.queryByLabelText(text.currentPasswordLabel)).toBeNull()
+      await userEvent.type(field(label), 'x')
+      expect(screen.getByLabelText(text.currentPasswordLabel)).toBeInTheDocument()
+    },
+  )
+
+  it('asks for the password when path-style changes, and not once it is changed back', async () => {
     stub(ready)
     await renderCard()
-    expect(screen.queryByLabelText(text.currentPasswordLabel)).toBeNull()
-    await userEvent.type(field(label), typed)
+    const pathStyle = screen.getByRole('checkbox', { name: text.pathStyleLabel })
+    await userEvent.click(pathStyle)
     expect(screen.getByLabelText(text.currentPasswordLabel)).toBeInTheDocument()
-  })
-
-  it('prompts for the password when the server asks for one that was not sent', async () => {
-    const calls = stub(ready, () => errorResponse(403, { code: 'wrong_current_password' }))
-    await renderCard()
-    await userEvent.type(field(text.bucketLabel), 'x')
-    await userEvent.click(button(text.save))
-    expect(await screen.findByLabelText(text.currentPasswordLabel)).toBeInTheDocument()
-    expect(calls).toHaveLength(1)
+    await userEvent.click(pathStyle)
+    expect(screen.queryByLabelText(text.currentPasswordLabel)).toBeNull()
   })
 
   it('words an invalid_argument by its field', async () => {
@@ -318,7 +317,40 @@ describe('Offsite test and remove', () => {
     expect(calls[0]).toMatchObject({ method: 'POST', path: '/api/offsite/test' })
   })
 
-  it('shows a failure category inline, and `other` for an unknown one', async () => {
+  it('shows how each step went, then each reason once', async () => {
+    const steps = {
+      put: { status: 'failed', category: 'cannot_connect' },
+      list: { status: 'failed', category: 'cannot_connect' },
+      get: { status: 'not_tried' },
+    }
+    stub(ready, () => jsonResponse({ ok: false, steps }))
+    await renderCard()
+    await userEvent.click(button(text.test))
+    const alert = await screen.findByRole('alert')
+    expect(
+      within(alert)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual(['Mengirim file: Gagal', 'Melihat daftar file: Gagal', 'Mengambil file: Belum dicoba'])
+    expect(within(alert).getAllByText(text.categories.cannot_connect)).toHaveLength(1)
+  })
+
+  it('shows every reason when the steps failed for different ones', async () => {
+    const steps = {
+      put: { status: 'ok' },
+      list: { status: 'failed', category: 'access_denied' },
+      get: { status: 'failed', category: 'not_found' },
+    }
+    stub(ready, () => jsonResponse({ ok: false, steps }))
+    await renderCard()
+    await userEvent.click(button(text.test))
+    const alert = await screen.findByRole('alert')
+    expect(within(alert).getByText('Mengirim file: Berhasil')).toBeInTheDocument()
+    expect(within(alert).getByText(text.categories.access_denied)).toBeInTheDocument()
+    expect(within(alert).getByText(text.categories.not_found)).toBeInTheDocument()
+  })
+
+  it('shows only the reason when the test could not run, and `other` for an unknown one', async () => {
     stub(ready, () => jsonResponse({ ok: false, category: 'bucket_missing' }))
     await renderCard()
     await userEvent.click(button(text.test))
