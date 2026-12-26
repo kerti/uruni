@@ -373,6 +373,7 @@ describe('send a backup now', () => {
     ['mail_not_enabled', 409],
     ['send_now_needs_passphrase', 409],
     ['send_now_no_backup', 409],
+    ['send_now_in_progress', 409],
     ['send_now_too_soon', 429],
   ] as const)('words the refusal %s in the dialog', async (code, status) => {
     stubServer({ sendNow: () => jsonResponse({ error: { code, message: 'x' } }, status) })

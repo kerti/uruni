@@ -53,17 +53,21 @@ const (
 // included: a save listing a slow bucket holds it for up to 90 seconds.
 const markTimeout = 2 * time.Minute
 
-// defaultSendTimeout bounds one mail to the relay. The mailer's own limit is on
-// stalling, so a relay that takes a little every few seconds would otherwise hold
-// the pass for hours. Under the send-now route's 15 minutes, so that route can
-// still answer.
-const defaultSendTimeout = 14 * time.Minute
+// defaultSendTimeout bounds one mail to the relay (P5, the same in Afloat). The
+// mailer's own limit is on stalling, so a relay that takes a little every few
+// seconds would otherwise hold the pass for hours.
+const defaultSendTimeout = 5 * time.Minute
+
+// defaultInProgressWait is how long a send now waits behind another mail to the
+// same user before it says one is still going (P6).
+const defaultInProgressWait = 15 * time.Second
 
 // SendNow's refusals. None of them is recorded as a failed send.
 var (
 	ErrMailOff            = errors.New("backupmail: this instance sends no mail")
 	ErrNoPassphrase       = errors.New("backupmail: no backup passphrase is set")
 	ErrNoBackup           = errors.New("backupmail: there is no backup to send")
+	ErrInProgress         = errors.New("backupmail: another mail to this user is still sending")
 	ErrSettingsUnreadable = errors.New("backupmail: the settings file cannot be read")
 )
 
@@ -101,6 +105,8 @@ type Config struct {
 	SendNowGap time.Duration
 	// SendTimeout defaults to defaultSendTimeout.
 	SendTimeout time.Duration
+	// InProgressWait defaults to defaultInProgressWait.
+	InProgressWait time.Duration
 	// Encrypt defaults to offsite.Encrypt; a test swaps in a cheap stand-in.
 	Encrypt func(ctx context.Context, dst io.Writer, src io.Reader, passphrase string) error
 	// Now defaults to time.Now.
@@ -123,6 +129,11 @@ type Sender struct {
 	closed bool
 	// guards holds a one-slot lock per user, so two sends to one user never overlap.
 	guards map[int64]chan struct{}
+	// lastSent is when a mail to each user was last accepted. The stored mark says so
+	// too, but a change of email or passphrase clears it, and the minimum gap must not
+	// be reset by either (P8): it bounds what one login can make the relay send. A
+	// restart forgets it.
+	lastSent map[int64]time.Time
 	// inflight counts SendNow calls; Run joins them.
 	inflight sync.WaitGroup
 }
@@ -138,6 +149,9 @@ func New(cfg Config) *Sender {
 	if cfg.SendTimeout == 0 {
 		cfg.SendTimeout = defaultSendTimeout
 	}
+	if cfg.InProgressWait == 0 {
+		cfg.InProgressWait = defaultInProgressWait
+	}
 	if cfg.Encrypt == nil {
 		cfg.Encrypt = offsite.Encrypt
 	}
@@ -149,7 +163,7 @@ func New(cfg Config) *Sender {
 		cfg.SettingsLock = offsite.NewSettingsLock()
 	}
 	life, stop := context.WithCancel(context.Background())
-	return &Sender{cfg: cfg, wake: make(chan struct{}, 1), life: life, stop: stop, guards: map[int64]chan struct{}{}}
+	return &Sender{cfg: cfg, wake: make(chan struct{}, 1), life: life, stop: stop, guards: map[int64]chan struct{}{}, lastSent: map[int64]time.Time{}}
 }
 
 // AfterTick is half of SchedulerHooks.AfterTick: an ordinary pass's tick, whether
@@ -233,22 +247,9 @@ func (s *Sender) passUser(ctx context.Context, userID int64) {
 	if !found {
 		return
 	}
-	var window time.Duration
-	switch row.BackupsByMail {
-	case modeDaily:
-		window = dailyWindow
-	case modeWeekly:
-		window = weeklyWindow
-	default:
-		return
-	}
 	now := s.cfg.Now()
-	if row.LastMailedAt != nil {
-		last := time.Unix(*row.LastMailedAt, 0)
-		// A mark dated in the future (a clock that was ahead) does not hold her back.
-		if !last.After(now) && now.Sub(last) < window {
-			return
-		}
+	if !due(row, now) {
+		return
 	}
 
 	user, err := s.cfg.Queries.GetUserByID(ctx, userID)
@@ -279,15 +280,35 @@ func (s *Sender) passUser(ctx context.Context, userID int64) {
 	if !ok || (row.LastMailedHash12 != nil && *row.LastMailedHash12 == dump.Hash) {
 		return
 	}
-	_, _ = s.send(ctx, userID, user.Email, set, dump)
+	_, _ = s.send(ctx, userID, user.Email, set, dump, true)
+}
+
+// due reports whether the user has backups by mail on and the window since the last
+// one has passed.
+func due(row store.UserMailSetting, now time.Time) bool {
+	var window time.Duration
+	switch row.BackupsByMail {
+	case modeDaily:
+		window = dailyWindow
+	case modeWeekly:
+		window = weeklyWindow
+	default:
+		return false
+	}
+	if row.LastMailedAt == nil {
+		return true
+	}
+	// A mark dated in the future (a clock that was ahead) does not hold her back.
+	last := time.Unix(*row.LastMailedAt, 0)
+	return last.After(now) || now.Sub(last) >= window
 }
 
 // SendNow mails userID the newest backup, changed or not, and reports whether the
-// file was attached (false: it was too big, and the mail says so). It waits for a
-// send to this user already in flight. ctx bounds that wait only: a client that
+// file was attached (false: it was too big, and the mail says so). It waits a little
+// for a send to this user already in flight, then gives up. ctx bounds that wait only: a client that
 // hangs up does not cancel a send in progress; shutdown does.
 //
-// The error is ErrNoPassphrase, ErrNoBackup, *TooSoonError or ErrSettingsUnreadable
+// The error is ErrInProgress, ErrNoPassphrase, ErrNoBackup, *TooSoonError or ErrSettingsUnreadable
 // for a refusal, *FailedError for a send that failed, anything else a fault of the
 // server's own.
 func (s *Sender) SendNow(ctx context.Context, userID int64) (attached bool, err error) {
@@ -303,7 +324,12 @@ func (s *Sender) SendNow(ctx context.Context, userID int64) (attached bool, err 
 	s.mu.Unlock()
 	defer s.inflight.Done()
 
-	release, err := s.acquire(ctx, userID)
+	waitCtx, stopWaiting := context.WithTimeout(ctx, s.cfg.InProgressWait)
+	defer stopWaiting()
+	release, err := s.acquire(waitCtx, userID)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return false, ErrInProgress
+	}
 	if err != nil {
 		return false, err
 	}
@@ -341,22 +367,46 @@ func (s *Sender) SendNow(ctx context.Context, userID int64) (attached bool, err 
 	if err != nil {
 		return false, fmt.Errorf("backupmail: reading the marks: %w", err)
 	}
-	if s.cfg.SendNowGap > 0 && found && row.LastMailedAt != nil {
-		last := time.Unix(*row.LastMailedAt, 0)
-		// A mark in the future does not block: it would otherwise hold her for as
+	s.mu.Lock()
+	sent := []time.Time{s.lastSent[userID]}
+	s.mu.Unlock()
+	if found && row.LastMailedAt != nil {
+		sent = append(sent, time.Unix(*row.LastMailedAt, 0))
+	}
+	var wait time.Duration
+	for _, last := range sent {
+		// An instant in the future does not block: it would otherwise hold her for as
 		// long as the clock was ahead, far past one gap.
-		if wait := last.Add(s.cfg.SendNowGap).Sub(now); !last.After(now) && wait > 0 {
-			return false, &TooSoonError{Wait: wait}
+		if !last.After(now) {
+			wait = max(wait, last.Add(s.cfg.SendNowGap).Sub(now))
 		}
 	}
-	return s.send(sendCtx, userID, user.Email, set, dump)
+	if s.cfg.SendNowGap > 0 && wait > 0 {
+		return false, &TooSoonError{Wait: wait}
+	}
+	return s.send(sendCtx, userID, user.Email, set, dump, false)
 }
 
-// send prepares and sends one mail and records how it ended. ctx ends only at
-// shutdown, so a failure with ctx done is the server's own stop: it is logged and
-// not recorded.
-func (s *Sender) send(ctx context.Context, userID int64, address string, set offsite.Settings, dump backup.DumpInfo) (attached bool, err error) {
-	attached, code := s.deliver(ctx, address, set, dump)
+// send prepares and sends one mail and records how it ended. address is the user's
+// email as read before preparing. ctx ends only at shutdown, so a failure with ctx
+// done is the server's own stop: it is logged and not recorded.
+func (s *Sender) send(ctx context.Context, userID int64, address string, set offsite.Settings, dump backup.DumpInfo, scheduled bool) (attached bool, err error) {
+	file, code := s.prepare(ctx, set, dump)
+	if code == "" {
+		defer func() { _ = os.Remove(file.path) }()
+		// Encrypting takes its time and may wait its turn, so who to send to, and
+		// whether a scheduled mail is still wanted, is read again here.
+		var wanted bool
+		if address, wanted, err = s.recipient(ctx, userID, scheduled); err != nil {
+			s.cfg.Logger.Warn("backups by mail: a user could not be read before sending", "user_id", userID, "error", err)
+			return false, err
+		}
+		if !wanted {
+			s.cfg.Logger.Info("a backup mail was dropped: the user's settings changed meanwhile", "user_id", userID)
+			return false, nil
+		}
+		attached, code = s.deliver(ctx, address, file, dump)
+	}
 	if code != "" {
 		if ctx.Err() != nil {
 			s.cfg.Logger.Info("a backup mail was interrupted by shutdown", "user_id", userID)
@@ -366,20 +416,42 @@ func (s *Sender) send(ctx context.Context, userID int64, address string, set off
 		s.recordFailure(ctx, userID, address, code)
 		return false, &FailedError{Code: code}
 	}
+	s.mu.Lock()
+	s.lastSent[userID] = s.cfg.Now()
+	s.mu.Unlock()
 	s.cfg.Logger.Info("mailed a backup", "user_id", userID, "name", dump.Name, "attached", attached)
 	s.recordSent(ctx, userID, address, set.Passphrase, dump.Hash)
 	return attached, nil
 }
 
-// deliver encrypts dump to a temp file, which is removed on every path, and mails
-// it, or the too-big mail when it is over the limit. code is "" when the relay
-// accepted the mail.
-func (s *Sender) deliver(ctx context.Context, address string, set offsite.Settings, dump backup.DumpInfo) (attached bool, code string) {
-	unprepared := func(err error) (bool, string) {
+// recipient is the user's email as it stands now, and whether the mail is still
+// wanted: a scheduled one only while the user is still due.
+func (s *Sender) recipient(ctx context.Context, userID int64, scheduled bool) (address string, wanted bool, err error) {
+	if scheduled {
+		row, found, err := s.marks(ctx, userID)
+		if err != nil || !found || !due(row, s.cfg.Now()) {
+			return "", false, err
+		}
+	}
+	user, err := s.cfg.Queries.GetUserByID(ctx, userID)
+	return user.Email, err == nil, err
+}
+
+// encrypted is a dump encrypted to a temp file, which the caller removes.
+type encrypted struct {
+	path string
+	name string // what the recipient sees
+	size int64
+}
+
+// prepare encrypts dump to a temp file. code is "" when it did; the temp file is
+// already gone when it did not.
+func (s *Sender) prepare(ctx context.Context, set offsite.Settings, dump backup.DumpInfo) (file encrypted, code string) {
+	unprepared := func(err error) (encrypted, string) {
 		if ctx.Err() == nil {
 			s.cfg.Logger.Warn("a backup could not be prepared for mail", "name", dump.Name, "error", err)
 		}
-		return false, CodeBackupUnprepared
+		return encrypted{}, CodeBackupUnprepared
 	}
 	name, ok := backup.BuildRemoteName(dump.Name, set.KeyGeneration)
 	if !ok {
@@ -395,9 +467,12 @@ func (s *Sender) deliver(ctx context.Context, address string, set offsite.Settin
 	if err != nil {
 		return unprepared(err)
 	}
+	done := false
 	defer func() {
 		_ = tmp.Close()
-		_ = os.Remove(tmp.Name())
+		if !done {
+			_ = os.Remove(tmp.Name())
+		}
 	}()
 	if err := s.cfg.Encrypt(ctx, tmp, src, set.Passphrase); err != nil {
 		return unprepared(err)
@@ -409,16 +484,22 @@ func (s *Sender) deliver(ctx context.Context, address string, set offsite.Settin
 	if err := tmp.Close(); err != nil {
 		return unprepared(err)
 	}
+	done = true
+	return encrypted{path: tmp.Name(), name: name, size: info.Size()}, ""
+}
 
-	attached = info.Size() <= s.cfg.MaxAttachmentBytes
+// deliver mails file, or the too-big mail when it is over the limit. code is "" when
+// the relay accepted the mail.
+func (s *Sender) deliver(ctx context.Context, address string, file encrypted, dump backup.DumpInfo) (attached bool, code string) {
+	attached = file.size <= s.cfg.MaxAttachmentBytes
 	msg, err := s.cfg.Catalog.BackupMail(ctx, address, alerts.BackupNote{
-		TakenAt: dump.When, Kind: alerts.BackupKind(dump.Kind), Size: info.Size(), TooBig: !attached,
+		TakenAt: dump.When, Kind: alerts.BackupKind(dump.Kind), Size: file.size, TooBig: !attached,
 	})
 	if err != nil {
 		return false, string(email.CodeOf(err))
 	}
 	if attached {
-		msg.Attachment = &email.Attachment{Name: name, Path: tmp.Name()}
+		msg.Attachment = &email.Attachment{Name: file.name, Path: file.path}
 	}
 	// A context of its own: ctx being done means shutdown, and this limit is not that.
 	sendCtx, cancel := context.WithTimeout(ctx, s.cfg.SendTimeout)

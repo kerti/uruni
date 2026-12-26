@@ -284,9 +284,10 @@ export const copy = {
       mail_not_enabled: 'Server ini belum diatur untuk mengirim email.',
       backups_by_mail_needs_passphrase: 'Atur frasa sandi dulu, lalu nyalakan cadangan lewat email.',
       send_now_needs_passphrase: 'Atur frasa sandi dulu, lalu kirim cadangan.',
-      // Send a backup now (#1014). No backup yet (409), inside the minimum gap (429), and a
+      // Send a backup now (#1014). Another mail still going out (409), no backup yet (409), inside the minimum gap (429), and a
       // send that failed (502): the dialog words its reason from the envelope's `category`
       // (settings.backup.mail.reasons), and this is the sentence for one it cannot.
+      send_now_in_progress: 'Cadangan lain masih dikirim ke email. Tunggu sampai selesai, lalu coba lagi.',
       send_now_no_backup: 'Belum ada cadangan untuk dikirim. Pilih Cadangkan sekarang dulu.',
       send_now_too_soon: 'Cadangan baru saja dikirim ke email. Tunggu sebentar, lalu coba lagi.',
       send_now_failed: 'Pengiriman gagal karena hal yang tidak terduga.',

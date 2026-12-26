@@ -35,7 +35,7 @@ type sendNowResponse struct {
 
 // sendMailNow refuses in this order, each reachable only when the one before
 // passed: the shape of the body, mail_not_enabled, the current password (the
-// downloads' throttle), then the sender's own: no passphrase, no backup, too soon.
+// downloads' throttle), then the sender's own: another mail still sending, no passphrase, no backup, too soon.
 // A send that fails is 502 send_now_failed with its code in `category`.
 func (a *api) sendMailNow(w http.ResponseWriter, r *http.Request) {
 	var req sendNowRequest
@@ -59,6 +59,9 @@ func (a *api) sendMailNow(w http.ResponseWriter, r *http.Request) {
 	var failed *backupmail.FailedError
 	switch {
 	case err == nil:
+	case errors.Is(err, backupmail.ErrInProgress):
+		writeAPIError(w, http.StatusConflict, "send_now_in_progress", "Another backup is still being mailed. Try again when it has finished.")
+		return
 	case errors.Is(err, backupmail.ErrNoPassphrase):
 		writeAPIError(w, http.StatusConflict, "send_now_needs_passphrase", "Sending a backup needs a backup passphrase. Set one first.")
 		return
