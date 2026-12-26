@@ -65,6 +65,7 @@
   "request_too_large",
   "restore_age_work_factor",
   "restore_bad_image",
+  "restore_data_changed",
   "restore_file_damaged",
   "restore_file_inconsistent",
   "restore_file_too_large",
