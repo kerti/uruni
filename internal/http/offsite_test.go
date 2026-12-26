@@ -501,8 +501,8 @@ func TestOffsiteSaveTrimsTheTypedNonSecretFields(t *testing.T) {
 	}
 }
 
-// ADR-053: any change to endpoint, access key or secret key (the first set
-// included) asks the current password; bucket, region and path style do not. The
+// ADR-057 section 7: any change (the first set included) asks the current password; a
+// save that changes nothing does not. The
 // passphrase has its own route and asks there. One field at a time, from a
 // configured instance.
 func TestOffsitePasswordIsAskedFieldByField(t *testing.T) {
@@ -516,15 +516,15 @@ func TestOffsitePasswordIsAskedFieldByField(t *testing.T) {
 		{"access key", func(m map[string]any) { m["access_key"] = "AKIAANOTHERKEY" }, true},
 		{"secret key", func(m map[string]any) { m["secret_key"] = "another-secret-key" }, true},
 
-		{"bucket", func(m map[string]any) { m["bucket"] = "another-bucket" }, false},
-		{"region", func(m map[string]any) { m["region"] = "eu-central-1" }, false},
-		{"path style", func(m map[string]any) { m["path_style"] = true }, false},
+		{"bucket", func(m map[string]any) { m["bucket"] = "another-bucket" }, true},
+		{"region", func(m map[string]any) { m["region"] = "eu-central-1" }, true},
+		{"path style", func(m map[string]any) { m["path_style"] = true }, true},
 		{"nothing at all", func(_ map[string]any) {}, false},
 		{"secrets blank, they stay", func(m map[string]any) { m["access_key"], m["secret_key"] = "", "" }, false},
 		{"secrets re-sent unchanged", func(_ map[string]any) {}, false},
-		{"all three unguarded together", func(m map[string]any) {
+		{"bucket, region and path style together", func(m map[string]any) {
 			m["bucket"], m["region"], m["path_style"] = "another-bucket", "eu-central-1", true
-		}, false},
+		}, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -791,26 +791,6 @@ func TestOffsiteSaveRefusesABucketThatPushesTheGenerationPastTheCeiling(t *testi
 	}
 }
 
-func TestOffsiteChangingTheBucketNeedsNoPasswordButTheEndpointDoes(t *testing.T) {
-	t.Parallel()
-	f := newOffsiteFixture(t, false)
-	f.save(nil)
-	rec := f.do(http.MethodPut, "/api/offsite", ofBody(func(m map[string]any) {
-		m["bucket"] = "another-bucket"
-		m["current_password"] = ""
-	}))
-	if rec.Code != http.StatusOK {
-		t.Errorf("bucket change without the password = %d %s, want 200", rec.Code, rec.Body.String())
-	}
-	rec = f.do(http.MethodPut, "/api/offsite", ofBody(func(m map[string]any) {
-		m["endpoint"] = "https://s3.other.example.com"
-		m["current_password"] = ""
-	}))
-	if rec.Code != http.StatusForbidden {
-		t.Errorf("endpoint change without the password = %d, want 403", rec.Code)
-	}
-}
-
 func TestOffsiteDestinationListingFailureRefusesAndLeavesTheFileUntouched(t *testing.T) {
 	t.Parallel()
 	f := newOffsiteFixture(t, false)
@@ -1020,7 +1000,7 @@ func TestOffsiteConnectionTest(t *testing.T) {
 		}
 	})
 
-	t.Run("a failure answers a category only", func(t *testing.T) {
+	t.Run("a failure answers each step, by category only", func(t *testing.T) {
 		t.Parallel()
 		f := newOffsiteFixture(t, false)
 		f.save(nil)
@@ -1029,7 +1009,7 @@ func TestOffsiteConnectionTest(t *testing.T) {
 			Err: errors.New("provider said: <Message>Invalid key " + ofAccessKey + "</Message>"),
 		}
 		rec := f.do(http.MethodPost, "/api/offsite/test", nil)
-		if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || got != `{"ok":false,"category":"access_denied"}` {
+		if got := strings.TrimSpace(rec.Body.String()); rec.Code != http.StatusOK || got != `{"ok":false,"steps":{"put":{"status":"failed","category":"access_denied"},"list":{"status":"ok"},"get":{"status":"not_tried"}}}` {
 			t.Errorf("test = %d %s", rec.Code, got)
 		}
 	})

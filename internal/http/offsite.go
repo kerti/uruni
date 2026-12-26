@@ -62,8 +62,8 @@ type offsiteResponse struct {
 // saveOffsiteRequest is PUT /api/offsite's body. The first five are the whole of
 // the destination; a blank access_key or secret_key keeps what is stored. There is
 // no passphrase here: a key that is sent is refused like any unknown one.
-// current_password is required when the request changes endpoint, access_key or
-// secret_key, and ignored otherwise.
+// current_password is required when the request changes anything, and ignored when it
+// changes nothing (ADR-057 section 7).
 type saveOffsiteRequest struct {
 	Endpoint        string `json:"endpoint"`
 	Bucket          string `json:"bucket"`
@@ -79,12 +79,32 @@ type removeOffsiteRequest struct {
 	CurrentPassword string `json:"current_password"`
 }
 
-// offsiteTested is POST /api/offsite/test's body: ok, or the category of what
-// failed. Never the provider's message.
+// offsiteTested is POST /api/offsite/test's body. A test that ran and failed carries
+// steps, one answer per permission; one that could not run at all carries the category
+// of why instead. Never the provider's message.
 type offsiteTested struct {
-	OK       bool   `json:"ok"`
+	OK       bool          `json:"ok"`
+	Category string        `json:"category,omitempty"`
+	Steps    *offsiteSteps `json:"steps,omitempty"`
+}
+
+type offsiteSteps struct {
+	Put  offsiteStep `json:"put"`
+	List offsiteStep `json:"list"`
+	Get  offsiteStep `json:"get"`
+}
+
+// offsiteStep is how one step ended; Category comes only with stepFailed.
+type offsiteStep struct {
+	Status   string `json:"status"`
 	Category string `json:"category,omitempty"`
 }
+
+const (
+	stepOK       = "ok"
+	stepFailed   = "failed"
+	stepNotTried = "not_tried"
+)
 
 func newOffsiteClient(cfg offsite.Config) (offsite.Store, error) {
 	c, err := offsite.New(cfg)
@@ -206,7 +226,7 @@ func (a *api) writeOffsite(r *http.Request, s offsite.Settings) error {
 //
 // Order: no passphrase set (409 backup_passphrase_not_set, nothing stored: a
 // destination never stands without one, ADR-058 M17), then the shape of what was
-// sent, then the current password if anything it guards changed, then, when the
+// sent, then the current password if anything changed, then, when the
 // destination changed, the one listing that chooses the key generation, then the
 // write. Each later step is more expensive or more consequential than the one
 // before, and none runs for a request an earlier one refused.
@@ -253,10 +273,10 @@ func (a *api) saveOffsite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Bucket, region and path style hand nothing over, so they do not ask.
-	guarded := next.Endpoint != cur.Endpoint || next.AccessKey != cur.AccessKey ||
-		next.SecretKey != cur.SecretKey
-	if guarded && !a.confirmCurrentPassword(w, r, "offsite_change_refused", req.CurrentPassword) {
+	// Every change asks (ADR-057 section 7): a bucket is where the backups go as much as
+	// an endpoint is.
+	changed := next != cur
+	if changed && !a.confirmCurrentPassword(w, r, "offsite_change_refused", req.CurrentPassword) {
 		return
 	}
 
@@ -291,7 +311,7 @@ func (a *api) saveOffsite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, a.log(r), err)
 		return
 	}
-	if guarded {
+	if changed {
 		a.securityEvent(r, slog.LevelInfo, "offsite_changed")
 	}
 	a.offsiteSettingsChanged(next)
@@ -367,7 +387,7 @@ func (a *api) removeOffsite(w http.ResponseWriter, r *http.Request) {
 }
 
 // testOffsite is POST /api/offsite/test: it tests the SAVED settings and answers
-// 200 with ok or a category only. A failed test is a successful result.
+// 200 with ok, or how each step went (ADR-057 section 5). A failed test is a successful result.
 func (a *api) testOffsite(w http.ResponseWriter, r *http.Request) {
 	s, state, _ := a.loadOffsite()
 	if state != offsiteFileOK || !s.HasDestination() {
@@ -384,17 +404,35 @@ func (a *api) testOffsite(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), offsiteCallTimeout)
 	defer cancel()
-	if err := offsite.CheckConnection(ctx, store, s.Passphrase); err != nil {
-		if r.Context().Err() != nil {
-			writeError(w, a.log(r), r.Context().Err())
-			return
-		}
+	report, err := offsite.CheckConnection(ctx, store, s.Passphrase)
+	if r.Context().Err() != nil {
+		writeError(w, a.log(r), r.Context().Err())
+		return
+	}
+	if err != nil {
 		category := offsiteCategory(err)
 		a.log(r).Warn("an off-site call failed", "category", category, "error", err)
 		writeJSON(w, http.StatusOK, offsiteTested{Category: category})
 		return
 	}
-	writeJSON(w, http.StatusOK, offsiteTested{OK: true})
+	if report.OK() {
+		writeJSON(w, http.StatusOK, offsiteTested{OK: true})
+		return
+	}
+	step := func(name string, res offsite.StepResult) offsiteStep {
+		switch {
+		case !res.Tried:
+			return offsiteStep{Status: stepNotTried}
+		case res.Err == nil:
+			return offsiteStep{Status: stepOK}
+		}
+		category := offsiteCategory(res.Err)
+		a.log(r).Warn("an off-site call failed", "step", name, "category", category, "error", res.Err)
+		return offsiteStep{Status: stepFailed, Category: category}
+	}
+	writeJSON(w, http.StatusOK, offsiteTested{Steps: &offsiteSteps{
+		Put: step("put", report.Put), List: step("list", report.List), Get: step("get", report.Get),
+	}})
 }
 
 // offsiteCategory is what to tell the treasurer about a failed off-site call.

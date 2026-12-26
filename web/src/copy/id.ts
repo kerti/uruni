@@ -1252,6 +1252,10 @@ export const copy = {
       test: 'Tes koneksi',
       testing: 'Mengetes\u2026',
       testOk: 'Koneksi berhasil. Cadangan bisa dikirim ke bucket ini.',
+      // A failed test (ADR-057 section 5): one line per step, then each reason once (categories).
+      testSteps: { put: 'Mengirim file', list: 'Melihat daftar file', get: 'Mengambil file' },
+      testStatus: { ok: 'Berhasil', failed: 'Gagal', not_tried: 'Belum dicoba' },
+      testLine: (step: string, status: string) => `${step}: ${status}`,
       remove: 'Hapus pengaturan',
       removeTitle: 'Hapus pengaturan',
       removeBody: 'Cadangan baru tidak lagi dikirim ke luar server. Yang sudah ada di bucket tetap di sana. Frasa sandi tetap tersimpan.',
