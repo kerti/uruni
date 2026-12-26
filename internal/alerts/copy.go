@@ -7,13 +7,14 @@ import (
 	"github.com/kerti/uruni/internal/email"
 )
 
-// The words of the four alert mails (ADR-058 section 3), in Indonesian: the
+// The words of the backup mails (ADR-058: the four alerts of section 3, and the two
+// mails of backups by mail in section 4), in Indonesian: the
 // server-side twin of internal/report/report_copy.go, as web/src/copy/id.ts is the
 // SPA's. One place, so a second language is one more value, not a hunt through the
-// builders. The wording was approved by the maintainer on kerti/uruni#1013.
+// builders. The wording was approved by the maintainer on kerti/uruni#1013 and #1014.
 //
-// A subject is fixed copy and is never built from a value (ADR-058 section 1): the
-// four are constants. Every value that does reach a body (an instant, a date, a kind,
+// A subject is fixed copy and is never built from a value (ADR-058 section 1): each
+// is a constant. Every value that does reach a body (an instant, a date, a kind,
 // a failure category) is rendered here from a typed input or looked up in a table, so
 // text a user typed never reaches a mail; the layout escapes whatever is left.
 //
@@ -23,13 +24,16 @@ const (
 	subjectRestoreUndone  = "Uruni: data dikembalikan ke sebelum pemulihan"
 	subjectOffsiteFailing = "Uruni: cadangan di luar server gagal terkirim"
 	subjectOffsiteBack    = "Uruni: cadangan di luar server terkirim lagi"
+	subjectBackup         = "Uruni: cadangan data"
+	subjectBackupTooBig   = "Uruni: cadangan terlalu besar untuk email"
 )
 
 // The footers: the restore alerts say where they always go, the off-site ones say
-// where to switch them off.
+// where to switch them off, the backup mails say where they are set.
 const (
 	footerRestore = "Kabar pemulihan data selalu dikirim ke alamat yang dipakai untuk masuk ke Uruni."
 	footerOffsite = "Kabar seperti ini bisa dimatikan di halaman Cadangan."
+	footerBackup  = "Pengiriman cadangan lewat email bisa diatur di halaman Cadangan."
 )
 
 // The actor of a restore: the app, or (for the future `uruni restore`, M18) the
@@ -212,4 +216,37 @@ func offsiteRecoveredContent(at string) email.Content {
 		},
 		Footer: footerOffsite,
 	}
+}
+
+// sizeMB is a size as the app writes it: one decimal, a comma, MB of 1,048,576
+// bytes (M9), rounded half up in integers. Anything smaller than 0,1 reads as 0,1:
+// "0,0 MB" would say the file is empty.
+func sizeMB(size int64) string {
+	const mb = 1048576
+	tenths := max((size*10+mb/2)/mb, 1)
+	return strconv.FormatInt(tenths/10, 10) + "," + strconv.FormatInt(tenths%10, 10) + " MB"
+}
+
+// backupFacts are the three lines both backup mails carry.
+func backupFacts(created string, kind BackupKind, size int64) []email.Paragraph {
+	return []email.Paragraph{
+		email.P("Dibuat: " + created),
+		email.P("Jenis: " + kindWords[kind]),
+		email.P("Ukuran: " + sizeMB(size)),
+	}
+}
+
+func backupContent(created string, kind BackupKind, size int64, link string) email.Content {
+	paras := []email.Paragraph{email.P("Cadangan data Uruni terlampir di email ini.")}
+	paras = append(paras, backupFacts(created, kind, size)...)
+	paras = append(paras, withLinkPlain("File ini dikunci dengan frasa sandi cadangan. Untuk memulihkannya, buka halaman Cadangan, pilih Pulihkan dari file, lalu masukkan frasa sandinya", link))
+	return email.Content{Paragraphs: paras, Footer: footerBackup}
+}
+
+func backupTooBigContent(created string, kind BackupKind, size int64, link string) email.Content {
+	paras := []email.Paragraph{email.P("Cadangan terbaru terlalu besar untuk dilampirkan, jadi email ini tidak membawa file.")}
+	paras = append(paras, backupFacts(created, kind, size)...)
+	paras = append(paras, withLink("Cadangannya tetap tersimpan di server. Unduh dari halaman Cadangan", link,
+		". Supaya selalu ada salinan di luar server, atur juga cadangan di luar server."))
+	return email.Content{Paragraphs: paras, Footer: footerBackup}
 }

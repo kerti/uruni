@@ -94,6 +94,7 @@ Anything not listed falls through to the SPA (outside `/api` and `/report`) or a
 | POST | `/api/user/email` | required |
 | GET | `/api/user/mail` | required |
 | PUT | `/api/user/mail` | required |
+| POST | `/api/user/mail/send-now` | required |
 | POST | `/api/user/password` | required |
 | GET | `/healthz` | public |
 | GET | `/report/{slug}` | public |

@@ -86,7 +86,7 @@ func (a *api) setBackupPassphrase(w http.ResponseWriter, r *http.Request) {
 	if !a.lockOffsite(w, r) {
 		return
 	}
-	defer a.offsiteMu.unlock()
+	defer a.offsiteMu.Unlock()
 	cur, ok := a.readOffsiteForWrite(w, r)
 	if !ok {
 		return
@@ -146,7 +146,7 @@ func (a *api) clearBackupPassphrase(w http.ResponseWriter, r *http.Request) {
 	if !a.lockOffsite(w, r) {
 		return
 	}
-	defer a.offsiteMu.unlock()
+	defer a.offsiteMu.Unlock()
 	cur, state, err := a.loadOffsite()
 	if state == offsiteFileUnreadable {
 		a.log(r).Error("the off-site settings file cannot be read, so the passphrase was not cleared", "error", err)

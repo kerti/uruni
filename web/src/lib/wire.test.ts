@@ -16,6 +16,7 @@ import membersSample from '@/test/wire/members-page.json'
 import outstandingSample from '@/test/wire/outstanding-dues.json'
 import purposesSample from '@/test/wire/purposes.json'
 import mailSample from '@/test/wire/mail-settings.json'
+import sendNowSample from '@/test/wire/mail-send-now.json'
 import latestSample from '@/test/wire/reconciliation-latest.json'
 import openLinesSample from '@/test/wire/reconciliation-open-lines.json'
 import reconciliationSample from '@/test/wire/reconciliation.json'
@@ -38,7 +39,7 @@ import type { Fund, SetupResult } from '@/lib/fund'
 import { type Transaction, listTransactions } from '@/lib/transactions'
 import type { TransactionSummary } from '@/lib/transactions'
 import type { CurrentUser, SessionStatus } from '@/lib/auth'
-import type { MailFailure, MailSettings } from '@/lib/mail'
+import type { MailFailure, MailSettings, SendNowResult } from '@/lib/mail'
 import type { AccountBalance, Balances, PurposeBalance } from '@/lib/balances'
 import type { DuesGrid, DuesGridMember, DuesPaymentHistoryRow, DuesStatusRow, DuesWaiver, OutstandingDuesPeriod } from '@/lib/dues'
 import type {
@@ -264,6 +265,7 @@ const sessionKeys: Keys<SessionStatus> = { authenticated: true, has_account: tru
 const userKeys: Keys<CurrentUser> = { id: true, email: true, created_at: true, mail_enabled: true }
 const mailKeys: Keys<MailSettings> = { backup_alerts: true, backups_by_mail: true, last_mailed_at: true, last_failure: true }
 const mailFailureKeys: Keys<MailFailure> = { code: true, at: true }
+const sendNowKeys: Keys<SendNowResult> = { ...mailKeys, attached: true }
 
 // tsc: every sample carries every key its interface requires.
 void (fundSample satisfies Has<Fund>)
@@ -301,6 +303,7 @@ void (sessionSample satisfies Has<SessionStatus>)
 void (userSample satisfies Has<CurrentUser>)
 void (mailSample satisfies Has<MailSettings>)
 void (mailSample.last_failure satisfies Has<MailFailure>)
+void (sendNowSample satisfies Has<SendNowResult>)
 
 describe('the wire samples carry no key their interface does not declare', () => {
   const cases: [string, readonly object[], Keys<object>][] = [
@@ -340,6 +343,7 @@ describe('the wire samples carry no key their interface does not declare', () =>
     ['CurrentUser', [userSample], userKeys],
     ['MailSettings', [mailSample], mailKeys],
     ['MailFailure', [mailSample.last_failure], mailFailureKeys],
+    ['SendNowResult', [sendNowSample], sendNowKeys],
   ]
   it.each(cases)('%s', (what, items, declared) => expectDeclared(items, declared, what))
 

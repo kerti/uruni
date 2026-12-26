@@ -152,7 +152,7 @@ func (a *api) getOffsite(w http.ResponseWriter, r *http.Request) {
 // request that is cancelled or runs out of time while queued gives up, answered
 // here, and the caller returns without unlocking.
 func (a *api) lockOffsite(w http.ResponseWriter, r *http.Request) bool {
-	err := a.offsiteMu.lock(r.Context())
+	err := a.offsiteMu.Lock(r.Context())
 	if err == nil {
 		return true
 	}
@@ -218,7 +218,7 @@ func (a *api) saveOffsite(w http.ResponseWriter, r *http.Request) {
 	if !a.lockOffsite(w, r) {
 		return
 	}
-	defer a.offsiteMu.unlock()
+	defer a.offsiteMu.Unlock()
 	cur, ok := a.readOffsiteForWrite(w, r)
 	if !ok {
 		return
@@ -326,7 +326,7 @@ func (a *api) removeOffsite(w http.ResponseWriter, r *http.Request) {
 	if !a.lockOffsite(w, r) {
 		return
 	}
-	defer a.offsiteMu.unlock()
+	defer a.offsiteMu.Unlock()
 	cur, state, err := a.loadOffsite()
 	if state == offsiteFileUnreadable {
 		a.log(r).Error("the off-site settings file cannot be read, so nothing was removed", "error", err)
@@ -405,29 +405,6 @@ func (a *api) answerOffsiteUnreachable(w http.ResponseWriter, r *http.Request, e
 	writeAPICategoryError(w, http.StatusBadGateway, "offsite_unreachable", category,
 		"The bucket could not be reached, so the settings were not saved.")
 }
-
-// ctxLock is a one-slot lock that can be abandoned: a request queued behind a slow
-// save (a bucket listing can take a minute) gives up when its context ends instead
-// of holding a connection for as long as the one in front.
-type ctxLock chan struct{}
-
-func newCtxLock() ctxLock { return make(ctxLock, 1) }
-
-func (l ctxLock) lock(ctx context.Context) error {
-	// A cancelled context never wins a free slot: select picks at random between
-	// ready cases.
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	select {
-	case l <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (l ctxLock) unlock() { <-l }
 
 // confirmCurrentPassword is the password re-ask every guarded off-site change, both
 // backup downloads, the undo and the restore confirm make, with the mechanics of the

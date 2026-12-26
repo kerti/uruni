@@ -138,7 +138,7 @@ Key entities:
 - A full-data **backup file** (canonical: the data as JSON plus every receipt photo) that the treasurer can download anytime, and **restore from inside the app** — no server access needed. An **Excel workbook** is offered as an optional, human-readable secondary format (not necessarily re-importable).
 - **Automatic daily backups on the server**, kept for the last several changes, listed in the app and restorable from there. A restore first saves the current state, so it can itself be undone.
 - **Optional off-site backups, set up inside the app** (reversed 2026-12-13, [ADR-053](./ADR/053-off-site-backups-to-s3.md)): the treasurer can point Uruni at her own S3-compatible bucket in Pengaturan, and every daily dump, and every one she makes with *Cadangkan sekarang* ([ADR-056](./ADR/056-one-backup-button-and-a-bucket-that-never-goes-stale.md)), is then sent there, **encrypted with a passphrase only she holds**, in the open `age` format, so a dead disk or a deleted server no longer takes the backups with it and a copy opens even without Uruni — no cron job or shell work on the host. Uruni retries on its own until the bucket has every one, shows the last successful off-site backup, and can restore from the bucket in the app. It never deletes remote backups (the bucket's own expiry rule prunes them). A lost passphrase cannot be recovered. Nothing is sent until she turns it on.
-- **No email delivery** (cut 2026-09-28): a backup with photos is too large to attach, and scheduled mail is the machinery reminders are built from (§4).
+- **Optional mail about backups, and backups by mail** (reversed 2026-12-24, [ADR-058](./ADR/058-backup-alerts-and-backups-by-mail.md); cut 2026-09-28), only where the server's owner has set up a mail server. The treasurer is told by mail when the data was restored, and when off-site backups have been failing for a day. She can also have the newest backup mailed to her own address, daily, weekly or on the spot, **always encrypted with her passphrase**, and only when something changed. One too large to attach is announced instead. Mail never carries reminders (§4).
 
 ## 8. Non-functional requirements
 
@@ -159,7 +159,7 @@ Key entities:
 
 ## 10. Open questions
 
-**Resolved 2026-08-08:** deployment = prebuilt Docker images + `docker compose` (with TLS) · backup = manual JSON export (+ optional Excel), plus optional scheduled server-side dumps and optional email delivery (*email cut and dumps made default 2026-09-28, see 7.10*) · auth = local auth (OIDC later) · platform = PWA · offline = app unavailable when disconnected (no queue) · public report = shows everything with filters (accepts exposing names/payment status) · dedicated kas account = deferred · persona coverage = n=1 accepted.
+**Resolved 2026-08-08:** deployment = prebuilt Docker images + `docker compose` (with TLS) · backup = manual JSON export (+ optional Excel), plus optional scheduled server-side dumps and optional email delivery (*email cut and dumps made default 2026-09-28, email back 2026-12-24 for backups only, see 7.10*) · auth = local auth (OIDC later) · platform = PWA · offline = app unavailable when disconnected (no queue) · public report = shows everything with filters (accepts exposing names/payment status) · dedicated kas account = deferred · persona coverage = n=1 accepted.
 
 No product-level open questions remain. Implementation-level decisions (stack, database, framework) are tracked separately — see `Tech-Design.md` (to be created).
 

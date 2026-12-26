@@ -67,7 +67,8 @@ func writeInvalidArgument(w http.ResponseWriter, err error) {
 }
 
 // writeAPICategoryError is writeAPIError carrying the category of a failed
-// off-site call (ADR-053), the way writeAPIFieldError carries a field. It has its
+// off-site call (ADR-053) or the code of a failed backup mail (ADR-058), the way
+// writeAPIFieldError carries a field. It has its
 // own body, not a call to writeAPIError, so error_codes_test sees the code literal
 // at each call of this function.
 func writeAPICategoryError(w http.ResponseWriter, status int, code, category, message string) {

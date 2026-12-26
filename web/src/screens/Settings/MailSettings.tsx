@@ -1,16 +1,19 @@
 import { useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
+import { PaperPlaneTilt } from '@phosphor-icons/react'
 
 import SubsectionLabel from '@/components/SubsectionLabel'
 import ErrorState from '@/components/states/ErrorState'
 import Loading from '@/components/states/Loading'
 import { useToast } from '@/components/toast/useToast'
+import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { copy } from '@/copy/id'
 import { getUser } from '@/lib/auth'
 import type { CurrentUser } from '@/lib/auth'
-import { formatMailTime, getMailSettings, saveMailSettings } from '@/lib/mail'
+import { ApiError, WRITE_OUTCOME_UNKNOWN } from '@/lib/api'
+import { formatMailTime, getMailSettings, mailFailureText, saveMailSettings, sendBackupNow } from '@/lib/mail'
 import type { BackupsByMail, MailInput, MailSettings as MailSettingsWire } from '@/lib/mail'
 import { useApi, useWrite } from '@/lib/useApi'
 import PasswordDialog from '@/screens/Settings/PasswordDialog'
@@ -25,8 +28,8 @@ const modes: { value: BackupsByMail; label: string }[] = [
 
 /**
  * The treasurer's own mail settings on the Cadangan card (ADR-058, #1012), after the passphrase row:
- * whether she is told when a backup has trouble, and whether the newest backup is mailed to her
- * daily or weekly. Rendered only where the server sends mail (GET /api/user's `mail_enabled`),
+ * whether she is told when a backup has trouble, whether the newest backup is mailed to her
+ * daily or weekly, and a button that mails it now (#1014). Rendered only where the server sends mail (GET /api/user's `mail_enabled`),
  * so a server with none shows nothing here at all, and so does one whose answer could not be read.
  *
  * Two choices, each saved as soon as it is made: there is no free text and nothing to review, and a
@@ -37,6 +40,7 @@ const modes: { value: BackupsByMail; label: string }[] = [
  * `passphraseSet` is the card's own read of the backup passphrase (undefined until it is known). The
  * select is off while none is set, with the line that says why, so a set made in the dialog above
  * turns it on in place. It stays on if the mode is not off, so a stranded setting can still be turned off.
+ * The send-now button is off while none is set, whatever the mode.
  */
 export default function MailSettings({ passphraseSet }: { passphraseSet: boolean | undefined }) {
   const [userState, userRun] = useApi<CurrentUser>()
@@ -57,6 +61,9 @@ function MailBody({ passphraseSet }: { passphraseSet: boolean | undefined }) {
   const [current, setCurrent] = useState<MailSettingsWire | null>(null)
   // The turn-on waiting for the password: the cadence she picked.
   const [asking, setAsking] = useState<'daily' | 'weekly' | null>(null)
+  // The send-now dialog, and the words for why the last try in it failed.
+  const [sending, setSending] = useState(false)
+  const [sendFailure, setSendFailure] = useState('')
 
   const read = async () => {
     const settings = await getMailSettings()
@@ -82,6 +89,22 @@ function MailBody({ passphraseSet }: { passphraseSet: boolean | undefined }) {
 
   const saving = write.status === 'loading'
   const modeLocked = passphraseSet === false && current.backups_by_mail === 'off'
+
+  async function sendNow(password: string) {
+    try {
+      const { attached, ...next } = await sendBackupNow(password)
+      setCurrent(next)
+      toast.success(attached ? text.sent : text.sentTooBig)
+    } catch (err) {
+      if (err instanceof ApiError && (err.code === 'send_now_failed' || err.code === WRITE_OUTCOME_UNKNOWN)) {
+        if (err.code === 'send_now_failed') setSendFailure(mailFailureText(err.category))
+        // The server recorded the failure, or may have sent: read the marks again. A
+        // read that fails too leaves the card as it was; the send's own error is shown.
+        await read().catch((readErr) => console.warn('reload after a send failed', readErr))
+      }
+      throw err
+    }
+  }
 
   function save(input: MailInput) {
     void runWrite(async () => {
@@ -136,11 +159,27 @@ function MailBody({ passphraseSet }: { passphraseSet: boolean | undefined }) {
         {passphraseSet === false && <p className="text-sm text-muted-foreground">{text.needsPassphrase}</p>}
       </div>
 
+      <Button
+        type="button"
+        variant="outline"
+        size="lg"
+        className="w-full justify-center gap-2"
+        disabled={passphraseSet === false}
+        onClick={() => setSending(true)}
+      >
+        <PaperPlaneTilt aria-hidden="true" />
+        {text.sendNow}
+      </Button>
+
       <div className="flex flex-col gap-1">
         <p className="text-sm text-muted-foreground">
           {current.last_mailed_at ? text.lastMailed(formatMailTime(current.last_mailed_at)) : text.lastMailedNone}
         </p>
-        {current.last_failure && <p className="text-sm text-attention-text">{text.lastFailure(formatMailTime(current.last_failure.at))}</p>}
+        {current.last_failure && (
+          <p className="text-sm text-attention-text">
+            {text.lastFailure(formatMailTime(current.last_failure.at), mailFailureText(current.last_failure.code))}
+          </p>
+        )}
       </div>
 
       {write.status === 'error' && write.error && <ErrorState error={write.error} />}
@@ -158,6 +197,17 @@ function MailBody({ passphraseSet }: { passphraseSet: boolean | undefined }) {
           toast.success(text.saved)
         }}
         onClose={() => setAsking(null)}
+      />
+
+      <PasswordDialog
+        open={sending}
+        title={text.sendNowTitle}
+        body={text.sendNowBody}
+        confirmLabel={text.sendNowConfirm}
+        busyLabel={text.sendingNow}
+        messages={{ send_now_failed: sendFailure }}
+        onConfirm={sendNow}
+        onClose={() => setSending(false)}
       />
     </Block>
   )

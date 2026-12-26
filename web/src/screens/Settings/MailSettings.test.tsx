@@ -42,6 +42,9 @@ function stubServer(options: {
   passphraseSet?: boolean
   settings?: MailSettingsWire
   putMail?: (body: Record<string, unknown>) => Response | undefined
+  sendNow?: (body: Record<string, unknown>) => Response | Promise<Response>
+  /** What GET answers after a send that was tried: the marks the server moved. */
+  afterSend?: MailSettingsWire
 }) {
   const calls: Call[] = []
   let settings = options.settings ?? defaults
@@ -65,6 +68,10 @@ function stubServer(options: {
       }
       return Promise.resolve(jsonResponse(settings))
     }
+    if (path === '/api/user/mail/send-now') {
+      if (options.afterSend) settings = options.afterSend
+      return Promise.resolve(options.sendNow?.(body ?? {}) ?? jsonResponse({ ...settings, attached: true }))
+    }
     if (path === '/api/backups/passphrase') {
       if (method === 'GET') return Promise.resolve(jsonResponse({ set: passphraseSet, key_generation: passphraseSet ? 1 : 0 }))
       passphraseSet = true
@@ -78,7 +85,11 @@ function stubServer(options: {
     throw new Error(`unexpected fetch to ${method} ${path}`)
   })
   vi.stubGlobal('fetch', fetchMock)
-  return { calls, mailWrites: () => calls.filter((c) => c.path === '/api/user/mail' && c.method === 'PUT') }
+  return {
+    calls,
+    mailWrites: () => calls.filter((c) => c.path === '/api/user/mail' && c.method === 'PUT'),
+    sends: () => calls.filter((c) => c.path === '/api/user/mail/send-now'),
+  }
 }
 
 function renderCard() {
@@ -165,7 +176,7 @@ describe('the mail settings on the Cadangan card', () => {
     })
     renderCard()
     expect(await screen.findByText(text.lastMailed(formatMailTime(mailedAt)))).toBeInTheDocument()
-    expect(screen.getByText(text.lastFailure(formatMailTime(failedAt)))).toBeInTheDocument()
+    expect(screen.getByText(text.lastFailure(formatMailTime(failedAt), text.reasons.cannotConnect))).toBeInTheDocument()
     expect(screen.queryByText(text.lastMailedNone)).toBeNull()
     expect(await modeSelect()).toHaveTextContent(text.modeDaily)
   })
@@ -284,6 +295,133 @@ describe('the mail settings on the Cadangan card', () => {
     stubServer({ passphraseSet: false, settings: { backup_alerts: true, backups_by_mail: 'weekly' } })
     renderCard()
     expect(await modeSelect()).toBeEnabled()
+  })
+})
+
+const sendButton = () => screen.findByRole('button', { name: text.sendNow })
+
+/** Opens the send-now dialog, types the password and confirms. */
+async function sendWith(password: string) {
+  const user = userEvent.setup()
+  await user.click(await sendButton())
+  const dialog = await screen.findByRole('dialog', { name: text.sendNowTitle })
+  await user.type(within(dialog).getByLabelText(copy.settings.backup.passwordLabel), password)
+  await user.click(within(dialog).getByRole('button', { name: text.sendNowConfirm }))
+  return { user, dialog }
+}
+
+describe('send a backup now', () => {
+  it.each(['off', 'daily', 'weekly'] as const)('has its button whatever the cadence: %s', async (mode) => {
+    stubServer({ settings: { backup_alerts: true, backups_by_mail: mode } })
+    renderCard()
+    expect(await sendButton()).toBeEnabled()
+  })
+
+  it('disables the button while no passphrase is set, a stranded cadence included', async () => {
+    stubServer({ passphraseSet: false, settings: { backup_alerts: true, backups_by_mail: 'daily' } })
+    renderCard()
+    expect(await sendButton()).toBeDisabled()
+    expect(await screen.findByText(text.needsPassphrase)).toBeInTheDocument()
+  })
+
+  it('is not there where the server sends no mail', async () => {
+    stubServer({ mail: false })
+    renderCard()
+    await screen.findByText(copy.settings.backup.lastBackupNone)
+    expect(screen.queryByRole('button', { name: text.sendNow })).toBeNull()
+  })
+
+  it.each([
+    [true, text.sent],
+    [false, text.sentTooBig],
+  ])('sends the password, and says what went (attached %s)', async (attached, toast) => {
+    const mailedAt = '2026-12-22T01:02:03Z'
+    const { sends } = stubServer({
+      sendNow: () => jsonResponse({ backup_alerts: true, backups_by_mail: 'off', last_mailed_at: mailedAt, attached }),
+    })
+    renderCard()
+    const user = userEvent.setup()
+    await user.click(await sendButton())
+    const dialog = await screen.findByRole('dialog', { name: text.sendNowTitle })
+    expect(within(dialog).getByText(text.sendNowBody)).toBeInTheDocument()
+    expect(sends()).toHaveLength(0)
+    expect(within(dialog).getByRole('button', { name: text.sendNowConfirm })).toBeDisabled()
+
+    await user.type(within(dialog).getByLabelText(copy.settings.backup.passwordLabel), 'kata-sandi-saya')
+    await user.click(within(dialog).getByRole('button', { name: text.sendNowConfirm }))
+
+    expect(await screen.findByText(toast)).toBeInTheDocument()
+    expect(sends().map((c) => c.body)).toEqual([{ current_password: 'kata-sandi-saya' }])
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    // The card follows the answer.
+    expect(screen.getByText(text.lastMailed(formatMailTime(mailedAt)))).toBeInTheDocument()
+  })
+
+  it('says it is sending while the server has not answered', async () => {
+    let answer: (res: Response) => void = () => {}
+    stubServer({ sendNow: () => new Promise<Response>((resolve) => (answer = resolve)) })
+    renderCard()
+    const { dialog } = await sendWith('kata-sandi-saya')
+    expect(within(dialog).getByRole('button', { name: text.sendingNow })).toBeDisabled()
+    answer(jsonResponse({ backup_alerts: true, backups_by_mail: 'off', attached: true }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it.each([
+    ['wrong_current_password', 403],
+    ['too_many_requests', 429],
+    ['mail_not_enabled', 409],
+    ['send_now_needs_passphrase', 409],
+    ['send_now_no_backup', 409],
+    ['send_now_too_soon', 429],
+  ] as const)('words the refusal %s in the dialog', async (code, status) => {
+    stubServer({ sendNow: () => jsonResponse({ error: { code, message: 'x' } }, status) })
+    renderCard()
+    const { dialog } = await sendWith('kata-sandi-saya')
+    expect(await within(dialog).findByText(common.errors[code])).toBeInTheDocument()
+    expect(within(dialog).getByLabelText(copy.settings.backup.passwordLabel)).toHaveValue('kata-sandi-saya')
+  })
+
+  it.each([
+    ['dial', text.reasons.cannotConnect],
+    ['timeout', text.reasons.cannotConnect],
+    ['greeting', text.reasons.cannotConnect],
+    ['starttls', text.reasons.serverSettings],
+    ['auth_unsupported', text.reasons.serverSettings],
+    ['auth', text.reasons.serverSettings],
+    ['mail_from', text.reasons.serverSettings],
+    ['rcpt', text.reasons.recipient],
+    ['data', text.reasons.message],
+    ['no_passphrase', text.reasons.noPassphrase],
+    ['settings_unreadable', text.reasons.settingsUnreadable],
+    ['backup_unprepared', text.reasons.backupUnprepared],
+    ['unknown', text.reasons.other],
+    ['canceled', text.reasons.other],
+    ['invalid_message', text.reasons.other],
+    ['a_code_from_later', text.reasons.other],
+    ['constructor', text.reasons.other],
+  ])('says why a send failed (%s), in the dialog and then on the card', async (code, sentence) => {
+    const failedAt = '2026-12-21T06:07:08Z'
+    stubServer({
+      sendNow: () => jsonResponse({ error: { code: 'send_now_failed', message: 'x', category: code } }, 502),
+      afterSend: { backup_alerts: true, backups_by_mail: 'off', last_failure: { code, at: failedAt } },
+    })
+    renderCard()
+    const { dialog } = await sendWith('kata-sandi-saya')
+    expect(await within(dialog).findByText(sentence)).toBeInTheDocument()
+    expect(await screen.findByText(text.lastFailure(formatMailTime(failedAt), sentence))).toBeInTheDocument()
+  })
+
+  it('says the outcome is not known when the answer is lost, and reads the marks again', async () => {
+    const mailedAt = '2026-12-22T01:02:03Z'
+    stubServer({
+      sendNow: () => Promise.reject(new TypeError('Failed to fetch')),
+      afterSend: { backup_alerts: true, backups_by_mail: 'off', last_mailed_at: mailedAt },
+    })
+    renderCard()
+    const { dialog } = await sendWith('kata-sandi-saya')
+    expect(await within(dialog).findByText(common.errors.write_outcome_unknown)).toBeInTheDocument()
+    expect(await screen.findByText(text.lastMailed(formatMailTime(mailedAt)))).toBeInTheDocument()
   })
 })
 

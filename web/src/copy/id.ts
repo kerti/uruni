@@ -280,10 +280,16 @@ export const copy = {
       backup_passphrase_not_set: 'Atur frasa sandi dulu, lalu simpan pengaturan ini.',
       // The treasurer's mail settings (ADR-058, #1012). mail_not_enabled: the server has no mail set
       // up (409). The two needs_passphrase codes each name what was refused: turning backups by mail
-      // on (sent now) and sending one right away (reserved for #1014).
+      // on and sending one right away.
       mail_not_enabled: 'Server ini belum diatur untuk mengirim email.',
       backups_by_mail_needs_passphrase: 'Atur frasa sandi dulu, lalu nyalakan cadangan lewat email.',
       send_now_needs_passphrase: 'Atur frasa sandi dulu, lalu kirim cadangan.',
+      // Send a backup now (#1014). No backup yet (409), inside the minimum gap (429), and a
+      // send that failed (502): the dialog words its reason from the envelope's `category`
+      // (settings.backup.mail.reasons), and this is the sentence for one it cannot.
+      send_now_no_backup: 'Belum ada cadangan untuk dikirim. Pilih Cadangkan sekarang dulu.',
+      send_now_too_soon: 'Cadangan baru saja dikirim ke email. Tunggu sebentar, lalu coba lagi.',
+      send_now_failed: 'Pengiriman gagal karena hal yang tidak terduga.',
       // Cadangkan sekarang could not write the dump (500, ADR-056): the file may be damaged
       // or the disk full. Nothing was changed; the next scheduled backup tries again.
       backup_write_failed: 'Cadangan belum bisa dibuat. Coba lagi nanti, ya.',
@@ -1526,13 +1532,31 @@ export const copy = {
         needsPassphrase: 'Atur frasa sandi dulu untuk mengirim cadangan lewat email.',
         lastMailed: (time: string) => `Terakhir dikirim ke email: ${time}`,
         lastMailedNone: 'Terakhir dikirim ke email: belum pernah',
-        // The sender's reason words come with the sender (#1014).
-        lastFailure: (time: string) => `Gagal dikirim ${time}.`,
+        lastFailure: (time: string, reason: string) => `Gagal dikirim ${time}. ${reason}`,
+        // Why a send failed, by the cause (lib/mail.ts maps the server's codes to these).
+        reasons: {
+          cannotConnect: 'Server email tidak bisa dihubungi.',
+          serverSettings: 'Pengaturan email di server bermasalah. Minta pengelola server memeriksanya.',
+          recipient: 'Server email menolak alamat email akun ini. Periksa alamatnya.',
+          message: 'Server email menolak email ini. Mungkin ukurannya terlalu besar.',
+          noPassphrase: 'Frasa sandi belum diatur. Atur dulu supaya cadangan bisa dikirim.',
+          settingsUnreadable: 'Pengaturan frasa sandi tidak bisa dibaca. Atur lagi frasa sandinya.',
+          backupUnprepared: 'Cadangan tidak bisa disiapkan untuk dikirim.',
+          other: 'Pengiriman gagal karena hal yang tidak terduga.',
+        },
         saved: 'Pengaturan email sudah disimpan.',
         askTitle: 'Nyalakan cadangan lewat email',
         askBody: 'Masukkan kata sandi untuk mengirim cadangan lewat email.',
         askConfirm: 'Nyalakan',
         asking: 'Menyimpan\u2026',
+        // Send a backup now: the button, its password dialog and the two answers.
+        sendNow: 'Kirim cadangan sekarang',
+        sendNowTitle: 'Kirim cadangan ke email',
+        sendNowBody: 'Masukkan kata sandi untuk mengirim cadangan terbaru ke email akun ini.',
+        sendNowConfirm: 'Kirim',
+        sendingNow: 'Mengirim\u2026',
+        sent: 'Cadangan sudah dikirim ke email.',
+        sentTooBig: 'Cadangan terlalu besar untuk dilampirkan. Email yang dikirim hanya berisi penjelasannya.',
       },
       // Kembalikan data sebelumnya: shown on the card only while the last restore can still be
       // undone. The body names the restore's day, in the fund's zone.
