@@ -593,8 +593,26 @@ type RestoreParams struct {
 	// that offer was made for, up to the moment its rows are replaced.
 	Undo *UndoOffer
 	// KeepSession is the token of the session that asked for this restore: the one row
-	// that outlives it (ADR-059). Empty ends every session.
+	// that outlives it (ADR-059). When that session has ended, the restore is refused
+	// (ErrSessionEnded). Empty asks for no session and ends every one.
 	KeepSession string
+}
+
+// ErrSessionEnded is Restore's refusal when the session that asked for it no longer
+// exists (ADR-063): another device's restore or a login change ended it while this one
+// waited. Nothing was changed.
+var ErrSessionEnded = errors.New("backup: the session that asked for the restore has ended")
+
+// requireSession is ErrSessionEnded unless token's row still exists. Only its existence
+// is asked: the route has already checked that the session is valid.
+func requireSession(ctx context.Context, q store.Querier, token string) error {
+	if _, err := q.GetSession(ctx, store.GetSessionParams{Token: token, ExpiresAt: 0}); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrSessionEnded
+		}
+		return fmt.Errorf("backup: checking the restorer's session: %w", err)
+	}
+	return nil
 }
 
 // ErrDataChanged is Restore's refusal when something was saved between the safety-net
@@ -661,7 +679,9 @@ type liveGuard struct {
 //
 // Another request can commit in that gap, so the transaction reads the live rows
 // again before it clears any (ADR-057 section 7, #1028) and refuses with ErrDataChanged,
-// or ErrUndoGone for an undo, when they are not what the dump holds.
+// or ErrUndoGone for an undo, when they are not what the dump holds. It also refuses
+// when RestoreParams.KeepSession has ended by then (ErrSessionEnded). That is asked
+// before the dump too, so a restore refused there writes no dump and pushes none out.
 //
 // The transaction has RestoreLimit to finish, or it is ErrRestoreTooSlow.
 func Restore(ctx context.Context, p RestoreParams) error {
@@ -672,6 +692,11 @@ func restoreWith(ctx context.Context, p RestoreParams, hooks restoreHooks) error
 	wantHash := ""
 	if p.Undo != nil {
 		wantHash = p.Undo.loadedHash
+	}
+	if p.KeepSession != "" {
+		if err := requireSession(ctx, store.New(p.DB), p.KeepSession); err != nil {
+			return err
+		}
 	}
 	preRestore, plan, err := writePreRestorePlan(ctx, p.DB, p.UploadsDir, p.BackupDir, wantHash, p.Now, p.Logger)
 	if err != nil {
@@ -773,7 +798,7 @@ func restoreCore(ctx context.Context, sqlDB *sql.DB, uploadsDir string, parsed P
 			// transaction, whichever the driver saw first. A refusal that names its own
 			// reason keeps it.
 			if err != nil && errors.Is(context.Cause(ctx), ErrRestoreTooSlow) &&
-				!errors.Is(err, ErrDataChanged) && !errors.Is(err, ErrTotalsMismatch) {
+				!errors.Is(err, ErrDataChanged) && !errors.Is(err, ErrTotalsMismatch) && !errors.Is(err, ErrSessionEnded) {
 				err = fmt.Errorf("%w: %w", ErrRestoreTooSlow, err)
 			}
 		}()
@@ -789,6 +814,14 @@ func restoreCore(ctx context.Context, sqlDB *sql.DB, uploadsDir string, parsed P
 	// this transaction holds it. The document's bytes are compared, not the change hash:
 	// the hash also counts receipt files missing from disk, and extractReceipts above
 	// may just have put some back.
+	//
+	// The session comes first: another device's restore changes both, and that the
+	// person has been signed out is the reason that explains the other.
+	if guard.keepSession != "" {
+		if err := requireSession(ctx, store.New(tx), guard.keepSession); err != nil {
+			return nil, err
+		}
+	}
 	if guard.want != nil {
 		doc, _, err := readDocument(ctx, store.New(tx))
 		if err != nil {

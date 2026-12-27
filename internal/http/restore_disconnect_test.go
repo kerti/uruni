@@ -80,8 +80,8 @@ func (w *leavingWorld) fundName() string {
 }
 
 // post sends body to path and calls leave when the password is accepted, with the
-// request on ctx.
-func (w *leavingWorld) post(ctx context.Context, path string, body any, leave func()) {
+// request on ctx. It returns what the client would have been told.
+func (w *leavingWorld) post(ctx context.Context, path string, body any, leave func()) *httptest.ResponseRecorder {
 	w.t.Helper()
 	b, err := json.Marshal(body)
 	if err != nil {
@@ -91,10 +91,12 @@ func (w *leavingWorld) post(ctx context.Context, path string, body any, leave fu
 	w.accepted = func() { left = true; leave() }
 	defer func() { w.accepted = nil }()
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(b))).WithContext(ctx)
-	w.as(w.mine).ServeHTTP(httptest.NewRecorder(), req)
+	rec := httptest.NewRecorder()
+	w.as(w.mine).ServeHTTP(rec, req)
 	if !left {
 		w.t.Fatalf("POST %s never accepted the password", path)
 	}
+	return rec
 }
 
 func TestAConfirmedRestoreRunsToItsEndWhenTheClientLeaves(t *testing.T) {

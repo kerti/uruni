@@ -603,6 +603,11 @@ func (a *api) finishRestore(w http.ResponseWriter, r *http.Request, gone func() 
 func writeRestoreCommitError(w http.ResponseWriter, logger interface {
 	Error(msg string, args ...any)
 }, err error) {
+	if errors.Is(err, backup.ErrSessionEnded) {
+		// The answer sessionRequired gives: the session ended after that check (ADR-063).
+		writeAPIError(w, http.StatusUnauthorized, "unauthenticated", "You must be logged in to do that.")
+		return
+	}
 	if errors.Is(err, backup.ErrDataChanged) {
 		writeAPIError(w, http.StatusConflict, "restore_data_changed",
 			"The data changed while the restore was running, so nothing was restored. Start the restore again.")
