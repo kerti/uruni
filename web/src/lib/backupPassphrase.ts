@@ -1,4 +1,4 @@
-import { apiFetch } from '@/lib/api'
+import { UPLOAD_TIMEOUT_MS, apiFetch } from '@/lib/api'
 
 /** GET /api/backups/passphrase (ADR-058, #1011): whether a backup passphrase is set. The
  * passphrase itself never comes back. `key_generation` is the N in a locked backup's name
@@ -20,6 +20,7 @@ export function saveBackupPassphrase(passphrase: string, currentPassword: string
     method: 'PUT',
     headers: json,
     body: JSON.stringify({ passphrase, current_password: currentPassword }),
+    timeoutMs: UPLOAD_TIMEOUT_MS, // it may list a slow bucket first, or wait behind a save that does
   })
 }
 
