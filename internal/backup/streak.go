@@ -36,14 +36,15 @@ const OffsiteAlertAfter = 24*time.Hour - PassTolerance
 
 // Streak is the saved streak.
 type Streak struct {
-	// Since is the first failed run of the streak.
+	// Since is the first failed run of the streak, or the first one after a recovery that
+	// was never announced (RecoveredAt).
 	Since time.Time
 	// Alerted is whether the failing alert was accepted by at least one recipient.
 	Alerted bool
 	// RecoveredAt is set once an alerted streak has ended but its recovery mail has not
-	// been accepted yet: the streak is then over and only the announcement is owed, and
-	// every later good run tries it again, as M3 retries the failing alert. Zero for a
-	// streak still failing.
+	// been accepted yet: only the announcement is owed, and every later good run tries it
+	// again, as M3 retries the failing alert. A failure before it is accepted continues the
+	// streak and clears this (#1033). Zero for a streak still failing.
 	RecoveredAt time.Time
 }
 

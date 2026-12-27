@@ -504,29 +504,78 @@ func TestARefusedRecoveryMailIsRetriedAtEveryGoodRun(t *testing.T) {
 	}
 }
 
-// TestAFailureWhileTheRecoveryIsOwedStartsANewStreak: the owed recovery is no longer
-// true, so it is dropped, and the new streak alerts on its own clock.
-func TestAFailureWhileTheRecoveryIsOwedStartsANewStreak(t *testing.T) {
+// #1033: a failure while the recovery mail is owed is the same streak. It counts from
+// the new failure, no second alert goes however long it lasts, and the recovery mail
+// goes once off-site works, naming that run.
+func TestAFailureWhileTheRecoveryIsOwedContinuesTheStreak(t *testing.T) {
 	t.Parallel()
-	f := newStreakFixture(t)
-	f.fail()
-	f.run()
-	f.at(25 * time.Hour)
-	f.run()
-	f.heal()
-	f.notify.refuseRecovery = true
-	f.at(26 * time.Hour)
-	f.run()
+	for name, restarted := range map[string]bool{"in one process": false, "across restarts": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newStreakFixture(t)
+			restart := func() {
+				if restarted {
+					f.restart()
+				}
+			}
+			f.fail()
+			f.run()
+			f.at(25 * time.Hour)
+			f.run()
+			f.heal()
+			f.notify.refuseRecovery = true
+			f.at(26 * time.Hour)
+			f.run()
 
-	f.fail()
-	f.at(27 * time.Hour)
-	f.run()
-	s, ok := f.streak()
-	if !ok || !s.Since.Equal(f.now.Add(27*time.Hour)) || s.Alerted || !s.RecoveredAt.IsZero() {
-		t.Fatalf("streak = (%+v, %v), want a fresh, unalerted one from the new failure", s, ok)
-	}
-	if n, _ := f.notify.counts(); n != 1 {
-		t.Errorf("alerts = %d, want still 1: the new streak has not lasted a day", n)
+			f.fail()
+			restart()
+			f.at(27 * time.Hour)
+			f.run()
+			again := f.now.Add(27 * time.Hour)
+			s, ok := f.streak()
+			if !ok || !s.Since.Equal(again) || !s.Alerted || !s.RecoveredAt.IsZero() {
+				t.Fatalf("streak = (%+v, %v), want it from the new failure, still alerted, no recovery", s, ok)
+			}
+			if fail := f.u.Status().Failure; fail == nil || !fail.Since.Equal(again) {
+				t.Errorf("status failure = %+v, want since the new failure", fail)
+			}
+
+			restart()
+			f.at(60 * time.Hour)
+			f.run()
+			if n, rec := f.notify.counts(); n != 1 || rec != 1 {
+				t.Fatalf("alerts, recovery attempts a day into it = %d, %d; want still 1, 1", n, rec)
+			}
+			if s, _ := f.streak(); !s.Since.Equal(again) {
+				t.Errorf("since after a second failing run = %v, want %v", s.Since, again)
+			}
+
+			f.heal()
+			f.notify.mu.Lock()
+			f.notify.refuseRecovery = false
+			f.notify.mu.Unlock()
+			restart()
+			f.at(61 * time.Hour)
+			f.run()
+			if n, rec := f.notify.counts(); n != 1 || rec != 2 {
+				t.Fatalf("alerts, recovery attempts = %d, %d; want 1, 2", n, rec)
+			}
+			if at := f.notify.recovered[1]; !at.Equal(f.now.Add(61 * time.Hour)) {
+				t.Errorf("the recovery mail names %v, want the run that worked", at)
+			}
+			if _, ok := f.streak(); ok {
+				t.Error("the streak survived an accepted recovery mail")
+			}
+
+			// Announced, it is over: the next failure is a streak of its own.
+			f.fail()
+			restart()
+			f.at(62 * time.Hour)
+			f.run()
+			if s, ok := f.streak(); !ok || s.Alerted || !s.Since.Equal(f.now.Add(62*time.Hour)) {
+				t.Errorf("streak after an announced recovery = (%+v, %v), want a new, unalerted one", s, ok)
+			}
+		})
 	}
 }
 
