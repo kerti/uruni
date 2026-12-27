@@ -119,7 +119,7 @@ jobs:
             # every upload tokenless. Codecov rejects those even from a public repo,
             # and the action does not fail the build on an upload error - so silent.
       - name: Upload coverage
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: coverage.out
           flags: backend
@@ -174,7 +174,7 @@ jobs:
             # backend job needs no equivalent - Go's coverage.out carries full module
             # paths.
       - name: Upload coverage
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           working-directory: web
           network_prefix: web/
