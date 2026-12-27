@@ -270,7 +270,7 @@ func TestRetentionKeepsTheDumpAnUndoRecordPointsTo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := applyRetention(w.backupDir, "", ScheduledRetention, ManualRetention, 1); err != nil {
+	if err := applyRetention(w.backupDir, "", time.Now(), ScheduledRetention, ManualRetention, 1); err != nil {
 		t.Fatalf("applyRetention() = %v", err)
 	}
 	exists := func(n string) bool { _, err := os.Stat(filepath.Join(w.backupDir, n)); return err == nil }
@@ -282,7 +282,7 @@ func TestRetentionKeepsTheDumpAnUndoRecordPointsTo(t *testing.T) {
 	if err := os.Remove(filepath.Join(w.backupDir, UndoFileName)); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyRetention(w.backupDir, "", ScheduledRetention, ManualRetention, 1); err != nil {
+	if err := applyRetention(w.backupDir, "", time.Now(), ScheduledRetention, ManualRetention, 1); err != nil {
 		t.Fatalf("applyRetention() = %v", err)
 	}
 	if exists(oldest) {

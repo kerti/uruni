@@ -542,7 +542,7 @@ func TestApplyPreUpgradeRetentionKeepsTheNewestAndTouchesNothingElse(t *testing.
 	t.Parallel()
 	dir, snapshots, others := fillDir(t)
 
-	if err := applyPreUpgradeRetention(dir, "", 3); err != nil {
+	if err := applyPreUpgradeRetention(dir, "", time.Now(), 3); err != nil {
 		t.Fatalf("applyPreUpgradeRetention() = %v", err)
 	}
 	exists := func(n string) bool { _, err := os.Stat(filepath.Join(dir, n)); return err == nil }
@@ -562,7 +562,7 @@ func TestDumpRetentionAndListingNeverSeeSnapshots(t *testing.T) {
 	t.Parallel()
 	dir, snapshots, _ := fillDir(t)
 
-	if err := applyRetention(dir, "", 1, 1, 1); err != nil {
+	if err := applyRetention(dir, "", time.Now(), 1, 1, 1); err != nil {
 		t.Fatalf("applyRetention() = %v", err)
 	}
 	for _, n := range snapshots {

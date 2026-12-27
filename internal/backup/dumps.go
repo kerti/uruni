@@ -258,7 +258,7 @@ func ListDumps(backupDir string) ([]DumpInfo, error) {
 
 // DatedBy is dumps without the ones dated later than now, in the same order. Such a name
 // was written while the server's clock was ahead. Its dump is a backup like any other
-// (listed, restorable, counted in its quota), but it is never the latest one (ADR-062):
+// (listed, restorable, kept up to a quota of its own), but it is never the latest one (ADR-062):
 // whatever asks for the newest dump asks among these.
 func DatedBy(dumps []DumpInfo, now time.Time) []DumpInfo {
 	out := make([]DumpInfo, 0, len(dumps))
@@ -499,7 +499,7 @@ func writeKind(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string,
 	if err != nil || !written {
 		return dump, written, err
 	}
-	pruneAfterWrite(backupDir, dump.Name, logger)
+	pruneAfterWrite(backupDir, dump.Name, now, logger)
 	return dump, true, nil
 }
 
@@ -617,7 +617,7 @@ func writePreRestorePlan(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupD
 		return "", dumpPlan{}, err
 	}
 	if written {
-		pruneAfterWrite(backupDir, name, logger)
+		pruneAfterWrite(backupDir, name, now, logger)
 	}
 	return name, plan, nil
 }
@@ -673,8 +673,8 @@ var removeOldDump = os.Remove
 // warning, never the write's failure: the dump the caller asked for exists,
 // repeated failures only pile dumps up and keep warning, and a full disk fails
 // the next write itself. logger must not be nil.
-func pruneAfterWrite(backupDir, written string, logger *slog.Logger) {
-	if err := applyRetention(backupDir, written, ScheduledRetention, ManualRetention, PreRestoreRetention); err != nil {
+func pruneAfterWrite(backupDir, written string, now time.Time, logger *slog.Logger) {
+	if err := applyRetention(backupDir, written, now, ScheduledRetention, ManualRetention, PreRestoreRetention); err != nil {
 		logger.Warn("backup: pruning old dumps failed", "error", err, "backup_dir", backupDir)
 	}
 }
@@ -700,29 +700,33 @@ func needsFormatVersionDump(backupDir string, now time.Time) (bool, error) {
 // applyRetention deletes every dump beyond each kind's quota, newest kept:
 // scheduledKeep for KindScheduled, manualKeep for KindManual, preRestoreKeep for
 // KindPreRestore (ADR-012, ADR-056). The quotas are separate: a dump of one kind
-// never evicts another's. It only removes names ListDumps matched against
+// never evicts another's. Nor does a dump dated later than now evict one dated by now:
+// each kind has its quota of both, counted separately (ADR-064). It only removes names ListDumps matched against
 // dumpNamePattern, never globs, so a foreign file in backupDir is safe.
 //
 // written is the dump the caller has just written, or "". It is never removed
-// (#1024): "newest" is read from the names, so after the server's clock steps back
-// a new dump can sort behind a full quota of later-stamped ones, and pruning it
-// would take away the backup just reported, or a restore's only safety net. Its
-// kind may then hold one more than its quota.
-func applyRetention(backupDir, written string, scheduledKeep, manualKeep, preRestoreKeep int) error {
+// (#1024), so a prune can never take away the backup just reported, or a restore's
+// only safety net, whatever the names around it say.
+func applyRetention(backupDir, written string, now time.Time, scheduledKeep, manualKeep, preRestoreKeep int) error {
 	dumps, err := ListDumps(backupDir) // newest first
 	if err != nil {
 		return err
 	}
 
 	quota := map[Kind]int{KindScheduled: scheduledKeep, KindManual: manualKeep, KindPreRestore: preRestoreKeep}
-	seen := map[Kind]int{}
+	type group struct {
+		kind   Kind
+		future bool
+	}
+	seen := map[group]int{}
 	// The dump an undo offer points to stays while the offer's file does (undo.go), and
 	// every pre-restore dump does while that file cannot be read (#1028).
 	keep, unreadable := protectedDump(backupDir)
 
 	for _, d := range dumps {
-		seen[d.Kind]++
-		if seen[d.Kind] <= quota[d.Kind] || d.Name == keep || d.Name == written || (unreadable && d.Kind == KindPreRestore) {
+		g := group{d.Kind, d.When.After(now)}
+		seen[g]++
+		if seen[g] <= quota[d.Kind] || d.Name == keep || d.Name == written || (unreadable && d.Kind == KindPreRestore) {
 			continue
 		}
 		if err := removeOldDump(filepath.Join(backupDir, d.Name)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -777,6 +781,6 @@ func EnsureFormatVersionDump(ctx context.Context, sqlDB *sql.DB, uploadsDir, bac
 	// One message for both triggers needsFormatVersionDump covers, so the log
 	// never says a version changed when none did.
 	logger.Info("wrote backup dump (none yet in the current format)", "name", name, "format_version", FormatVersion)
-	pruneAfterWrite(backupDir, info.Name, logger)
+	pruneAfterWrite(backupDir, info.Name, now, logger)
 	return info, true, nil
 }

@@ -148,17 +148,21 @@ func ListPreUpgradeSnapshots(backupDir string) ([]PreUpgradeInfo, error) {
 	return snaps, nil
 }
 
-// applyPreUpgradeRetention deletes every snapshot beyond the newest keep. Like
+// applyPreUpgradeRetention deletes every snapshot beyond the newest keep, counting
+// those dated later than now separately (ADR-064). Like
 // applyRetention it removes only names ListPreUpgradeSnapshots matched, never
 // a glob, and it spares written, the snapshot just taken (or ""), whatever the
 // clock says (#1024).
-func applyPreUpgradeRetention(backupDir, written string, keep int) error {
+func applyPreUpgradeRetention(backupDir, written string, now time.Time, keep int) error {
 	snaps, err := ListPreUpgradeSnapshots(backupDir)
 	if err != nil {
 		return err
 	}
-	for i, s := range snaps {
-		if i < keep || s.Name == written {
+	seen := map[bool]int{} // by whether it is dated later than now
+	for _, s := range snaps {
+		future := s.When.After(now)
+		seen[future]++
+		if seen[future] <= keep || s.Name == written {
 			continue
 		}
 		if err := os.Remove(filepath.Join(backupDir, s.Name)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -324,7 +328,7 @@ func ensurePreUpgradeSnapshot(ctx context.Context, sqlDB *sql.DB, backupDir, run
 		return err
 	}
 	// The snapshot and the marker are down; a failed prune only leaves an extra file.
-	if err := applyPreUpgradeRetention(backupDir, name, PreUpgradeRetention); err != nil {
+	if err := applyPreUpgradeRetention(backupDir, name, now, PreUpgradeRetention); err != nil {
 		logger.Warn("backup: could not prune old pre-upgrade snapshots", "error", err)
 	}
 	return nil
