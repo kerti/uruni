@@ -130,10 +130,9 @@ const RestoreDialog = forwardRef<RestoreDialogHandle>(function RestoreDialog(_pr
     setConfirmAttempted(true)
     void runConfirm(async () => {
       await confirmRestore(staged.token, password)
-      // Every session is gone now, including this one - the only correct next
-      // step is a full reload, which lands on the login screen once
-      // GET /api/session reports authenticated: false. Nothing in this SPA's
-      // state is worth preserving through that.
+      // This session goes on (ADR-059), but every record this SPA holds is from
+      // before the restore: a full reload drops it all and comes back to this
+      // page, where the undo button now is.
       window.location.reload()
     })
   }

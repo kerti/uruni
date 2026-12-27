@@ -11,14 +11,14 @@ import { openSettingsPage } from './settingsNav'
 // RestoreDialog's states against stubbed fetches; this proves what only the
 // real server can - a zip downloaded from the Cadangan card goes back up
 // through the hidden file input, the preview comes from the live database, the
-// password is checked, every session is dropped, and the server-side list then
-// offers the safety net the restore just wrote.
+// password is checked, this session goes on while another device's ends (ADR-059),
+// and the server-side list then offers the safety net the restore just wrote.
 //
 // Both restores are round trips: the first restores a backup of the state the
 // instance is already in, the second restores the safety net that first
 // restore wrote - the same state again, which the preview asserts. The login
-// survives both - a restore never touches the live user row (ADR-012) - but
-// every session does not, so each test signs in again afterwards.
+// survives both - a restore never touches the live user row (ADR-012) - and so
+// does the session that restored.
 //
 // The server writes its dumps to its instance's backup directory
 // (e2e/fixtures.ts), never the dev server's ./backups, so the list holds only
@@ -37,8 +37,8 @@ test.describe('restore', () => {
   }
 
   // The preview is read off the live database, so a round trip names the
-  // seeded fund as kept with nothing lost. Confirming drops every session and
-  // reloads, which lands on the login screen.
+  // seeded fund as kept with nothing lost. Confirming reloads the page, still
+  // signed in, and the card now offers to undo the restore.
   async function confirmRoundTrip(page: Page) {
     const dialog = page.getByRole('dialog', { name: confirmText.heading })
     await expect(dialog).toBeVisible()
@@ -47,10 +47,13 @@ test.describe('restore', () => {
     await dialog.getByLabel(confirmText.passwordLabel).fill(seedPassword)
     await dialog.getByRole('button', { name: confirmText.confirm, exact: true }).click()
 
-    await expect(page.getByRole('button', { name: copy.auth.login.submit })).toBeVisible()
+    await expect(page.getByRole('button', { name: backupText.undoButton, exact: true })).toBeVisible()
   }
 
-  test('restores an uploaded backup, then logs everyone out', { tag: '@smoke' }, async ({ page }) => {
+  test('restores an uploaded backup, stays signed in and signs the other device out', { tag: '@smoke' }, async ({ page, browser }) => {
+    const otherDevice = await browser.newContext()
+    const otherPage = await otherDevice.newPage()
+    await logIn(otherPage)
     await logIn(page)
     await page.goto('/')
     await expect(page.getByText(copy.home.balanceHeading)).toBeVisible()
@@ -63,6 +66,9 @@ test.describe('restore', () => {
     // on the input, as receipts.spec.ts does for photos.
     await page.getByLabel(backupText.restoreLabel).and(page.locator('input[type="file"]')).setInputFiles(zipPath)
     await confirmRoundTrip(page)
+
+    expect((await otherPage.request.get('/api/fund')).status()).toBe(401)
+    await otherDevice.close()
   })
 
   test('restores the safety net the previous restore wrote, from the server-side list', async ({ page }) => {
@@ -82,9 +88,7 @@ test.describe('restore', () => {
       .click()
     await confirmRoundTrip(page)
 
-    // Still the same instance afterwards: the login works and home renders.
-    // The restore dropped every session, so this is a fresh sign-in.
-    await logIn(page)
+    // Still the same instance afterwards, on the same session: home renders.
     await page.goto('/')
     await expect(page.getByText(copy.home.balanceHeading)).toBeVisible()
   })

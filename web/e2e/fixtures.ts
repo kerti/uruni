@@ -90,8 +90,7 @@ export { expect }
 // Signs in through the API, into the page's browser context - the session
 // cookie the login form ends up with, minus a screen per test. The one journey
 // about the form (golden-path.spec.ts) types it for real. Call it before the
-// first goto, or reload after; a restore drops every session, so a spec that
-// restores calls it again.
+// first goto, or reload after.
 export async function logIn(page: Page) {
   const response = await page.context().request.post('/api/login', { data: { email: seedEmail, password: seedPassword } })
   expect(response.ok(), `POST /api/login answered ${response.status()}`).toBe(true)

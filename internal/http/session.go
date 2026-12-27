@@ -58,7 +58,7 @@ const sessionKeyCredential = "credential"
 // a restored database file) carries the old fingerprint, and the next request
 // finds the mismatch and destroys it. It covers credential changes only; a
 // restore keeps the live login (ADR-012), so its fingerprints do not change and
-// the store's rule is what keeps its sessions signed out.
+// the store's rule is what keeps the sessions it ended signed out.
 func credentialFingerprint(u store.User) string {
 	sum := sha256.Sum256([]byte(u.PasswordHash + "\x00" + auth.NormalizeEmail(u.Email)))
 	return hex.EncodeToString(sum[:])

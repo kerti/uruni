@@ -20,7 +20,7 @@ import (
 var excludedFromSchemaCoverage = []struct {
 	table, column, reason string
 }{
-	{"session", "", "restore clears every session by design (ADR-012): none survives to compare"},
+	{"session", "", "no backup holds a session (ADR-012); a restore ends all but the restorer's (ADR-059)"},
 	{"idempotency_key", "", "restore clears every idempotency key by design (ADR-043, ADR-012): none survives to compare"},
 	{"user_mail_settings", "", "instance-local and in no backup (ADR-058, #1012): a restore keeps the live rows and never reads the file's, so the destination's own differ on purpose; mail_settings_test.go holds that"},
 	{"user", "", "restore keeps the live login and never touches the file's (keepLiveUser, ADR-012): the destination's own row differs on purpose"},

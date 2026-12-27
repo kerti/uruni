@@ -87,8 +87,8 @@ export function inspectOffsiteRestore(name: string, passphrase?: string): Promis
 
 /**
  * POST /api/restore/confirm - the one call that restores anything. A success
- * means every session is gone, including this one's - the caller sends the
- * treasurer back to a fresh login. Giving up on it cancels the restore on the
+ * means the data was replaced and every other session ended; this one goes on
+ * (ADR-059), so the caller reloads the whole app. Giving up on it cancels the restore on the
  * server, so the wait is longer than the server's own 60-second limit (#1030).
  */
 export function confirmRestore(token: string, password: string): Promise<void> {

@@ -144,7 +144,7 @@ export async function downloadStoredBackup(name: string, password: string): Prom
  * POST /api/restore/undo: restores the pre_restore dump the last restore wrote, after the
  * current password. `name` is the offer's: one that no longer holds is a 410
  * `restore_undo_unavailable` and changes nothing, so a stale screen cannot undo the undo (#1025).
- * Like any restore, a success signs everyone out, this session included.
+ * Like any restore, a success ends every other session and keeps this one (ADR-059).
  */
 export function undoRestore(name: string, password: string): Promise<void> {
   return apiFetch<void>('/api/restore/undo', passwordRequest(password, name)).catch(plainConnectionError)

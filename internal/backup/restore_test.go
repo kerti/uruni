@@ -616,7 +616,7 @@ func TestRestoreUserRowSurvives(t *testing.T) {
 	}
 }
 
-// TestRestoreClearsSessions is ADR-012's "a restore logs everyone out."
+// TestRestoreClearsSessions: with no session to keep, a restore ends them all.
 func TestRestoreClearsSessions(t *testing.T) {
 	t.Parallel()
 	destDB := newTestDB(t)
@@ -633,6 +633,39 @@ func TestRestoreClearsSessions(t *testing.T) {
 	_, err := q.GetSession(context.Background(), store.GetSessionParams{Token: "some-session-token", ExpiresAt: 0})
 	if !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("GetSession() after restore = %v, want sql.ErrNoRows (every session cleared)", err)
+	}
+}
+
+// ADR-059: the session named in KeepSession outlives the restore and the others do
+// not; a restore that rolls back ends none.
+func TestRestoreKeepsOnlyTheSessionItIsGiven(t *testing.T) {
+	t.Parallel()
+	for _, fails := range []bool{false, true} {
+		destDB := newTestDB(t)
+		seedOneUser(t, destDB)
+		q := store.New(destDB)
+		for _, token := range []string{"the-restorers", "another-device"} {
+			if _, err := q.CreateSession(context.Background(), store.CreateSessionParams{Token: token, Data: []byte("data"), ExpiresAt: 9999999999}); err != nil {
+				t.Fatalf("CreateSession() = %v, want no error", err)
+			}
+		}
+		doc := minimalDocWithOneFund(t)
+		if fails {
+			doc.Totals.Funds[0].Balance++
+		}
+		err := Restore(context.Background(), RestoreParams{
+			DB: destDB, UploadsDir: t.TempDir(), BackupDir: t.TempDir(), Parsed: ParsedUpload{Document: doc},
+			Now: time.Unix(1800000000, 0), Logger: testDiscardLogger(), KeepSession: "the-restorers",
+		})
+		if fails != errors.Is(err, ErrTotalsMismatch) || (!fails && err != nil) {
+			t.Fatalf("fails=%v: Restore() = %v", fails, err)
+		}
+		for token, want := range map[string]bool{"the-restorers": true, "another-device": fails} {
+			_, err := q.GetSession(context.Background(), store.GetSessionParams{Token: token, ExpiresAt: 0})
+			if got := err == nil; got != want {
+				t.Errorf("fails=%v: session %q kept = %v (%v), want %v", fails, token, got, err, want)
+			}
+		}
 	}
 }
 
