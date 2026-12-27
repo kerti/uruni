@@ -845,19 +845,20 @@ func (u *Uploader) noteFailure(res runResult) time.Time {
 		u.cfg.Logger.Warn("the off-site failure streak could not be read", "error", err)
 		return time.Time{}
 	}
-	// A streak whose recovery mail is still owed is over: a failure now starts a new
-	// one, and the unannounced recovery is dropped, since it is no longer true.
-	if ok && s.RecoveredAt.IsZero() && !u.recoveredSince.Equal(s.Since) {
+	if ok && !u.recoveredSince.Equal(s.Since) {
 		now := u.cfg.Now().UTC().Truncate(time.Second)
-		if !s.Since.After(now) {
+		if s.RecoveredAt.IsZero() && !s.Since.After(now) {
 			return s.Since
 		}
-		// Written while the clock was ahead: left alone, the alert would wait until
-		// the real time caught up. The streak counts from now, its mark kept.
+		// The streak goes on, counted from now, its mark kept, in two cases. One written
+		// while the clock was ahead: left alone, the alert would wait until the real time
+		// caught up. And one whose recovery mail is still owed (#1033): people were told
+		// that off-site is failing and never that it worked again, so what they know is
+		// true once more. No second alert goes, and the recovery mail goes when it works.
 		if u.alertedSince.Equal(s.Since) {
 			u.alertedSince = now
 		}
-		s.Since = now
+		s.Since, s.RecoveredAt = now, time.Time{}
 		if err := SaveStreak(dir, s); err != nil {
 			u.cfg.Logger.Warn("the off-site failure streak could not be saved", "error", err)
 		}
