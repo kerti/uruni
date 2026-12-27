@@ -66,6 +66,8 @@ export function inspectRestoreUpload(file: File, passphrase?: string): Promise<R
 export function inspectStoredRestore(name: string): Promise<RestoreInspectResult> {
   return apiFetch<RestoreInspectResult>(`/api/restore/inspect-stored/${encodeURIComponent(name)}`, {
     method: 'POST',
+    // The server reads the whole backup and every photo in it before it answers.
+    timeoutMs: UPLOAD_TIMEOUT_MS,
   }).catch(plainConnectionError)
 }
 
@@ -86,12 +88,14 @@ export function inspectOffsiteRestore(name: string, passphrase?: string): Promis
 /**
  * POST /api/restore/confirm - the one call that restores anything. A success
  * means every session is gone, including this one's - the caller sends the
- * treasurer back to a fresh login.
+ * treasurer back to a fresh login. Giving up on it cancels the restore on the
+ * server, so the wait is longer than the server's own 60-second limit (#1030).
  */
 export function confirmRestore(token: string, password: string): Promise<void> {
   return apiFetch<void>('/api/restore/confirm', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ token, current_password: password }),
+    timeoutMs: UPLOAD_TIMEOUT_MS,
   })
 }

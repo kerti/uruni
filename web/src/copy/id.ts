@@ -464,6 +464,8 @@ export const copy = {
       // is used up, so she starts from picking the backup again.
       restore_data_changed:
         'Ada catatan yang berubah saat pemulihan berjalan, jadi tidak ada yang dipulihkan. Ulangi pemulihannya dari awal, ya.',
+      // The restore passed its 60-second limit and was rolled back (409, #1030).
+      restore_too_slow: 'Pemulihannya terlalu lama, jadi dihentikan dan tidak ada yang diubah. Coba lagi dari awal, ya.',
       restore_totals_mismatch: 'Ada yang tidak cocok saat memeriksa hasil pemulihan, jadi tidak ada yang diubah.',
       restore_upload_expired: 'Unggahan ini sudah kedaluwarsa. Unggah lagi file cadangannya.',
       // Kembalikan data sebelumnya (ADR-057 section 7): the offer ends the moment the data changes
