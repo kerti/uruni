@@ -167,7 +167,7 @@ func (s *restoreStage) takeFrom(token string) (backup.ParsedUpload, restoreFrom,
 type restoreFrom struct {
 	Kind alerts.BackupKind
 	At   time.Time // a stored dump's instant, zero for an upload
-	Day  string    // an upload's own date, "YYYY-MM-DD", empty for a dump
+	Day  string    // the day of an upload's newest record, "YYYY-MM-DD", empty for a dump
 }
 
 // fromDump is where the stored dump called name came from. A name that does not
@@ -415,6 +415,9 @@ func (a *api) inspectParsed(w http.ResponseWriter, r *http.Request, parsed backu
 	if from.Kind == alerts.KindUpload && from.Day == "" {
 		// An uploaded file is dated by what it holds, as the preview dates it.
 		from.Day = preview.Date
+	}
+	if !from.At.IsZero() {
+		preview.TakenAt = wireTime(from.At)
 	}
 	token, err := a.restoreStage.stageFrom(parsed, from)
 	if err != nil {

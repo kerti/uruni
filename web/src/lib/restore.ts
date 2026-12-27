@@ -26,6 +26,8 @@ export interface FundRestorePreview {
 
 /** POST /api/restore/inspect's preview block (internal/backup's Preview). */
 export interface RestorePreview {
+  /** When the backup was taken; absent for an uploaded file, which does not record it. */
+  taken_at?: string
   date: string
   total: number
   funds: FundRestorePreview[]

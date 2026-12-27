@@ -117,7 +117,7 @@ type RestoreDone struct {
 	// At is the restore's instant.
 	At time.Time
 	// Kind is where the backup came from. BackupAt is the instant a stored dump was
-	// taken (its name's), BackupDay the calendar date an uploaded file holds
+	// taken (its name's), BackupDay the day of an uploaded file's newest record
 	// ("YYYY-MM-DD", in the file's own zone); at most one is set, and with neither the
 	// mail names the kind alone.
 	Kind      BackupKind
@@ -142,8 +142,15 @@ func (a *Alerter) RestoreDone(ctx context.Context, ev RestoreDone) int {
 	} else if d, ok := longDateISO(ev.BackupDay); ok {
 		date = d
 	}
+	parts := []string{date, kindWords[ev.Kind]}
+	if ev.Kind == KindUpload {
+		parts = []string{kindWords[KindUpload], ""}
+		if date != "" {
+			parts[1] = uploadDated + date
+		}
+	}
 	var backupLine string
-	for _, part := range []string{date, kindWords[ev.Kind]} {
+	for _, part := range parts {
 		if part == "" {
 			continue
 		}

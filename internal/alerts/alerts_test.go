@@ -137,7 +137,7 @@ func TestRestoreDoneNamesTheKindsAndAnUploadByItsOwnDate(t *testing.T) {
 	}{
 		{"manual", RestoreDone{Kind: KindManual, BackupAt: instantUTC}, "Cadangan: 25 Desember 2026, Manual"},
 		{"pre-restore", RestoreDone{Kind: KindPreRestore, BackupAt: instantUTC}, "Cadangan: 25 Desember 2026, Sebelum pemulihan"},
-		{"upload", RestoreDone{Kind: KindUpload, BackupDay: "2026-11-30"}, "Cadangan: 30 November 2026, file yang diunggah"},
+		{"upload", RestoreDone{Kind: KindUpload, BackupDay: "2026-11-30"}, "Cadangan: file yang diunggah, catatan terakhir 30 November 2026"},
 		{"an upload with no date in it", RestoreDone{Kind: KindUpload}, "Cadangan: file yang diunggah"},
 		{"a day that is not a date is dropped, never printed", RestoreDone{Kind: KindUpload, BackupDay: "<b>x</b>"}, "Cadangan: file yang diunggah"},
 	}

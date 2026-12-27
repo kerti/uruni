@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import RestoreDialog from '@/screens/Settings/RestoreDialog'
 import { copy } from '@/copy/id'
 import { formatIsoDate } from '@/lib/dates'
+import { formatOffsiteTime } from '@/lib/offsite'
 import type { RestoreDialogHandle } from '@/screens/Settings/RestoreDialog'
 import type { RestoreInspectResult } from '@/lib/restore'
 
@@ -159,7 +160,9 @@ describe('RestoreDialog', () => {
   // call is the markup the file-picked cases cover, so this proves only that
   // the entry point reaches the right server route.
   it('opens the confirm dialog with the preview when started from a stored backup, via the ref handle', async () => {
-    const fetchMock = stubFetch({})
+    const fetchMock = stubFetch({
+      inspectStored: () => jsonResponse({ ...stagedPreview, preview: { ...stagedPreview.preview, taken_at: '2026-09-30T01:00:00Z' } }),
+    })
     const ref = createRef<RestoreDialogHandle>()
     render(<RestoreDialog ref={ref} />)
 
@@ -171,7 +174,19 @@ describe('RestoreDialog', () => {
         expect.objectContaining({ method: 'POST' }),
       ),
     )
-    expect(await screen.findByText(formatIsoDate('2026-09-28'))).toBeInTheDocument()
+    // When it was taken, not the day of its newest record.
+    expect(await screen.findByText(confirmText.dateLabel)).toBeInTheDocument()
+    expect(screen.getByText(formatOffsiteTime('2026-09-30T01:00:00Z'))).toBeInTheDocument()
+    expect(screen.queryByText(formatIsoDate('2026-09-28'))).not.toBeInTheDocument()
+  })
+
+  it('dates an uploaded file by its newest record, and says so', async () => {
+    const fetchMock = stubFetch({})
+    render(<RestoreDialog />)
+    await chooseFile(fetchMock)
+    expect(await screen.findByText(confirmText.newestLabel)).toBeInTheDocument()
+    expect(screen.getByText(formatIsoDate('2026-09-28'))).toBeInTheDocument()
+    expect(screen.queryByText(confirmText.dateLabel)).not.toBeInTheDocument()
   })
 
   // A stored backup can be pruned by retention between the list loading and

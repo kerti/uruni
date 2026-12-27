@@ -1679,6 +1679,9 @@ export const copy = {
     // The backup's facts, as label/value lines like every confirm's record
     // (RecordSummary, #768); the caller formats the date and the amount.
     dateLabel: 'Tanggal cadangan',
+    // Instead of dateLabel for an uploaded file: it records no date of its own, so this is the
+    // date of its newest record.
+    newestLabel: 'Catatan terakhir',
     totalLabel: 'Total seluruh dana',
     fundKeptSafe: (name: string) => `${name}: semua transaksi tetap ada`,
     fundKeptWithCutoff: (name: string, count: number, date: string) => `${name}: ${count} transaksi setelah ${date} akan hilang`,

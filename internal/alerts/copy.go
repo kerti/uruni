@@ -56,6 +56,10 @@ const (
 	KindUpload     BackupKind = "upload"
 )
 
+// uploadDated goes before the date of an uploaded file, which is its newest record's: the
+// file does not say when it was taken.
+const uploadDated = "catatan terakhir "
+
 var kindWords = map[BackupKind]string{
 	KindScheduled:  "Harian",
 	KindManual:     "Manual",

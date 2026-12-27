@@ -26,7 +26,8 @@ describe('how long the app waits for a save that may list the bucket', () => {
   it.each([
     [
       'the off-site settings',
-      () => saveOffsite({ endpoint: 'https://s3.example.com', bucket: 'b', region: 'auto', path_style: false, access_key: '', secret_key: '' }),
+      () =>
+        saveOffsite({ endpoint: 'https://s3.example.com', bucket: 'b', region: 'auto', path_style: false, access_key: '', secret_key: '' }),
     ],
     ['the passphrase', () => saveBackupPassphrase('a long enough passphrase', 'password')],
   ])('%s outlasts the server limit, and still ends', async (_name, call) => {
