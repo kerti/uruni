@@ -158,7 +158,16 @@ func newFixture(t *testing.T, tweak func(*Config)) *fixture {
 	}
 	f.userID = f.addUser(address)
 	f.savePassphrase(passphrase, 2)
-	logger := slog.New(slog.NewTextHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	// No time on the lines: a test that looks for a relay's "550" would find it in the clock.
+	logger := slog.New(slog.NewTextHandler(f.logs, &slog.HandlerOptions{
+		Level: slog.LevelDebug,
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if len(groups) == 0 && a.Key == slog.TimeKey {
+				return slog.Attr{}
+			}
+			return a
+		},
+	}))
 	f.cfg = Config{
 		Mailer: f.mailer, Enabled: true, Queries: f.q, BackupDir: f.dir, SettingsDir: f.settings, SettingsLock: f.lock,
 		Catalog:            alerts.New(alerts.Config{Mailer: f.mailer, Enabled: true, Queries: f.q, BaseURL: "https://uruni.example.org", Logger: logger}),
