@@ -596,7 +596,7 @@ func WritePreRestoreDump(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupD
 
 // writePreRestorePlan is WritePreRestoreDump that also returns the state the dump
 // holds, for Restore to compare with the live rows once its transaction is open. With
-// wantHash set, a fund that no longer hashes to it is ErrUndoGone and nothing is written.
+// wantHash set, a fund whose recordsHash is no longer that is ErrUndoGone and nothing is written.
 func writePreRestorePlan(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir, wantHash string, now time.Time, logger *slog.Logger) (name string, plan dumpPlan, err error) {
 	name, plan, written, err := writePreRestoreWith(ctx, readDocumentFrom(sqlDB), assembleZip, uploadsDir, backupDir, wantHash, now)
 	if err != nil {
@@ -622,8 +622,14 @@ func writePreRestoreWith(ctx context.Context, read documentReader, assemble zipA
 	if err != nil {
 		return "", dumpPlan{}, false, err
 	}
-	if wantHash != "" && plan.hash != wantHash {
-		return "", dumpPlan{}, false, ErrUndoGone
+	if wantHash != "" {
+		live, err := plan.recordsHash()
+		if err != nil {
+			return "", dumpPlan{}, false, err
+		}
+		if live != wantHash {
+			return "", dumpPlan{}, false, ErrUndoGone
+		}
 	}
 	for _, d := range dumps { // newest first
 		if d.Kind != KindPreRestore {

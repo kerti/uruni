@@ -5,8 +5,10 @@
 // new sign-in and a process restart, and a restore of any backup can never carry
 // or erase it.
 //
-// It holds only while the live fund's change hash still equals what the restore
-// loaded, so Undo never throws away work done after the restore. A read that finds
+// It holds only while the fund's records still hash to what the restore loaded
+// (recordsHash), so Undo never throws away work done after the restore. The login is
+// not one of them: no restore touches it, so changing it does not end the offer
+// (ADR-060). A read that finds
 // it no longer holds, or finds its dump gone, treats the offer as absent and deletes
 // the file. Nothing here edits or deletes a posted row: undoing is one more restore.
 
@@ -38,8 +40,8 @@ const undoTimeLayout = "2006-01-02T15:04:05Z"
 type undoRecord struct {
 	// PreRestore is the dump's name (a KindPreRestore name in the backup directory).
 	PreRestore string `json:"pre_restore"`
-	// LoadedHash is the full change hash of the live fund right after the restore
-	// committed: the offer holds only while the fund still hashes to this.
+	// LoadedHash is recordsHash of the live fund right after the restore committed:
+	// the offer holds only while the fund still hashes to this.
 	LoadedHash string `json:"loaded_hash"`
 	// RestoredAt is the restore's instant, UTC, whole seconds.
 	RestoredAt string `json:"restored_at"`
@@ -100,15 +102,31 @@ func removeUndoRecord(backupDir string) error {
 	return nil
 }
 
+// recordsHash is the change hash of everything a restore writes: the plan's, with the
+// logins left out. It is not the hash a dump's name carries, which covers the login
+// because the dump holds it.
+func (p dumpPlan) recordsHash() (string, error) {
+	doc := p.doc
+	doc.Users = []User{}
+	docBytes, err := marshalDocument(doc)
+	if err != nil {
+		return "", err
+	}
+	return changeHash(docBytes, p.missing), nil
+}
+
 // recordUndo writes the offer for a restore that has just committed: the hash is
-// read from the live fund as it now stands, so it is the same measure every dump's
-// name carries. temp + rename, so a crash leaves the old file or the new one.
+// read from the live fund as it now stands. temp + rename, so a crash leaves the old file or the new one.
 func recordUndo(ctx context.Context, read documentReader, uploadsDir, backupDir, preRestore string, now time.Time) error {
 	plan, err := planDump(ctx, read, uploadsDir)
 	if err != nil {
 		return err
 	}
-	rec := undoRecord{PreRestore: preRestore, LoadedHash: plan.hash, RestoredAt: now.UTC().Truncate(time.Second).Format(undoTimeLayout)}
+	loaded, err := plan.recordsHash()
+	if err != nil {
+		return err
+	}
+	rec := undoRecord{PreRestore: preRestore, LoadedHash: loaded, RestoredAt: now.UTC().Truncate(time.Second).Format(undoTimeLayout)}
 	body, err := json.Marshal(rec)
 	if err != nil {
 		return fmt.Errorf("backup: encoding the undo record: %w", err)
@@ -123,7 +141,7 @@ func recordUndo(ctx context.Context, read documentReader, uploadsDir, backupDir,
 }
 
 // CurrentUndo is the offer as it stands: ok true only when a record exists, the
-// live fund's change hash still equals the hash the restore loaded, and the
+// fund's records still hash to what the restore loaded, and the
 // pre_restore dump is still on disk. Otherwise there is no offer, and a record that
 // can no longer hold is deleted. It reads the whole fund once, so callers ask it
 // only when something needs the answer.
@@ -160,7 +178,11 @@ func currentUndoWith(ctx context.Context, read documentReader, uploadsDir, backu
 	if err != nil {
 		return UndoOffer{}, false, err
 	}
-	if plan.hash != rec.LoadedHash {
+	live, err := plan.recordsHash()
+	if err != nil {
+		return UndoOffer{}, false, err
+	}
+	if live != rec.LoadedHash {
 		return UndoOffer{}, false, removeUndoRecord(backupDir)
 	}
 	return UndoOffer{Name: rec.PreRestore, RestoredAt: when, loadedHash: rec.LoadedHash}, true, nil
