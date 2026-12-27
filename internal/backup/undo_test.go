@@ -150,6 +150,46 @@ func TestUndoOfferEndsWhenTheFundChanges(t *testing.T) {
 	}
 }
 
+// ADR-060: a password or email change is not a change to the records, so the offer
+// stands, and the undo leaves the changed login alone.
+func TestUndoOfferOutlivesALoginChangeAndTheUndoKeepsTheNewLogin(t *testing.T) {
+	t.Parallel()
+	w := newUndoWorld(t)
+	w.addFund("before-the-restore-aaaaaaaa")
+	w.restoreAt(minimalDocWithOneFund(t), undoRestoreTime)
+	first, ok := w.offer()
+	if !ok {
+		t.Fatal("no offer after the restore")
+	}
+
+	for _, change := range []string{`UPDATE "user" SET password_hash = 'a-new-hash'`, `UPDATE "user" SET email = 'new@uruni.test'`} {
+		if _, err := w.sqlDB.Exec(change); err != nil {
+			t.Fatal(err)
+		}
+		if offer, ok := w.offer(); !ok || offer != first {
+			t.Fatalf("after %s: offer = (%+v, %v), want it unchanged (%+v)", change, offer, ok, first)
+		}
+	}
+
+	parsed, err := ParseUpload(filepath.Join(w.backupDir, first.Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(context.Background(), w.params(parsed.Document, undoRestoreTime.Add(time.Hour), &first)); err != nil {
+		t.Fatalf("undo after a login change = %v, want no error", err)
+	}
+	if got := w.fundSlugs(); len(got) != 1 || got[0] != "before-the-restore-aaaaaaaa" {
+		t.Errorf("funds after the undo = %v, want the ones from before the restore", got)
+	}
+	var email, hash string
+	if err := w.sqlDB.QueryRow(`SELECT email, password_hash FROM "user"`).Scan(&email, &hash); err != nil {
+		t.Fatal(err)
+	}
+	if email != "new@uruni.test" || hash != "a-new-hash" {
+		t.Errorf("login after the undo = %q, %q, want the changed one kept", email, hash)
+	}
+}
+
 // The dump going missing (pruned by hand, or lost) ends the offer too.
 func TestUndoOfferEndsWhenItsDumpIsGone(t *testing.T) {
 	t.Parallel()
