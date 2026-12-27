@@ -221,13 +221,13 @@ func TestNeedsFormatVersionDumpReadsOldNamesToo(t *testing.T) {
 	} {
 		dir := t.TempDir()
 		touch(t, dir, name)
-		if needed, err := needsFormatVersionDump(dir); err != nil || needed {
+		if needed, err := needsFormatVersionDump(dir, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)); err != nil || needed {
 			t.Errorf("needsFormatVersionDump with %q = %v, %v, want false", name, needed, err)
 		}
 	}
 	dir := t.TempDir()
 	touch(t, dir, legacyDumpName(time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC), tz.Jakarta, "daily", FormatVersion-1, "aaaaaaaaaaaa"))
-	if needed, err := needsFormatVersionDump(dir); err != nil || !needed {
+	if needed, err := needsFormatVersionDump(dir, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)); err != nil || !needed {
 		t.Errorf("needsFormatVersionDump with an old-format old name = %v, %v, want true", needed, err)
 	}
 }

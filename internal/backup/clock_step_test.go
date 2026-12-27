@@ -136,3 +136,78 @@ func TestAPreUpgradeSnapshotAfterAClockStepBackIsNotPruned(t *testing.T) {
 		t.Errorf("snapshots = %+v, want the quota and the one just written", snaps)
 	}
 }
+
+// ADR-062: a dump dated later than now is never the latest one. Each of these would
+// otherwise write an unchanged fund over and over until the clock caught up.
+func TestAFutureDatedDumpIsNeverTheLatestOne(t *testing.T) {
+	t.Parallel()
+	ctx, log := context.Background(), testDiscardLogger()
+	plant := func(t *testing.T, w *undoWorld, kind Kind, formatVersion int64) string {
+		t.Helper()
+		name := BuildDumpName(steppedBack.AddDate(0, 1, 0), kind, formatVersion, "aaaaaaaaaaaa")
+		writeDumpFile(t, w.backupDir, name)
+		return name
+	}
+	hourly := func(i int) time.Time { return steppedBack.Add(time.Duration(i) * time.Hour) }
+
+	t.Run("a press", func(t *testing.T) {
+		t.Parallel()
+		w := newUndoWorld(t)
+		future := plant(t, w, KindScheduled, FormatVersion)
+		first, written, err := writeManualIfChanged(ctx, w.sqlDB, w.uploadsDir, w.backupDir, hourly(0), log)
+		if err != nil || !written {
+			t.Fatalf("first press = (%+v, %v, %v), want a dump: no present one holds this state", first, written, err)
+		}
+		for i := 1; i < 4; i++ {
+			got, written, err := writeManualIfChanged(ctx, w.sqlDB, w.uploadsDir, w.backupDir, hourly(i), log)
+			if err != nil || written || got.Name != first.Name {
+				t.Errorf("press %d on an unchanged fund = (%s, %v, %v), want %s and nothing written", i, got.Name, written, err, first.Name)
+			}
+		}
+		if !dumpExists(t, w.backupDir, future) {
+			t.Error("the future-dated dump was removed, want it kept in its quota")
+		}
+	})
+	t.Run("the pass after an upgrade", func(t *testing.T) {
+		t.Parallel()
+		w := newUndoWorld(t)
+		plant(t, w, KindScheduled, FormatVersion-1)
+		wrote := 0
+		for i := range 4 {
+			_, written, err := writePass(ctx, w.sqlDB, w.uploadsDir, w.backupDir, hourly(i), log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if written {
+				wrote++
+			}
+		}
+		if wrote != 1 {
+			t.Errorf("4 hourly passes over an unchanged fund wrote %d dumps, want 1 in this build's format", wrote)
+		}
+	})
+	t.Run("a safety net", func(t *testing.T) {
+		t.Parallel()
+		w := newUndoWorld(t)
+		plant(t, w, KindPreRestore, FormatVersion)
+		first, err := WritePreRestoreDump(ctx, w.sqlDB, w.uploadsDir, w.backupDir, hourly(0), log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again, err := WritePreRestoreDump(ctx, w.sqlDB, w.uploadsDir, w.backupDir, hourly(1), log); err != nil || again != first {
+			t.Errorf("a second safety net of the same state = (%s, %v), want %s reused", again, err, first)
+		}
+	})
+	t.Run("what is shown", func(t *testing.T) {
+		t.Parallel()
+		w := newUndoWorld(t)
+		plant(t, w, KindManual, FormatVersion)
+		if at, ok := NewestUploadableDump(w.backupDir, steppedBack); ok {
+			t.Errorf("NewestUploadableDump() = %v with only a future-dated dump, want none", at)
+		}
+		writeDumpFile(t, w.backupDir, BuildDumpName(steppedBack, KindManual, FormatVersion, "bbbbbbbbbbbb"))
+		if at, ok := NewestUploadableDump(w.backupDir, steppedBack); !ok || !at.Equal(steppedBack) {
+			t.Errorf("NewestUploadableDump() = (%v, %v), want the present one", at, ok)
+		}
+	})
+}

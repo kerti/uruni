@@ -652,11 +652,8 @@ func (u *Uploader) catchUp(ctx context.Context, listOnly bool) runResult {
 	// The newest by the same clamped rule as last_offsite_at: a name dated later
 	// than now (a clock that jumped ahead) is neither counted nor refreshed.
 	var newest DumpInfo
-	for _, d := range local {
-		if !d.When.After(now) {
-			newest = d
-			break
-		}
+	if dated := DatedBy(local, now); len(dated) > 0 {
+		newest = dated[0]
 	}
 	if newest.Name != "" {
 		if modified, held := have[newest.Name]; held && !modified.IsZero() && now.Sub(modified) > refreshAfter {
@@ -793,15 +790,13 @@ func localUploadableDumps(dir string) ([]DumpInfo, error) {
 	return out, nil
 }
 
-// NewestUploadableDump is the instant of the newest local scheduled or manual dump, for
+// NewestUploadableDump is the instant of the newest local scheduled or manual dump that
+// is not dated later than now, for
 // /healthz: the same set of dumps LastOffsiteAt is about, so that when the two are
 // equal the newest dump is off-site.
-func NewestUploadableDump(dir string) (time.Time, bool) {
-	local, err := localUploadableDumps(dir)
-	if err != nil || len(local) == 0 {
-		return time.Time{}, false
-	}
-	return local[0].When, true
+func NewestUploadableDump(dir string, now time.Time) (time.Time, bool) {
+	d, ok, err := NewestSendableDump(dir, now)
+	return d.When, ok && err == nil
 }
 
 // currentEpoch is the destination epoch as it stands now.

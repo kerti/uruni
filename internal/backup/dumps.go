@@ -256,6 +256,20 @@ func ListDumps(backupDir string) ([]DumpInfo, error) {
 	return dumps, nil
 }
 
+// DatedBy is dumps without the ones dated later than now, in the same order. Such a name
+// was written while the server's clock was ahead. Its dump is a backup like any other
+// (listed, restorable, counted in its quota), but it is never the latest one (ADR-062):
+// whatever asks for the newest dump asks among these.
+func DatedBy(dumps []DumpInfo, now time.Time) []DumpInfo {
+	out := make([]DumpInfo, 0, len(dumps))
+	for _, d := range dumps {
+		if !d.When.After(now) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 // newerDump is the one "newest first" order: by instant, and for two names that share a
 // second, the kind that is written after the other one in a tick or a press (a
 // pre-restore dump, then a manual one, then a scheduled one), then the name's own text,
@@ -537,7 +551,7 @@ func writeKindWith(ctx context.Context, read documentReader, assemble zipAssembl
 
 	var newest DumpInfo
 	haveNewest := false
-	for _, d := range dumps { // newest first
+	for _, d := range DatedBy(dumps, now) { // newest first
 		if isChangeBaseline(d.Kind) && !haveNewest {
 			newest, haveNewest = d, true
 		}
@@ -631,7 +645,7 @@ func writePreRestoreWith(ctx context.Context, read documentReader, assemble zipA
 			return "", dumpPlan{}, false, ErrUndoGone
 		}
 	}
-	for _, d := range dumps { // newest first
+	for _, d := range DatedBy(dumps, now) { // newest first
 		if d.Kind != KindPreRestore {
 			continue
 		}
@@ -669,13 +683,14 @@ func pruneAfterWrite(backupDir, written string, logger *slog.Logger) {
 // the first pass after a boot writes a fresh dump when the newest dump's
 // format_version differs from its own, so a restorable backup in the current
 // format always exists): true when
-// backupDir holds no dump, or the newest dump on disk (by write time, any
+// backupDir holds no dump dated by now, or the newest such dump (by write time, any
 // kind) was written by a different FormatVersion.
-func needsFormatVersionDump(backupDir string) (bool, error) {
+func needsFormatVersionDump(backupDir string, now time.Time) (bool, error) {
 	dumps, err := ListDumps(backupDir)
 	if err != nil {
 		return false, err
 	}
+	dumps = DatedBy(dumps, now)
 	if len(dumps) == 0 {
 		return true, nil
 	}
@@ -744,7 +759,7 @@ func SweepStaleTemps(backupDir string, logger *slog.Logger) {
 // returns an error only when the dump was not written; a prune that fails is
 // logged as a warning, not returned. logger must not be nil.
 func EnsureFormatVersionDump(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, now time.Time, logger *slog.Logger) (DumpInfo, bool, error) {
-	needed, err := needsFormatVersionDump(backupDir)
+	needed, err := needsFormatVersionDump(backupDir, now)
 	if err != nil {
 		return DumpInfo{}, false, err
 	}

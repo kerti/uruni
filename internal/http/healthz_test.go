@@ -97,7 +97,7 @@ func TestHealthzReportsTheLastDumpWithoutChangingStatus(t *testing.T) {
 	backupDir := t.TempDir()
 	ping := pingStore(store.New(sqlDB))
 
-	code, got, raw := getHealthz(t, healthz(testBuild, nil, ping, lastDumpIn(backupDir), testLogger()))
+	code, got, raw := getHealthz(t, healthz(testBuild, nil, ping, lastDumpIn(backupDir, time.Now), testLogger()))
 	if code != http.StatusOK || got.Status != "ok" || got.LastDumpAt != nil || strings.Contains(raw, "last_dump_at") {
 		t.Fatalf("GET /healthz with no dumps = %d %s, want 200 ok and no last_dump_at", code, raw)
 	}
@@ -106,7 +106,7 @@ func TestHealthzReportsTheLastDumpWithoutChangingStatus(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WriteDump: %v", err)
 	}
-	code, got, _ = getHealthz(t, healthz(testBuild, nil, ping, lastDumpIn(backupDir), testLogger()))
+	code, got, _ = getHealthz(t, healthz(testBuild, nil, ping, lastDumpIn(backupDir, time.Now), testLogger()))
 	if code != http.StatusOK || got.Status != "ok" || got.LastDumpAt == nil {
 		t.Fatalf("GET /healthz after dump %s = %d %+v, want 200 ok with last_dump_at", name, code, got)
 	}
@@ -116,7 +116,7 @@ func TestHealthzReportsTheLastDumpWithoutChangingStatus(t *testing.T) {
 
 	// An old dump stays an old dump: status is still ok.
 	failing := func(context.Context) error { return errors.New("down") }
-	code, got, _ = getHealthz(t, healthz(testBuild, nil, failing, lastDumpIn(backupDir), testLogger()))
+	code, got, _ = getHealthz(t, healthz(testBuild, nil, failing, lastDumpIn(backupDir, time.Now), testLogger()))
 	if code != http.StatusServiceUnavailable || got.LastDumpAt == nil {
 		t.Errorf("GET /healthz with a failing store = %d %+v, want 503 and last_dump_at still reported", code, got)
 	}

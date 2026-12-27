@@ -262,7 +262,7 @@ func TestApplyRetentionKeepsOnlyEachKindsOwnQuotaAndTouchesNothingElse(t *testin
 
 func TestNeedsFormatVersionDumpWhenNoDumpsExistYet(t *testing.T) {
 	t.Parallel()
-	needed, err := needsFormatVersionDump(t.TempDir())
+	needed, err := needsFormatVersionDump(t.TempDir(), time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("needsFormatVersionDump() = %v, want no error", err)
 	}
@@ -276,7 +276,7 @@ func TestNeedsFormatVersionDumpWhenNewestMatchesCurrentVersion(t *testing.T) {
 	dir := t.TempDir()
 	writeDumpFile(t, dir, BuildDumpName(jakartaTime(2026, 9, 30, 1, 0, 0), KindScheduled, FormatVersion, "aaaaaaaaaaaaaaaa"))
 
-	needed, err := needsFormatVersionDump(dir)
+	needed, err := needsFormatVersionDump(dir, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("needsFormatVersionDump() = %v, want no error", err)
 	}
@@ -291,7 +291,7 @@ func TestNeedsFormatVersionDumpWhenNewestIsAnOlderFormat(t *testing.T) {
 	writeDumpFile(t, dir, BuildDumpName(jakartaTime(2026, 9, 29, 1, 0, 0), KindScheduled, FormatVersion, "aaaaaaaaaaaaaaaa"))
 	writeDumpFile(t, dir, BuildDumpName(jakartaTime(2026, 9, 30, 1, 0, 0), KindScheduled, FormatVersion-1, "bbbbbbbbbbbbbbbb"))
 
-	needed, err := needsFormatVersionDump(dir)
+	needed, err := needsFormatVersionDump(dir, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("needsFormatVersionDump() = %v, want no error", err)
 	}
