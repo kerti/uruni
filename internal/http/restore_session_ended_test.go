@@ -42,6 +42,7 @@ func TestARestoreIsRefusedWhenItsSessionEndedWhileItWaited(t *testing.T) {
 	}{
 		{"a restore, after another restore", confirm, otherRestores, renamed},
 		{"a restore, after a password change", confirm, otherChangesPassword, "Renamed again"},
+		{"an undo, after another undo", undo, otherRestores, renamed},
 		{"an undo, after a password change", undo, otherChangesPassword, restored},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

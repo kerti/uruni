@@ -603,9 +603,9 @@ type RestoreParams struct {
 // waited. Nothing was changed.
 var ErrSessionEnded = errors.New("backup: the session that asked for the restore has ended")
 
-// requireSession is ErrSessionEnded unless token's row still exists. Only its existence
+// RequireSession is ErrSessionEnded unless token's row still exists. Only its existence
 // is asked: the route has already checked that the session is valid.
-func requireSession(ctx context.Context, q store.Querier, token string) error {
+func RequireSession(ctx context.Context, q store.Querier, token string) error {
 	if _, err := q.GetSession(ctx, store.GetSessionParams{Token: token, ExpiresAt: 0}); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrSessionEnded
@@ -694,7 +694,7 @@ func restoreWith(ctx context.Context, p RestoreParams, hooks restoreHooks) error
 		wantHash = p.Undo.loadedHash
 	}
 	if p.KeepSession != "" {
-		if err := requireSession(ctx, store.New(p.DB), p.KeepSession); err != nil {
+		if err := RequireSession(ctx, store.New(p.DB), p.KeepSession); err != nil {
 			return err
 		}
 	}
@@ -818,7 +818,7 @@ func restoreCore(ctx context.Context, sqlDB *sql.DB, uploadsDir string, parsed P
 	// The session comes first: another device's restore changes both, and that the
 	// person has been signed out is the reason that explains the other.
 	if guard.keepSession != "" {
-		if err := requireSession(ctx, store.New(tx), guard.keepSession); err != nil {
+		if err := RequireSession(ctx, store.New(tx), guard.keepSession); err != nil {
 			return nil, err
 		}
 	}

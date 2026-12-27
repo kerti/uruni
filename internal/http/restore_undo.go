@@ -34,7 +34,7 @@ type undoRestoreRequest struct {
 }
 
 // undoRestore is POST /api/restore/undo. Order: the body, the password (one budget
-// with every other re-ask, confirmCurrentPassword), then the offer. Asking the
+// with every other re-ask, confirmCurrentPassword), the session, then the offer. Asking the
 // password first means a caller without it learns nothing about whether an offer exists.
 //
 // The request names the dump it goes back to (#1025). An undo leaves an offer of its
@@ -52,6 +52,13 @@ func (a *api) undoRestore(w http.ResponseWriter, r *http.Request) {
 
 	r, gone, done := outliveClient(r)
 	defer done()
+
+	// Before the offer: another device's restore ends both, and that the person has been
+	// signed out is the reason that explains the other (ADR-063).
+	if err := backup.RequireSession(r.Context(), a.queries, a.sessionManager.Token(r.Context())); err != nil {
+		writeRestoreCommitError(w, a.log(r), err)
+		return
+	}
 
 	offer, ok, err := backup.CurrentUndo(r.Context(), a.sqlDB, a.uploadsDir, a.backupDir)
 	if err != nil {
