@@ -261,6 +261,13 @@ func (s *Sender) passUser(ctx context.Context, userID int64) {
 	// not there is anything new to send.
 	set, err := s.cfg.LoadSettings()
 	switch {
+	case errors.Is(err, offsite.ErrInvalidSettings):
+		// An invalid file reads as no passphrase, as SendNow and the settings routes read
+		// it: setting one again replaces the file. One that cannot be read is the
+		// operator's to repair, and has the other code.
+		s.cfg.Logger.Warn("backups by mail: the settings file is not valid", "error", err)
+		s.recordFailure(ctx, userID, user.Email, CodeNoPassphrase)
+		return
 	case err != nil:
 		s.cfg.Logger.Warn("backups by mail: the settings file cannot be used", "error", err)
 		s.recordFailure(ctx, userID, user.Email, CodeSettingsUnreadable)

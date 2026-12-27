@@ -138,7 +138,8 @@ func TestSendAttachesAFileAsMultipartMixed(t *testing.T) {
 	}
 }
 
-// Without an attachment the bytes are what they were before there could be one.
+// Without an attachment the bytes are what they were before there could be one, but
+// for the Date and Message-ID every mail carries.
 func TestAMessageWithoutAnAttachmentIsUnchanged(t *testing.T) {
 	t.Parallel()
 	got, err := buildMultipartMessage(fakeFrom, &mail.Address{Address: fakeTo}, Message{To: fakeTo, Subject: "Halo", Text: "a\nb", HTML: "<p>c</p>"})
@@ -146,6 +147,11 @@ func TestAMessageWithoutAnAttachmentIsUnchanged(t *testing.T) {
 		t.Fatal(err)
 	}
 	boundary := regexp.MustCompile(`uruni-[A-Za-z0-9_-]{22}`).FindString(string(got))
+	stamp := regexp.MustCompile(`^Date: [^\r]+\r\nMessage-ID: <[0-9a-f]{32}@[^>\r]+>\r\n`)
+	if !stamp.Match(got) {
+		t.Fatalf("message starts %.120q, want Date and Message-ID", got)
+	}
+	got = stamp.ReplaceAll(got, nil)
 	want := "From: " + fakeFrom + "\r\nTo: " + fakeTo + "\r\nSubject: Halo\r\nMIME-Version: 1.0\r\n" +
 		`Content-Type: multipart/alternative; boundary="B"` + "\r\n\r\n" +
 		"--B\r\nContent-Type: text/plain; charset=utf-8\r\n\r\na\r\nb\r\n" +

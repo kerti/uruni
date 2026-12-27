@@ -143,6 +143,9 @@ func TestRestoreInspectThenConfirmHappyPath(t *testing.T) {
 	if inspected.Token == "" {
 		t.Fatal("inspect response carries no token")
 	}
+	if inspected.Preview.TakenAt != "" {
+		t.Errorf("preview.TakenAt = %q for an upload, want none: the file does not say", inspected.Preview.TakenAt)
+	}
 	if len(inspected.Preview.Funds) != 1 {
 		t.Fatalf("preview.Funds = %v, want exactly the one live fund", inspected.Preview.Funds)
 	}
@@ -275,6 +278,9 @@ func TestRestoreInspectStoredHappyPath(t *testing.T) {
 	}
 	if len(inspected.Preview.Funds) != 1 || inspected.Preview.Funds[0].FundID != setup.Fund.ID {
 		t.Fatalf("preview.Funds = %v, want exactly the one live fund %d", inspected.Preview.Funds, setup.Fund.ID)
+	}
+	if info, _ := backup.ParseDumpName(name); inspected.Preview.TakenAt != wireTime(info.When) {
+		t.Errorf("preview.TakenAt = %q, want %q from the dump's name", inspected.Preview.TakenAt, wireTime(info.When))
 	}
 
 	// The token behaves like one from the upload route: confirm restores it and

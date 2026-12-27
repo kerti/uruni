@@ -376,10 +376,13 @@ type FundPreview struct {
 // Preview is BuildPreview's whole result: what the confirm step shows before
 // the treasurer types her password.
 type Preview struct {
-	// Date is when the backup was taken: the newest created_at (or, for a
-	// receipt, uploaded_at) in the file. Document carries no "exported at"
-	// field (see backup.go), and a filename is not safe: a treasurer can rename
-	// the file before re-uploading it.
+	// TakenAt is when the backup was taken, on the wire's UTC form: a dump on the server
+	// or in the bucket carries it in its name. Empty for an uploaded file, which records
+	// it nowhere (Document has no "exported at" field, see backup.go), and whose name is
+	// not safe: a treasurer can rename it. The routes fill it (inspectParsed).
+	TakenAt string `json:"taken_at,omitempty"`
+	// Date is the file's newest record: the newest created_at (or, for a receipt,
+	// uploaded_at) in it.
 	Date  string        `json:"date"`
 	Total int64         `json:"total"`
 	Funds []FundPreview `json:"funds"`
@@ -463,8 +466,8 @@ func BuildPreview(ctx context.Context, q store.Querier, doc Document) (Preview, 
 // a receipt's uploaded_at) as a calendar date in the file's own zone (the first
 // fund's; tz.Default for a file with no fund); see Preview.Date. A zone tz.Load
 // refuses is an error: ParseUpload already refused such a file, so this guards a
-// Document built another way. It is the date the backup was taken, as
-// BuildPreview shows it and `uruni rebuild` prints it.
+// Document built another way. It is the day of the file's newest record, not of the
+// backup itself: BuildPreview gives it, and `uruni rebuild` prints it.
 func NewestDate(doc Document) (string, error) {
 	zone := tz.Default
 	if len(doc.Funds) > 0 {

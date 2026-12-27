@@ -1558,7 +1558,7 @@ export const copy = {
           recipient: 'Server email menolak alamat email akun ini. Periksa alamatnya.',
           message: 'Server email menolak email ini. Mungkin ukurannya terlalu besar.',
           noPassphrase: 'Frasa sandi belum diatur. Atur dulu supaya cadangan bisa dikirim.',
-          settingsUnreadable: 'Pengaturan frasa sandi tidak bisa dibaca. Atur lagi frasa sandinya.',
+          settingsUnreadable: 'Pengaturan cadangan di server tidak bisa dibaca. Minta pengelola server memeriksanya.',
           backupUnprepared: 'Cadangan tidak bisa disiapkan untuk dikirim.',
           other: 'Pengiriman gagal karena hal yang tidak terduga.',
         },
@@ -1652,7 +1652,6 @@ export const copy = {
       offsiteFailing: (time: string) => `Belum berhasil terkirim sejak ${time}.`,
       // The bucket's own list under that line, and restoring from it (ADR-053).
       offsiteListLoading: 'Mengambil daftar dari bucket…',
-      offsiteListEmpty: 'Belum ada cadangan di bucket.',
       offsiteListFailed: 'Daftar cadangan di bucket belum bisa diambil.',
       // The passphrase step of the restore dialog: asked only when the stored passphrase did not
       // open a bucket backup (it may be locked under an older one), or a .age file was uploaded.
@@ -1679,6 +1678,9 @@ export const copy = {
     // The backup's facts, as label/value lines like every confirm's record
     // (RecordSummary, #768); the caller formats the date and the amount.
     dateLabel: 'Tanggal cadangan',
+    // Instead of dateLabel for an uploaded file: it records no date of its own, so this is the
+    // date of its newest record.
+    newestLabel: 'Catatan terakhir',
     totalLabel: 'Total seluruh dana',
     fundKeptSafe: (name: string) => `${name}: semua transaksi tetap ada`,
     fundKeptWithCutoff: (name: string, count: number, date: string) => `${name}: ${count} transaksi setelah ${date} akan hilang`,

@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label'
 import { copy } from '@/copy/id'
 import { formatIsoDate } from '@/lib/dates'
 import { formatIDR } from '@/lib/money'
+import { formatOffsiteTime } from '@/lib/offsite'
 import { ApiError, WRITE_OUTCOME_UNKNOWN, toApiError } from '@/lib/api'
 import { confirmRestore, inspectOffsiteRestore, inspectRestoreUpload, inspectStoredRestore } from '@/lib/restore'
 import { useWrite } from '@/lib/useApi'
@@ -220,7 +221,9 @@ const RestoreDialog = forwardRef<RestoreDialogHandle>(function RestoreDialog(_pr
             <form className="flex flex-col gap-3" onSubmit={handleSubmit} noValidate>
               <RecordSummary
                 items={[
-                  { label: confirmText.dateLabel, value: formatIsoDate(staged.preview.date) },
+                  staged.preview.taken_at
+                    ? { label: confirmText.dateLabel, value: formatOffsiteTime(staged.preview.taken_at) }
+                    : { label: confirmText.newestLabel, value: formatIsoDate(staged.preview.date) },
                   {
                     label: confirmText.totalLabel,
                     value: <span className="tabular font-medium whitespace-nowrap">{formatIDR(staged.preview.total)}</span>,

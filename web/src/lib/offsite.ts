@@ -72,7 +72,12 @@ export function getOffsite(): Promise<OffsiteSettings> {
 }
 
 export function saveOffsite(input: OffsiteInput): Promise<OffsiteSettings> {
-  return apiFetch<OffsiteSettings>('/api/offsite', { method: 'PUT', headers: json, body: JSON.stringify(input) })
+  return apiFetch<OffsiteSettings>('/api/offsite', {
+    method: 'PUT',
+    headers: json,
+    body: JSON.stringify(input),
+    timeoutMs: UPLOAD_TIMEOUT_MS, // it may list a slow bucket first, for up to 90 seconds
+  })
 }
 
 /** Tests the SAVED settings; a failed test is a successful answer with a category. */

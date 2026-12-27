@@ -130,7 +130,7 @@ func TestRestoreFromAnUploadSendsTheAlertAndIgnoresTheAlertsSwitch(t *testing.T)
 	if m.To != "treasurer@example.org" || m.Subject != "Uruni: data dipulihkan dari cadangan" {
 		t.Errorf("To, Subject = %q, %q", m.To, m.Subject)
 	}
-	for _, want := range []string{"Oleh: lewat aplikasi", ", file yang diunggah\n", "Waktu: ", " WIB\n", "periksa datanya: https://uruni.example.org/."} {
+	for _, want := range []string{"Oleh: lewat aplikasi", "Cadangan: file yang diunggah, catatan terakhir ", "Waktu: ", " WIB\n", "periksa datanya: https://uruni.example.org/."} {
 		if !strings.Contains(m.Text, want) {
 			t.Errorf("text lacks %q:\n%s", want, m.Text)
 		}
@@ -178,7 +178,7 @@ func TestEncryptedRestoresNameWhereTheBackupCameFrom(t *testing.T) {
 		}, "Cadangan: 2 Desember 2026, Harian\n"},
 		"age upload": {func(f *restoreFixture, cipher []byte) *httptest.ResponseRecorder {
 			return f.uploadForm(formPart{"passphrase", []byte(ofPassphrase)}, formPart{"file", cipher})
-		}, ", file yang diunggah\n"},
+		}, "Cadangan: file yang diunggah, catatan terakhir "},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

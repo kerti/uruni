@@ -640,7 +640,7 @@ func TestNoPassphraseAndAnUnusableSettingsFile(t *testing.T) {
 			if err := os.WriteFile(settingsFile(f), []byte("{not json"), 0o600); err != nil {
 				f.t.Fatal(err)
 			}
-		}, CodeSettingsUnreadable, ErrNoPassphrase},
+		}, CodeNoPassphrase, ErrNoPassphrase},
 		{"an unreadable file", func(f *fixture) {
 			// A directory where the file should be: it opens and cannot be read.
 			if err := os.Remove(settingsFile(f)); err != nil {

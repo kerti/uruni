@@ -133,7 +133,7 @@ func runRebuild(ctx context.Context, r rebuildRun) (err error) {
 	}
 
 	pr.f("rebuilding %s from %s", cfg.DBPath, r.zipPath)
-	pr.f("backup taken %s; funds: %s", backupDate(doc), fundNames(doc))
+	pr.f("newest record in the backup: %s; funds: %s", backupDate(doc), fundNames(doc))
 
 	asidePath := filepath.Join(dbDir, backup.PreRebuildName(cfg.DBPath, r.version, r.now))
 	old, err := inspectOldDatabase(ctx, cfg.DBPath, asidePath)
