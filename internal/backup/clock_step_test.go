@@ -211,3 +211,60 @@ func TestAFutureDatedDumpIsNeverTheLatestOne(t *testing.T) {
 		}
 	})
 }
+
+// ADR-064: dumps dated later than now have a quota of their own, so they push no real one
+// out, and real ones push none of them out.
+func TestFutureDatedDumpsPushOutNoRealOne(t *testing.T) {
+	t.Parallel()
+	quota := map[Kind]int{KindScheduled: ScheduledRetention, KindManual: ManualRetention, KindPreRestore: PreRestoreRetention}
+	dir := t.TempDir()
+	for kind, n := range quota {
+		laterDumps(t, dir, kind, n+1)
+		for i := range n + 1 {
+			writeDumpFile(t, dir, BuildDumpName(steppedBack.AddDate(0, 0, -i), kind, FormatVersion, "bbbbbbbbbbbb"))
+		}
+	}
+	if err := applyRetention(dir, "", steppedBack, ScheduledRetention, ManualRetention, PreRestoreRetention); err != nil {
+		t.Fatal(err)
+	}
+	for kind, n := range quota {
+		oldest := BuildDumpName(steppedBack.AddDate(0, 0, -n), kind, FormatVersion, "bbbbbbbbbbbb")
+		if got := countKind(t, dir, kind); got != 2*n || dumpExists(t, dir, oldest) {
+			t.Errorf("%s dumps = %d (oldest real one kept: %v), want the newest %d dated by now and %d dated later", kind, got, dumpExists(t, dir, oldest), n, n)
+		}
+	}
+	// Once the clock has caught up they are ordinary dumps again.
+	if err := applyRetention(dir, "", steppedBack.AddDate(1, 0, 0), ScheduledRetention, ManualRetention, PreRestoreRetention); err != nil {
+		t.Fatal(err)
+	}
+	for kind, n := range quota {
+		if got := countKind(t, dir, kind); got != n {
+			t.Errorf("%s dumps after the clock caught up = %d, want %d", kind, got, n)
+		}
+	}
+}
+
+func TestFutureDatedPreUpgradeSnapshotsPushOutNoRealOne(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	for i := range PreUpgradeRetention + 1 {
+		writeDumpFile(t, dir, buildPreUpgradeName(steppedBack.AddDate(0, 1, i), "v0", "v1"))
+		writeDumpFile(t, dir, buildPreUpgradeName(steppedBack.AddDate(0, 0, -i), "v1", "v2"))
+	}
+	if err := applyPreUpgradeRetention(dir, "", steppedBack, PreUpgradeRetention); err != nil {
+		t.Fatal(err)
+	}
+	snaps, err := ListPreUpgradeSnapshots(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	present := 0
+	for _, s := range snaps {
+		if !s.When.After(steppedBack) {
+			present++
+		}
+	}
+	if len(snaps) != 2*PreUpgradeRetention || present != PreUpgradeRetention {
+		t.Errorf("snapshots = %d, %d of them dated by now; want %d of each", len(snaps), present, PreUpgradeRetention)
+	}
+}

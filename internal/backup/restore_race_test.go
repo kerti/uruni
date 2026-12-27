@@ -155,7 +155,7 @@ func TestAnUnreadableUndoRecordKeepsEveryPreRestoreDump(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, UndoFileName), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyRetention(dir, "", ScheduledRetention, ManualRetention, PreRestoreRetention); err != nil {
+	if err := applyRetention(dir, "", time.Now(), ScheduledRetention, ManualRetention, PreRestoreRetention); err != nil {
 		t.Fatal(err)
 	}
 	if n := countKind(t, dir, KindPreRestore); n != PreRestoreRetention+2 {
