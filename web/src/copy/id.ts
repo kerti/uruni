@@ -1558,7 +1558,7 @@ export const copy = {
           recipient: 'Server email menolak alamat email akun ini. Periksa alamatnya.',
           message: 'Server email menolak email ini. Mungkin ukurannya terlalu besar.',
           noPassphrase: 'Frasa sandi belum diatur. Atur dulu supaya cadangan bisa dikirim.',
-          settingsUnreadable: 'Pengaturan frasa sandi tidak bisa dibaca. Atur lagi frasa sandinya.',
+          settingsUnreadable: 'Pengaturan cadangan di server tidak bisa dibaca. Minta pengelola server memeriksanya.',
           backupUnprepared: 'Cadangan tidak bisa disiapkan untuk dikirim.',
           other: 'Pengiriman gagal karena hal yang tidak terduga.',
         },
