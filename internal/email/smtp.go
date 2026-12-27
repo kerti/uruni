@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -359,7 +360,9 @@ func buildMultipartMessage(from string, to *mail.Address, msg Message) ([]byte, 
 	}
 
 	var buf bytes.Buffer
-	writeHeaders(&buf, from, to, msg.Subject, "multipart/alternative", boundary)
+	if err := writeHeaders(&buf, from, to, msg.Subject, "multipart/alternative", boundary); err != nil {
+		return nil, err
+	}
 	writeAlternatives(&buf, boundary, msg)
 	return buf.Bytes(), nil
 }
@@ -378,7 +381,9 @@ func buildMixedMessage(from string, to *mail.Address, msg Message) (head, tail [
 	}
 
 	var buf bytes.Buffer
-	writeHeaders(&buf, from, to, msg.Subject, "multipart/mixed", mixed)
+	if err := writeHeaders(&buf, from, to, msg.Subject, "multipart/mixed", mixed); err != nil {
+		return nil, nil, err
+	}
 	buf.WriteString("--" + mixed + "\r\n")
 	buf.WriteString(`Content-Type: multipart/alternative; boundary="` + alternative + `"` + "\r\n\r\n")
 	writeAlternatives(&buf, alternative, msg)
@@ -389,8 +394,15 @@ func buildMixedMessage(from string, to *mail.Address, msg Message) (head, tail [
 	return buf.Bytes(), []byte("--" + mixed + "--\r\n"), nil
 }
 
-func writeHeaders(buf *bytes.Buffer, from string, to *mail.Address, subject, contentType, boundary string) {
+func writeHeaders(buf *bytes.Buffer, from string, to *mail.Address, subject, contentType, boundary string) error {
+	id, err := messageID(from)
+	if err != nil {
+		return err
+	}
 	headers := []string{
+		// RFC 5322 requires Date and asks for Message-ID; not every relay adds them.
+		"Date: " + time.Now().UTC().Format(time.RFC1123Z),
+		"Message-ID: " + id,
 		"From: " + from,
 		"To: " + toHeader(to),
 		// Q-encoded when it is not ASCII, unchanged when it is.
@@ -403,6 +415,24 @@ func writeHeaders(buf *bytes.Buffer, from string, to *mail.Address, subject, con
 		buf.WriteString("\r\n")
 	}
 	buf.WriteString("\r\n")
+	return nil
+}
+
+// messageID is a fresh identifier in the domain of from, the operator's sender. A
+// domain that is not plain ASCII is replaced, since a header may hold nothing else.
+func messageID(from string) (string, error) {
+	random := make([]byte, 16)
+	if _, err := rand.Read(random); err != nil {
+		return "", err
+	}
+	domain := "localhost"
+	if addr, err := mail.ParseAddress(from); err == nil {
+		d := addr.Address[strings.LastIndex(addr.Address, "@")+1:]
+		if d != "" && strings.Trim(d, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") == "" {
+			domain = d
+		}
+	}
+	return "<" + hex.EncodeToString(random) + "@" + domain + ">", nil
 }
 
 // writeAlternatives is the text and HTML parts and the closing boundary. Plain

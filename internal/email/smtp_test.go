@@ -60,6 +60,13 @@ func TestSendDeliversAMultipartMessage(t *testing.T) {
 	if got := msg.Header.Get("Subject"); got != "Hello" {
 		t.Errorf("Subject = %q", got)
 	}
+	if at, err := msg.Header.Date(); err != nil || time.Since(at).Abs() > time.Minute {
+		t.Errorf("Date = %q (%v), want now", msg.Header.Get("Date"), err)
+	}
+	_, domain, _ := strings.Cut(fakeFrom, "@")
+	if id := msg.Header.Get("Message-ID"); !strings.HasPrefix(id, "<") || !strings.HasSuffix(id, "@"+domain+">") {
+		t.Errorf("Message-ID = %q, want one in the sender's domain %s", id, domain)
+	}
 	mediaType, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
 	if err != nil || mediaType != "multipart/alternative" {
 		t.Fatalf("Content-Type = %q, %v, want multipart/alternative", msg.Header.Get("Content-Type"), err)
@@ -458,6 +465,23 @@ func TestPrintingTheConfigRedactsThePassword(t *testing.T) {
 	} {
 		if strings.Contains(out, fakePassword) {
 			t.Errorf("the password was printed: %s", out)
+		}
+	}
+}
+
+func TestEveryMessageHasItsOwnID(t *testing.T) {
+	t.Parallel()
+	seen := map[string]bool{}
+	for _, from := range []string{fakeFrom, "Uruni <" + fakeFrom + ">", "a@xn--bcher-kva.example", "a@b\u00fccher.example"} {
+		id, err := messageID(from)
+		if err != nil || seen[id] {
+			t.Fatalf("messageID(%q) = %q, %v, want a new one", from, id, err)
+		}
+		seen[id] = true
+		for _, r := range id {
+			if r <= ' ' || r > '~' {
+				t.Errorf("messageID(%q) = %q holds %q", from, id, r)
+			}
 		}
 	}
 }
