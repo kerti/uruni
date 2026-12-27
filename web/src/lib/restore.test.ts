@@ -4,7 +4,7 @@ import { UPLOAD_TIMEOUT_MS, WRITE_OUTCOME_UNKNOWN, WRITE_TIMEOUT_MS } from '@/li
 import { undoRestore } from '@/lib/backup'
 import { confirmRestore, inspectStoredRestore } from '@/lib/restore'
 
-// Giving up on a restore cancels it on the server, whose own limit is 60 seconds (#1030).
+// Giving up on a restore leaves its outcome unknown (ADR-061); the server's own limit is 60 seconds (#1030).
 const SERVER_RESTORE_LIMIT_MS = 60_000
 
 describe('how long the app waits for a restore', () => {
@@ -36,8 +36,11 @@ describe('how long the app waits for a restore', () => {
     expect(settled).toHaveBeenCalledOnce()
   })
 
-  it('reports a confirm it gave up on as uncertain', async () => {
-    const failed = expect(confirmRestore('token', 'password')).rejects.toMatchObject({ code: WRITE_OUTCOME_UNKNOWN })
+  it.each([
+    ['a confirm', () => confirmRestore('token', 'password')],
+    ['an undo', () => undoRestore('backup.zip', 'password')],
+  ])('reports %s it gave up on as uncertain', async (_name, call) => {
+    const failed = expect(call()).rejects.toMatchObject({ code: WRITE_OUTCOME_UNKNOWN })
     await vi.advanceTimersByTimeAsync(UPLOAD_TIMEOUT_MS)
     await failed
   })

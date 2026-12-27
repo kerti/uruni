@@ -50,6 +50,9 @@ func (a *api) undoRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r, gone, done := outliveClient(r)
+	defer done()
+
 	offer, ok, err := backup.CurrentUndo(r.Context(), a.sqlDB, a.uploadsDir, a.backupDir)
 	if err != nil {
 		a.log(r).Error("reading the undo offer", "error", err)
@@ -79,7 +82,7 @@ func (a *api) undoRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.securityEvent(r, slog.LevelInfo, "restore_undo_requested")
-	a.finishRestore(w, r, parsed, restoreNote{undo: &offer})
+	a.finishRestore(w, r, gone, parsed, restoreNote{undo: &offer})
 }
 
 // stageStoredDump copies the dump at full into a fresh staging file and parses it,

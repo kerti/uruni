@@ -1693,6 +1693,10 @@ export const copy = {
     passwordLabel: 'Kata sandi akun di server ini',
     confirm: 'Pulihkan',
     confirming: 'Memulihkan…',
+    // The answer to a restore or an undo was lost (ADR-061): it runs to its end without the app, so
+    // the screen may be showing replaced data. Closing the dialog reloads the page.
+    outcomeUnknown:
+      'Koneksinya terputus sebelum Uruni sempat menjawab, jadi belum pasti datanya sudah berubah. Tutup ini untuk memuat ulang dan melihat datanya.',
   },
   // Correcting a posted row's pos (ADR-033): the marker on a corrected row, and
   // the one-field dialog that does the correcting. The word is "pos"

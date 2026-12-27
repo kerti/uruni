@@ -25,7 +25,7 @@ import {
   runCategoryText,
 } from '@/lib/offsite'
 import type { OffsiteBackup, OffsiteSettings, OffsiteStatus } from '@/lib/offsite'
-import { ApiError } from '@/lib/api'
+import { ApiError, WRITE_OUTCOME_UNKNOWN } from '@/lib/api'
 import { useApi } from '@/lib/useApi'
 import BackupNow from '@/screens/Settings/BackupNow'
 import MailSettings from '@/screens/Settings/MailSettings'
@@ -320,6 +320,8 @@ function BackupList({
  */
 function UndoRestore({ undo, onAsk, onRefused }: { undo: UndoOffer; onAsk: () => void; onRefused: (error: ApiError) => void }) {
   const [asking, setAsking] = useState(false)
+  // The answer was lost, so the undo may have finished without the app (ADR-061).
+  const unsure = useRef(false)
   return (
     <>
       <Button
@@ -341,10 +343,12 @@ function UndoRestore({ undo, onAsk, onRefused }: { undo: UndoOffer; onAsk: () =>
         body={text.undoBody(formatOffsiteTime(undo.restored_at))}
         confirmLabel={text.undoConfirm}
         busyLabel={text.undoConfirming}
+        messages={{ [WRITE_OUTCOME_UNKNOWN]: copy.restoreConfirm.outcomeUnknown }}
         onConfirm={async (password) => {
           try {
             await undoRestore(undo.name, password)
           } catch (error) {
+            if (error instanceof ApiError && error.code === WRITE_OUTCOME_UNKNOWN) unsure.current = true
             if (!(error instanceof ApiError) || error.code !== 'restore_undo_unavailable') throw error
             onRefused(error)
             return
@@ -352,7 +356,10 @@ function UndoRestore({ undo, onAsk, onRefused }: { undo: UndoOffer; onAsk: () =>
           // Still signed in (ADR-059), but everything on screen is from before: reload it all.
           window.location.reload()
         }}
-        onClose={() => setAsking(false)}
+        onClose={() => {
+          if (unsure.current) window.location.reload()
+          else setAsking(false)
+        }}
       />
     </>
   )

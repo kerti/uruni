@@ -122,6 +122,25 @@ describe('RestoreDialog', () => {
     expect(reloadMock).not.toHaveBeenCalled()
   })
 
+  it('says the outcome is not known when the answer is lost, and reloads on closing', async () => {
+    const fetchMock = stubFetch({
+      confirm: () => {
+        throw new TypeError('connection lost')
+      },
+    })
+    const user = userEvent.setup()
+    render(<RestoreDialog />)
+
+    await chooseFile(fetchMock)
+    await user.type(await screen.findByLabelText(confirmText.passwordLabel), 'correct-horse-battery')
+    await user.click(screen.getByRole('button', { name: confirmText.confirm }))
+
+    expect(await screen.findByText(confirmText.outcomeUnknown)).toBeInTheDocument()
+    expect(reloadMock).not.toHaveBeenCalled()
+    await user.click(screen.getAllByRole('button', { name: common.close })[0])
+    expect(reloadMock).toHaveBeenCalled()
+  })
+
   it('cancelling closes the dialog without confirming anything', async () => {
     const fetchMock = stubFetch({})
     const user = userEvent.setup()

@@ -1104,6 +1104,26 @@ describe('Settings backup card - Kembalikan data sebelumnya', () => {
     await waitFor(() => expect(reloadMock).toHaveBeenCalled())
   })
 
+  it('says the outcome is not known when the answer is lost, and reloads on closing', async () => {
+    stubFetch({
+      list: withUndo,
+      undo: () => {
+        throw new TypeError('connection lost')
+      },
+    })
+    const user = userEvent.setup()
+    render(<Backup />)
+    await user.click(await screen.findByRole('button', { name: text.undoButton }))
+    const dialog = await screen.findByRole('dialog', { name: text.undoHeading })
+    await user.type(typedInto(dialog), 'correct-horse-battery')
+    await user.click(within(dialog).getByRole('button', { name: text.undoConfirm }))
+
+    expect(await within(dialog).findByText(copy.restoreConfirm.outcomeUnknown)).toBeInTheDocument()
+    expect(reloadMock).not.toHaveBeenCalled()
+    await user.click(within(dialog).getAllByRole('button', { name: common.close })[0])
+    expect(reloadMock).toHaveBeenCalled()
+  })
+
   it('says a wrong password in the dialog without reloading', async () => {
     stubFetch({
       list: withUndo,
