@@ -192,16 +192,23 @@ func (a *api) lockOffsite(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
+// refuseOffsiteUnreadable answers a request that needs the settings file when it
+// cannot be read: a code of its own (ADR-057 section 6), because a retry does not help
+// and only the server's operator can repair the file. outcome ends the log line.
+func (a *api) refuseOffsiteUnreadable(w http.ResponseWriter, r *http.Request, outcome string, err error) {
+	a.log(r).Error("the off-site settings file cannot be read, so "+outcome, "error", err)
+	writeAPIError(w, http.StatusConflict, "offsite_settings_unreadable", "The backup settings on the server cannot be read, so nothing was changed.")
+}
+
 // readOffsiteForWrite loads the file for a save or remove. An unreadable file is
-// answered here (500, nothing written, nothing reset) and reported as not ok; an
+// answered here (409, nothing written, nothing reset) and reported as not ok; an
 // invalid one is logged and comes back as the zero Settings, for the write to
 // replace.
 func (a *api) readOffsiteForWrite(w http.ResponseWriter, r *http.Request) (offsite.Settings, bool) {
 	s, state, err := a.loadOffsite()
 	switch state {
 	case offsiteFileUnreadable:
-		a.log(r).Error("the off-site settings file cannot be read, so nothing was changed", "error", err)
-		writeAPIError(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
+		a.refuseOffsiteUnreadable(w, r, "nothing was changed", err)
 		return offsite.Settings{}, false
 	case offsiteFileInvalid:
 		a.log(r).Warn("the off-site settings file is not valid, so this write replaces it", "error", err)
@@ -364,8 +371,7 @@ func (a *api) removeOffsite(w http.ResponseWriter, r *http.Request) {
 	defer a.offsiteMu.Unlock()
 	cur, state, err := a.loadOffsite()
 	if state == offsiteFileUnreadable {
-		a.log(r).Error("the off-site settings file cannot be read, so nothing was removed", "error", err)
-		writeAPIError(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
+		a.refuseOffsiteUnreadable(w, r, "nothing was removed", err)
 		return
 	}
 	// No destination and no invalid file standing in the way (a fresh instance, a

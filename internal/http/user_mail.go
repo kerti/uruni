@@ -167,8 +167,7 @@ func (a *api) putMail(w http.ResponseWriter, r *http.Request) {
 		}
 		s, state, loadErr := a.loadOffsite()
 		if state == offsiteFileUnreadable {
-			a.log(r).Error("the off-site settings file cannot be read, so backups by mail were not turned on", "error", loadErr)
-			writeAPIError(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
+			a.refuseOffsiteUnreadable(w, r, "backups by mail were not turned on", loadErr)
 			return
 		}
 		// An invalid file reads as no passphrase, as GET /api/backups/passphrase does.

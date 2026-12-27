@@ -320,6 +320,24 @@ func TestMailTurnOnNeedsAPassphrase(t *testing.T) {
 		t.Errorf("stored mode %q, want off", m.mode)
 	}
 
+	// One that cannot be read at all is not a missing passphrase: setting one would be refused too.
+	path := filepath.Join(f.dir, offsite.SettingsFileName)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if rec := f.putMail(true, "daily", ofPassword); rec.Code != http.StatusConflict || decodeError(t, rec).Code != "offsite_settings_unreadable" {
+		t.Errorf("turning on with an unreadable settings file = %d %s, want 409 offsite_settings_unreadable", rec.Code, rec.Body.String())
+	}
+	if m, _ := f.mailMarks(id); m.mode != "off" {
+		t.Errorf("stored mode %q after an unreadable file, want off", m.mode)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
 	f.setPassphrase(ofPassphrase)
 	if rec := f.putMail(true, "daily", ofPassword); rec.Code != http.StatusOK {
 		t.Errorf("turning on once a passphrase is set = %d %s, want 200", rec.Code, rec.Body.String())

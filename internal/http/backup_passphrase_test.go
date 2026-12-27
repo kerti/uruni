@@ -479,8 +479,8 @@ func TestBackupPassphraseOnAnUnusableFile(t *testing.T) {
 			"set":   f.putPassphrase(ofPassphrase, ofPassword),
 			"clear": f.clearPassphrase(ofPassword),
 		} {
-			if rec.Code != http.StatusInternalServerError || decodeError(t, rec).Code != "internal_error" {
-				t.Errorf("%s = %d %s, want 500 internal_error", name, rec.Code, rec.Body.String())
+			if rec.Code != http.StatusConflict || decodeError(t, rec).Code != "offsite_settings_unreadable" {
+				t.Errorf("%s = %d %s, want 409 offsite_settings_unreadable", name, rec.Code, rec.Body.String())
 			}
 		}
 		if _, err := os.Stat(marker); err != nil {

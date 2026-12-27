@@ -275,6 +275,10 @@ export const copy = {
       // The same listing found a backup file numbered past any real key generation (409, #1018).
       offsite_generation_too_high:
         'Bucket ini berisi file cadangan dengan nomor yang tidak wajar, jadi pengaturannya belum disimpan. Pakai bucket lain.',
+      // The settings file on the server cannot be read (409, #1036): saving or removing off-site
+      // storage, setting or clearing the passphrase, turning on backups by mail, sending one now.
+      offsite_settings_unreadable:
+        'Pengaturan cadangan di server tidak bisa dibaca, jadi tidak ada yang diubah. Minta pengelola server memeriksanya.',
       // The backup passphrase (ADR-058, #1011): clearing it is refused while off-site storage or
       // backups by mail still use it (409), and an off-site save is refused while none is set (409).
       backup_passphrase_used_by_offsite:

@@ -1152,8 +1152,8 @@ func TestOffsiteWithNoDirectoryConfiguredNeverWritesToTheWorkingDirectory(t *tes
 	req.AddCookie(requestCookie("session", cookie))
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusInternalServerError {
-		t.Errorf("PUT with no directory = %d %s, want 500", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusConflict {
+		t.Errorf("PUT with no directory = %d %s, want 409", rec.Code, rec.Body.String())
 	}
 	if _, err := os.Stat(offsite.SettingsDirName); err == nil {
 		t.Error("a settings directory appeared in the working directory")
@@ -1190,8 +1190,8 @@ func TestOffsiteUnreadableFileIsNeverOverwrittenOrReset(t *testing.T) {
 		"save":   f.do(http.MethodPut, "/api/offsite", ofBody(nil)),
 		"remove": f.do(http.MethodPost, "/api/offsite/remove", map[string]any{"current_password": ofPassword}),
 	} {
-		if rec.Code != http.StatusInternalServerError || decodeError(t, rec).Code != "internal_error" {
-			t.Errorf("%s = %d %s, want 500 internal_error", name, rec.Code, rec.Body.String())
+		if rec.Code != http.StatusConflict || decodeError(t, rec).Code != "offsite_settings_unreadable" {
+			t.Errorf("%s = %d %s, want 409 offsite_settings_unreadable", name, rec.Code, rec.Body.String())
 		}
 	}
 	if st, err := os.Stat(block); err != nil || !st.IsDir() {
