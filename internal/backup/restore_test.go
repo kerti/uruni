@@ -669,6 +669,54 @@ func TestRestoreKeepsOnlyTheSessionItIsGiven(t *testing.T) {
 	}
 }
 
+// ADR-063: a restore whose session has ended is refused with nothing changed, whether it
+// ended before the restore began (no dump is written either) or while it was starting.
+func TestRestoreRefusesWhenItsSessionHasEnded(t *testing.T) {
+	t.Parallel()
+	for _, before := range []bool{true, false} {
+		destDB := newTestDB(t)
+		seedOneUser(t, destDB)
+		ctx, q := context.Background(), store.New(destDB)
+		for _, token := range []string{"the-restorers", "another-device"} {
+			if _, err := q.CreateSession(ctx, store.CreateSessionParams{Token: token, Data: []byte("data"), ExpiresAt: 9999999999}); err != nil {
+				t.Fatalf("CreateSession() = %v, want no error", err)
+			}
+		}
+		end := func() {
+			if err := q.DeleteSession(ctx, "the-restorers"); err != nil {
+				t.Errorf("DeleteSession() = %v, want no error", err)
+			}
+		}
+		hooks := restoreHooks{afterSafetyNet: end}
+		if before {
+			end()
+			hooks = restoreHooks{}
+		}
+		backupDir := t.TempDir()
+		err := restoreWith(ctx, RestoreParams{
+			DB: destDB, UploadsDir: t.TempDir(), BackupDir: backupDir, Parsed: ParsedUpload{Document: minimalDocWithOneFund(t)},
+			Now: time.Unix(1800000000, 0), Logger: testDiscardLogger(), KeepSession: "the-restorers",
+		}, hooks)
+		if !errors.Is(err, ErrSessionEnded) {
+			t.Fatalf("before=%v: Restore() = %v, want ErrSessionEnded", before, err)
+		}
+		funds, err := q.ListFunds(ctx)
+		if err != nil || len(funds) != 0 {
+			t.Errorf("before=%v: funds = %d (%v), want none restored", before, len(funds), err)
+		}
+		if _, err := q.GetSession(ctx, store.GetSessionParams{Token: "another-device", ExpiresAt: 0}); err != nil {
+			t.Errorf("before=%v: the other device's session = %v, want it kept", before, err)
+		}
+		dumps, err := ListDumps(backupDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if before && len(dumps) != 0 {
+			t.Errorf("a restore refused before it began wrote %d dumps, want none", len(dumps))
+		}
+	}
+}
+
 // TestRestoreClearsIdempotencyKeys is ADR-043's "restore clears it": a key from
 // before the restore would replay a success whose rows are gone.
 func TestRestoreClearsIdempotencyKeys(t *testing.T) {

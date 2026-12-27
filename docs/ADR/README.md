@@ -87,6 +87,7 @@ Standing decisions that no ADR owns go in [`../Decisions.md`](../Decisions.md).
 | [060](./060-what-ends-an-undo-offer.md) | What ends an undo offer | implemented |
 | [061](./061-a-confirmed-restore-runs-to-its-end.md) | A confirmed restore runs to its end | implemented |
 | [062](./062-a-backup-dated-in-the-future-is-never-the-latest.md) | A backup dated in the future is never the latest | implemented |
+| [063](./063-a-restore-needs-the-session-that-asked-for-it.md) | A restore needs the session that asked for it | implemented |
 
 The **Stage** column is the record, and it is all this index says about implementation: `draft` means editable in place, `implemented` means superseding-ADR-only. *Which* slice put code behind a given ADR belongs in that ADR and in the PR that dropped its tag — restated here, this index becomes a changelog.
 
