@@ -123,8 +123,8 @@ func downloadRealBackupZipAs(t *testing.T, r http.Handler, password string) []by
 // TestRestoreInspectThenConfirmHappyPath is the whole two-step flow:
 // inspect answers a preview naming the live fund "kept" with nothing lost
 // (the file is this database's backup), and confirm with the right password
-// restores it and clears every session, so the same cookie is
-// unauthenticated on the next request.
+// restores it and renews this session's token, so the old cookie is
+// unauthenticated on the next request (ADR-059).
 func TestRestoreInspectThenConfirmHappyPath(t *testing.T) {
 	t.Parallel()
 	r := testRouter(t)
@@ -156,12 +156,11 @@ func TestRestoreInspectThenConfirmHappyPath(t *testing.T) {
 		t.Fatalf("POST /api/restore/confirm = %d, want %d (body: %s)", confirmRec.Code, http.StatusOK, confirmRec.Body.String())
 	}
 
-	// The same session cookie now names no session row: every session is gone
-	// after a restore.
+	// The old cookie names no session row: the token was renewed.
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/fund", nil))
 	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("GET /api/fund after restore = %d, want %d (every session must be cleared)", rec.Code, http.StatusUnauthorized)
+		t.Errorf("GET /api/fund after restore = %d, want %d with the old cookie", rec.Code, http.StatusUnauthorized)
 	}
 }
 
@@ -279,7 +278,7 @@ func TestRestoreInspectStoredHappyPath(t *testing.T) {
 	}
 
 	// The token behaves like one from the upload route: confirm restores it and
-	// clears every session, this one included; same tail, no second restore path.
+	// renews this session's token; same tail, no second restore path.
 	confirmRec := postRestoreConfirm(t, r, inspected.Token, fixturePassword)
 	if confirmRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/restore/confirm = %d, want %d (body: %s)", confirmRec.Code, http.StatusOK, confirmRec.Body.String())
@@ -287,7 +286,7 @@ func TestRestoreInspectStoredHappyPath(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/fund", nil))
 	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("GET /api/fund after restore = %d, want %d (every session must be cleared)", rec.Code, http.StatusUnauthorized)
+		t.Errorf("GET /api/fund after restore = %d, want %d with the old cookie", rec.Code, http.StatusUnauthorized)
 	}
 }
 
@@ -393,7 +392,7 @@ func TestInspectStoredBackupRequiresASession(t *testing.T) {
 // TestRestoreFromStoredSafetyNetBackupEndToEnd (#326): "restoring a
 // safety-net backup works, so a restore can itself be undone." It runs the
 // upload-restore path once (writing a pre-restore safety-net dump, per
-// ADR-012), logs back in since that cleared every session, then restores
+// ADR-012), goes on with the session it left (ADR-059), then restores
 // again from that safety-net dump through the stored route.
 func TestRestoreFromStoredSafetyNetBackupEndToEnd(t *testing.T) {
 	t.Parallel()
@@ -444,13 +443,8 @@ func TestRestoreFromStoredSafetyNetBackupEndToEnd(t *testing.T) {
 		t.Fatalf("safety-net dump format_version = %d, want the current %d - it must itself be restorable", safetyNet.FormatVersion, backup.FormatVersion)
 	}
 
-	// Every session (r1's included) is gone: log back in for the second restore,
-	// of the safety-net dump.
-	login := postLogin(t, raw, email, fixturePassword)
-	if login.Code != http.StatusOK {
-		t.Fatalf("POST /api/login (after first restore) = %d, want %d (body: %s)", login.Code, http.StatusOK, login.Body.String())
-	}
-	r2 := withSessionCookie{Handler: raw, token: sessionCookie(login)}
+	// No new login: the first restore answered with this session's new token.
+	r2 := withSessionCookie{Handler: raw, token: sessionCookie(firstConfirm)}
 
 	secondInspect := postRestoreInspectStored(t, r2, safetyNet.Name)
 	if secondInspect.Code != http.StatusOK {
@@ -466,12 +460,11 @@ func TestRestoreFromStoredSafetyNetBackupEndToEnd(t *testing.T) {
 		t.Fatalf("POST /api/restore/confirm (second, from safety net) = %d, want %d (body: %s)", secondConfirm.Code, http.StatusOK, secondConfirm.Body.String())
 	}
 
-	// The second restore's session is gone too; restoring a safety net is an
-	// ordinary restore.
+	// Restoring a safety net is an ordinary restore: its old cookie stops working too.
 	rec := httptest.NewRecorder()
 	r2.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/fund", nil))
 	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("GET /api/fund after the second restore = %d, want %d (every session must be cleared)", rec.Code, http.StatusUnauthorized)
+		t.Errorf("GET /api/fund after the second restore = %d, want %d with the old cookie", rec.Code, http.StatusUnauthorized)
 	}
 }
 
@@ -657,7 +650,7 @@ func TestRestoreInspectStoredThenOriginalDeletedStillConfirms(t *testing.T) {
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/fund", nil))
 	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("GET /api/fund after restore = %d, want %d (every session must be cleared)", rec.Code, http.StatusUnauthorized)
+		t.Errorf("GET /api/fund after restore = %d, want %d with the old cookie", rec.Code, http.StatusUnauthorized)
 	}
 }
 

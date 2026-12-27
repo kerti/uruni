@@ -217,7 +217,7 @@ func TestARestoreIsNotFailedByASendError(t *testing.T) {
 }
 
 // A hung relay holds the send, not the answer: the confirm returns while the mail is
-// still waiting, and the restore's own sign-out has already happened.
+// still waiting, and the restore has already renewed the session.
 func TestARestoreIsNotHeldByASlowRelay(t *testing.T) {
 	t.Parallel()
 	m := &alertMailer{block: make(chan struct{}), arrived: make(chan struct{})}
@@ -232,7 +232,7 @@ func TestARestoreIsNotHeldByASlowRelay(t *testing.T) {
 		t.Fatal("the alert was never handed to the mailer")
 	}
 	if rec := getPath(f.h, "/api/fund"); rec.Code != http.StatusUnauthorized {
-		t.Errorf("GET /api/fund after the restore = %d, want the session gone", rec.Code)
+		t.Errorf("GET /api/fund after the restore = %d, want the old token refused", rec.Code)
 	}
 	if n := len(m.messages()); n != 0 {
 		t.Fatalf("a mail was delivered before the relay answered: %d", n)

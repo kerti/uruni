@@ -589,6 +589,9 @@ type RestoreParams struct {
 	// The restore is then refused (ErrUndoGone) unless the fund is still exactly what
 	// that offer was made for, up to the moment its rows are replaced.
 	Undo *UndoOffer
+	// KeepSession is the token of the session that asked for this restore: the one row
+	// that outlives it (ADR-059). Empty ends every session.
+	KeepSession string
 }
 
 // ErrDataChanged is Restore's refusal when something was saved between the safety-net
@@ -629,13 +632,16 @@ type liveGuard struct {
 	afterRows func(ctx context.Context)
 	// beforeCommit runs once everything is proven, right before COMMIT.
 	beforeCommit func()
+	// keepSession is RestoreParams.KeepSession.
+	keepSession string
 }
 
 // Restore is the in-app write side of ADR-012's restore path: a safety-net
 // dump, additive receipt extraction, then one write transaction that clears
 // every fund-scoped table, re-inserts exactly what parsed.Document holds with
 // every id preserved, proves the totals, and commits - or changes nothing. The
-// live login is not touched; every session and idempotency key is cleared.
+// live login is not touched; every session but RestoreParams.KeepSession and every
+// idempotency key is cleared.
 //
 // RestoreParams.DB is the raw pool because this operation opens a transaction spanning
 // nearly every table, and ledger.Ledger's balance methods are bound to
@@ -675,7 +681,7 @@ func restoreWith(ctx context.Context, p RestoreParams, hooks restoreHooks) error
 	if hooks.limit > 0 {
 		limit = hooks.limit
 	}
-	guard := liveGuard{want: plan.docBytes, limit: limit, afterRows: hooks.afterRows, beforeCommit: func() {
+	guard := liveGuard{want: plan.docBytes, limit: limit, afterRows: hooks.afterRows, keepSession: p.KeepSession, beforeCommit: func() {
 		// The standing offer goes before the commit, not after (#1028): a crash between
 		// the commit and the new record would leave it, and when this restore loads the
 		// same data as the last one it would hold again and lead back past the edits
@@ -840,10 +846,14 @@ func restoreCore(ctx context.Context, sqlDB *sql.DB, uploadsDir string, parsed P
 		}
 	}
 
-	// Every session is gone after a restore (ADR-012: sessions are never
-	// exported, a restore logs everyone out), inside the same transaction, so a
-	// rolled-back restore leaves the treasurer's session untouched.
-	if err := tq.DeleteAllSessions(ctx); err != nil {
+	// Every session but the restorer's ends with a restore (ADR-059), inside the same
+	// transaction, so a restore that rolls back signs no one out. A rebuild has no
+	// restorer's session, and keeps none.
+	endSessions := tq.DeleteAllSessions
+	if guard.keepSession != "" {
+		endSessions = func(ctx context.Context) error { return tq.DeleteOtherSessions(ctx, guard.keepSession) }
+	}
+	if err := endSessions(ctx); err != nil {
 		return nil, fmt.Errorf("backup: clearing sessions: %w", err)
 	}
 

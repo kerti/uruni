@@ -167,8 +167,8 @@ const (
 	changedFundName = "Dana yang sudah berubah"
 )
 
-// liveFundName reads the live fund's name with the fixture's own session, or, after
-// a restore cleared every session, with a fresh login.
+// liveFundName reads the live fund's name through h: the fixture's own session, or,
+// after a restore, the one its answer renewed.
 func (f *restoreFixture) liveFundName(h http.Handler) string {
 	f.t.Helper()
 	rec := httptest.NewRecorder()
@@ -304,8 +304,8 @@ func formBody(t *testing.T, parts ...formPart) (body []byte, contentType string)
 }
 
 // nothingRestored is the proof a refused restore did nothing: no staging file is
-// left, no safety-net dump was written, and the session is still valid (a restore
-// clears every session).
+// left, no safety-net dump was written, and the session's token was not renewed (a
+// restore does that).
 func (f *restoreFixture) nothingRestored() {
 	f.t.Helper()
 	if left := restoreStagingFilesIn(f.t, f.backupDir); len(left) != 0 {
@@ -323,7 +323,7 @@ func (f *restoreFixture) nothingRestored() {
 	rec := httptest.NewRecorder()
 	f.h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/fund", nil))
 	if rec.Code != http.StatusOK {
-		f.t.Errorf("GET /api/fund = %d, want 200: a restore must have cleared the session", rec.Code)
+		f.t.Errorf("GET /api/fund = %d, want 200: a restore must have renewed the session", rec.Code)
 		return
 	}
 	if name := decodeInto[fundResponse](f.t, rec).Name; name != changedFundName {
@@ -337,18 +337,15 @@ func (f *restoreFixture) wantRestoredThrough(rec *httptest.ResponseRecorder) {
 		f.t.Fatalf("inspect = %d, want 200 (body: %s)", rec.Code, rec.Body.String())
 	}
 	token := decodeInspectToken(f.t, rec)
-	if confirm := f.confirm(token); confirm.Code != http.StatusOK {
+	confirm := f.confirm(token)
+	if confirm.Code != http.StatusOK {
 		f.t.Fatalf("confirm = %d, want 200 (body: %s)", confirm.Code, confirm.Body.String())
 	}
 	if left := restoreStagingFilesIn(f.t, f.backupDir); len(left) != 0 {
 		f.t.Errorf("staging files left after the confirm: %v", left)
 	}
-	// The data is the backup's: every session is gone, so sign in again to look.
-	login := postLogin(f.t, f.router, ofLogin, ofPassword)
-	if login.Code != http.StatusOK {
-		f.t.Fatalf("login after the restore = %d %s", login.Code, login.Body.String())
-	}
-	fresh := withSessionCookie{Handler: f.router, token: sessionCookie(login)}
+	// The data is the backup's, read with the session the restore renewed (ADR-059).
+	fresh := withSessionCookie{Handler: f.router, token: sessionCookie(confirm)}
 	if name := f.liveFundName(fresh); name != backupFundName {
 		f.t.Errorf("the live fund after the restore is %q, want the backup's %q", name, backupFundName)
 	}

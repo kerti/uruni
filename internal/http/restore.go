@@ -537,8 +537,8 @@ type restoreNote struct {
 // It runs on a goroutine of its own, not inline. The restore has committed and the
 // answer does not depend on the mail, while a slow or hung relay holds a send for up
 // to 30 seconds per recipient, and the treasurer is waiting on a phone to be told it
-// worked. The session this request carried is already destroyed, and nothing here
-// reads it: the send needs the database for the recipients and the fund's zone, and
+// worked. Nothing here reads the session this request carried, whose token has just
+// been renewed: the send needs the database for the recipients and the fund's zone, and
 // the mailer. A failure is logged by its code and changes nothing (best effort).
 func (a *api) alertRestore(r *http.Request, at time.Time, note restoreNote, before []string) {
 	a.alerts.Detach(r.Context(), func(ctx context.Context) {
@@ -554,7 +554,7 @@ func (a *api) alertRestore(r *http.Request, at time.Time, note restoreNote, befo
 
 // finishRestore is what every restore route does once the password is proven and
 // parsed names a staged, validated zip: restore it, remove the staging file,
-// destroy this session and answer. The caller hands over parsed.StagingPath.
+// renew this session and answer. The caller hands over parsed.StagingPath.
 func (a *api) finishRestore(w http.ResponseWriter, r *http.Request, parsed backup.ParsedUpload, note restoreNote) {
 	// The caller handed this function sole ownership of parsed.StagingPath, so it
 	// must remove it once backup.Restore has read it, on success and failure
@@ -564,11 +564,12 @@ func (a *api) finishRestore(w http.ResponseWriter, r *http.Request, parsed backu
 	at := a.now()
 	restoreErr := backup.Restore(r.Context(), backup.RestoreParams{
 		DB: a.sqlDB, UploadsDir: a.uploadsDir, BackupDir: a.backupDir, Parsed: parsed, Now: at, Logger: a.log(r), Undo: note.undo,
+		KeepSession: a.sessionManager.Token(r.Context()),
 	})
 	if err := os.Remove(parsed.StagingPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 		a.log(r).Error("removing restore staging file after confirm", "error", err)
-		// Not a reason to report the restore as failed, like the session-destroy
-		// failure below.
+		// Not a reason to report the restore as failed, like the token renewal
+		// below.
 	}
 	if restoreErr != nil {
 		a.securityEvent(r, slog.LevelWarn, "restore_confirm_failed")
@@ -576,16 +577,12 @@ func (a *api) finishRestore(w http.ResponseWriter, r *http.Request, parsed backu
 		return
 	}
 
-	// backup.Restore's DeleteAllSessions (inside its transaction) clears every
-	// session row, including this request's. The store no longer re-creates a
-	// deleted row on commit (sessionStore.CommitCtx), but scs's LoadAndSave
-	// would still hand this browser a refreshed cookie unless the session is
-	// Destroyed (see logout.go): this clears it, so the route that logs everyone
-	// out leaves no stale cookie behind.
-	if err := a.sessionManager.Destroy(r.Context()); err != nil {
-		a.log(r).Error("destroying the confirming session after restore", "error", err)
-		// The restore already committed; this is a logout-hygiene failure, not a
-		// reason to report the restore as failed.
+	// The restore ended every other session and kept this one, whose login it did not
+	// touch (ADR-059). It goes on under a fresh token, as after a credential change
+	// (user.go): the old one stops working. The restore has already committed, so a
+	// renewal that fails is not a reason to report it as failed; it leaves the old token.
+	if err := a.sessionManager.RenewToken(r.Context()); err != nil {
+		a.log(r).Error("renewing the session token after a restore", "error", err)
 	}
 
 	a.securityEvent(r, slog.LevelWarn, "restore_confirmed")

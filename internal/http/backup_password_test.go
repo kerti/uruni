@@ -121,7 +121,7 @@ func TestRestoreConfirmAndDownloadGuessesShareOneBudget(t *testing.T) {
 }
 
 // undoFixture is a router whose fund was restored from its own earlier backup, so an
-// undo offer stands: the treasurer has signed in again, since a restore signs everyone out.
+// undo offer stands, on the session the restore renewed (ADR-059).
 type undoFixture struct {
 	t         *testing.T
 	h         http.Handler
@@ -139,19 +139,17 @@ func newUndoFixture(t *testing.T) *undoFixture {
 		t.Fatalf("PATCH /api/fund = %d %s", rec.Code, rec.Body.String())
 	}
 	inspected := postRestoreInspect(t, signedIn, zipBytes)
-	if rec := postRestoreConfirm(t, signedIn, decodeInspectToken(t, inspected), fixturePassword); rec.Code != http.StatusOK {
+	rec := postRestoreConfirm(t, signedIn, decodeInspectToken(t, inspected), fixturePassword)
+	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/restore/confirm = %d %s", rec.Code, rec.Body.String())
 	}
-	f.signIn()
+	f.adopt(rec)
 	return f
 }
 
-func (f *undoFixture) signIn() {
+// adopt goes on with the session that rec, a restore's or an undo's answer, renewed.
+func (f *undoFixture) adopt(rec *httptest.ResponseRecorder) {
 	f.t.Helper()
-	rec := loginWith(f.t, f.raw, "treasurer@example.org", fixturePassword, "198.51.100.77")
-	if rec.Code != http.StatusOK {
-		f.t.Fatalf("sign in after the restore = %d %s", rec.Code, rec.Body.String())
-	}
 	f.h = withSessionCookie{Handler: f.raw, token: sessionCookie(rec)}
 }
 
@@ -179,7 +177,7 @@ func (f *undoFixture) fundName() string {
 	return fund.Name
 }
 
-// The offer outlives the sign-out the restore caused, names the pre_restore dump the
+// The offer is there on the restorer's next read, with no new sign-in: it names the pre_restore dump the
 // restore wrote, and carries the restore's time in the wire's UTC whole-second form.
 func TestBackupsListCarriesTheUndoOfferAfterARestore(t *testing.T) {
 	t.Parallel()
@@ -215,7 +213,7 @@ func TestBackupsListHasNoUndoKeyWithoutARestore(t *testing.T) {
 }
 
 // The happy path: the password, then the data is the pre-restore data again, this
-// session is gone like after any restore, and the way back from the undo is offered.
+// session goes on under a new token, and the way back from the undo is offered.
 func TestUndoRestoreBringsTheDataBackAndOffersTheWayBack(t *testing.T) {
 	t.Parallel()
 	f := newUndoFixture(t)
@@ -232,9 +230,9 @@ func TestUndoRestoreBringsTheDataBackAndOffersTheWayBack(t *testing.T) {
 		t.Fatalf("POST /api/restore/undo = %d %s, want 200", rec.Code, rec.Body.String())
 	}
 	if rec := getBackups(t, f.h); rec.Code != http.StatusUnauthorized {
-		t.Errorf("GET /api/backups after the undo with the old cookie = %d, want 401: a restore signs everyone out", rec.Code)
+		t.Errorf("GET /api/backups after the undo with the old cookie = %d, want 401: the token was renewed", rec.Code)
 	}
-	f.signIn()
+	f.adopt(rec)
 	if got := f.fundName(); got != "Renamed after the backup" {
 		t.Errorf("fund after the undo = %q, want the name it had just before the restore", got)
 	}
@@ -243,10 +241,11 @@ func TestUndoRestoreBringsTheDataBackAndOffersTheWayBack(t *testing.T) {
 		t.Fatalf("offer after the undo = %+v (first %+v), want a fresh one: undoing an undo is just another restore", second, first)
 	}
 	// And that one works: round trip back to the restored data.
-	if rec := postUndo(t, f.h, second.Name, fixturePassword); rec.Code != http.StatusOK {
+	rec = postUndo(t, f.h, second.Name, fixturePassword)
+	if rec.Code != http.StatusOK {
 		t.Fatalf("second undo = %d %s", rec.Code, rec.Body.String())
 	}
-	f.signIn()
+	f.adopt(rec)
 	if got := f.fundName(); got == "Renamed after the backup" {
 		t.Errorf("fund after undoing the undo = %q, want the restored name", got)
 	}
@@ -269,10 +268,11 @@ func TestUndoRestoreRefusesANameThatIsNotTheCurrentOffer(t *testing.T) {
 		t.Fatalf("offer after refused names = %+v, want it untouched (%+v)", after, first)
 	}
 
-	if rec := postUndo(t, f.h, first.Name, fixturePassword); rec.Code != http.StatusOK {
+	rec := postUndo(t, f.h, first.Name, fixturePassword)
+	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/restore/undo = %d %s, want 200", rec.Code, rec.Body.String())
 	}
-	f.signIn()
+	f.adopt(rec)
 	undone, second := f.fundName(), f.list().Undo
 	assertAPIError(t, postUndo(t, f.h, first.Name, fixturePassword), http.StatusGone, "restore_undo_unavailable")
 	if got := f.fundName(); got != undone || got == restored {

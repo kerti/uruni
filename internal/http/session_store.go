@@ -122,8 +122,8 @@ func (s *sessionStore) FindCtx(ctx context.Context, token string) ([]byte, bool,
 // pure sliding-idle-timeout refresh (session.go's newSessionManager sets
 // IdleTimeout, which marks every loaded session Modified in scs's data.go), so
 // nearly every authenticated request commits. With an UPSERT, a request in
-// flight while another actor deleted the row (a restore's DeleteAllSessions,
-// the sign-out of other sessions on a password or email change) put it back at
+// flight while another actor deleted the row (the sign-out of other
+// sessions on a restore or a password or email change) put it back at
 // its end. An UPDATE that matches no row leaves it deleted, and is not an
 // error: the session was revoked, and the next request with the cookie is
 // simply a stranger. A token that was not loaded (login, register, RenewToken)

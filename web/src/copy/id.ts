@@ -325,7 +325,7 @@ export const copy = {
       cross_origin_request: 'Ada yang tidak beres saat mengirim data. Coba lagi.',
       request_too_large: 'Ada yang tidak beres saat mengirim data. Coba lagi.',
       // The session ended while she was in the app: it expired, or she was
-      // signed out from another device or by a restore.
+      // signed out from another device, by a login change or a restore there.
       unauthenticated: 'Sudah keluar otomatis. Masuk lagi untuk melanjutkan.',
       // The database's CHECK refused what the app's own checks let through: the
       // same sentence as invalid_argument, since to her it is the same thing.
@@ -1689,7 +1689,7 @@ export const copy = {
     // treasurer confirming this needs to know, not tucked into a tooltip.
     // "keluar otomatis" over "logout": CONTEXT.md has no term for it, and it is
     // what happens, in plain words.
-    warning: 'Memulihkan akan mengganti seluruh catatan kas dengan isi file ini. Semua orang yang sedang masuk akan keluar otomatis.',
+    warning: 'Memulihkan akan mengganti seluruh catatan kas dengan isi file ini. Perangkat lain yang sedang masuk akan keluar otomatis.',
     passwordLabel: 'Kata sandi akun di server ini',
     confirm: 'Pulihkan',
     confirming: 'Memulihkan…',

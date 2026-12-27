@@ -1,9 +1,9 @@
 // undo.go keeps the one offer ADR-057 section 7 describes: after a restore,
 // "Kembalikan data sebelumnya" restores the pre_restore dump that restore wrote
 // (or reused). The offer is a small JSON file in the backup directory, not a
-// database row and not part of any backup or change hash, so it survives the
-// sign-out a restore causes and a process restart, and a restore of any backup
-// can never carry or erase it.
+// database row and not part of any backup or change hash, so it survives a
+// new sign-in and a process restart, and a restore of any backup can never carry
+// or erase it.
 //
 // It holds only while the live fund's change hash still equals what the restore
 // loaded, so Undo never throws away work done after the restore. A read that finds

@@ -314,8 +314,8 @@ function BackupList({
 /**
  * Kembalikan data sebelumnya (ADR-057 section 7): present only while the last restore can still be
  * undone, which the server decides (the fund still equals what that restore loaded). The password
- * is the confirm. Like any restore it signs everyone out, so on success the page reloads to the
- * sign-in screen, as RestoreDialog does. An offer that no longer holds closes the dialog and goes to
+ * is the confirm. Like any restore it keeps this session and ends the others (ADR-059), so on success
+ * the page reloads on the new data, as RestoreDialog does. An offer that no longer holds closes the dialog and goes to
  * `onRefused`, so the card can say so and show what holds now (#1025).
  */
 function UndoRestore({ undo, onAsk, onRefused }: { undo: UndoOffer; onAsk: () => void; onRefused: (error: ApiError) => void }) {
@@ -349,7 +349,7 @@ function UndoRestore({ undo, onAsk, onRefused }: { undo: UndoOffer; onAsk: () =>
             onRefused(error)
             return
           }
-          // Every session is gone now, this one included: a full reload lands on the sign-in.
+          // Still signed in (ADR-059), but everything on screen is from before: reload it all.
           window.location.reload()
         }}
         onClose={() => setAsking(false)}
