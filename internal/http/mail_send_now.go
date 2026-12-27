@@ -65,6 +65,9 @@ func (a *api) sendMailNow(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, backupmail.ErrNoPassphrase):
 		writeAPIError(w, http.StatusConflict, "send_now_needs_passphrase", "Sending a backup needs a backup passphrase. Set one first.")
 		return
+	case errors.Is(err, backupmail.ErrSettingsUnreadable):
+		a.refuseOffsiteUnreadable(w, r, "no backup was mailed", err)
+		return
 	case errors.Is(err, backupmail.ErrNoBackup):
 		writeAPIError(w, http.StatusConflict, "send_now_no_backup", "There is no backup to send yet.")
 		return

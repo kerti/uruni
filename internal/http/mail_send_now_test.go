@@ -197,8 +197,8 @@ func TestSendNowFailureCarriesItsCodeAndIsRecorded(t *testing.T) {
 	}
 }
 
-// An unreadable settings file is the server's fault (500); an invalid one reads
-// as no passphrase, as putMail has it.
+// An unreadable settings file has a code of its own; an invalid one reads as no
+// passphrase, as putMail has it.
 func TestSendNowWithAnUnusableSettingsFile(t *testing.T) {
 	t.Parallel()
 	f := newMailFixture(t, true)
@@ -217,7 +217,7 @@ func TestSendNowWithAnUnusableSettingsFile(t *testing.T) {
 	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	wantSendNowAnswer(t, f.sendNow(ofPassword), http.StatusInternalServerError, "internal_error", "an unreadable file")
+	wantSendNowAnswer(t, f.sendNow(ofPassword), http.StatusConflict, "offsite_settings_unreadable", "an unreadable file")
 	if n := f.mailRowCount(); n != 0 {
 		t.Errorf("%d rows recorded", n)
 	}

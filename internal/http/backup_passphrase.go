@@ -182,8 +182,7 @@ func (a *api) clearBackupPassphrase(w http.ResponseWriter, r *http.Request) {
 	defer a.offsiteMu.Unlock()
 	cur, state, err := a.loadOffsite()
 	if state == offsiteFileUnreadable {
-		a.log(r).Error("the off-site settings file cannot be read, so the passphrase was not cleared", "error", err)
-		writeAPIError(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
+		a.refuseOffsiteUnreadable(w, r, "the passphrase was not cleared", err)
 		return
 	}
 	if cur.HasDestination() {
