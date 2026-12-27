@@ -1652,7 +1652,6 @@ export const copy = {
       offsiteFailing: (time: string) => `Belum berhasil terkirim sejak ${time}.`,
       // The bucket's own list under that line, and restoring from it (ADR-053).
       offsiteListLoading: 'Mengambil daftar dari bucket…',
-      offsiteListEmpty: 'Belum ada cadangan di bucket.',
       offsiteListFailed: 'Daftar cadangan di bucket belum bisa diambil.',
       // The passphrase step of the restore dialog: asked only when the stored passphrase did not
       // open a bucket backup (it may be locked under an older one), or a .age file was uploaded.

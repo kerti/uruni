@@ -29,7 +29,7 @@ export default function ErrorState({ error, onRetry, messages }: { error: ApiErr
   return (
     <div role="alert" className="flex flex-col items-start gap-2 text-attention-text">
       <p className="flex items-center gap-2">
-        <WarningCircle aria-hidden="true" />
+        <WarningCircle aria-hidden="true" className="shrink-0" />
         {text}
       </p>
       {/* Forest and full width (#313): retrying is the only way forward from
