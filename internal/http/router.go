@@ -155,8 +155,8 @@ func New(d Deps) http.Handler {
 		r.Use(noIndex)
 	}
 
-	r.Get("/healthz", healthz(d.Build, d.DBFileCheck, pingStore(q), lastDumpIn(backupDir), logger,
-		offsiteHealth(d.OffsiteDir, backupDir, d.Offsite)))
+	r.Get("/healthz", healthz(d.Build, d.DBFileCheck, pingStore(q), lastDumpIn(backupDir, now), logger,
+		offsiteHealth(d.OffsiteDir, backupDir, now, d.Offsite)))
 
 	// The third-party licence notices the binary carries (#521), public like
 	// the signed-out footer that links to it. Registered here so the SPA
@@ -291,11 +291,11 @@ func pingStore(q store.Querier) func(context.Context) error {
 }
 
 // lastDumpIn reads the newest dump's time from backupDir's file names: a
-// directory listing, no file opened.
-func lastDumpIn(backupDir string) func() (time.Time, bool) {
+// directory listing, no file opened. A dump dated later than now is not it (ADR-062).
+func lastDumpIn(backupDir string, now func() time.Time) func() (time.Time, bool) {
 	return func() (time.Time, bool) {
 		dumps, err := backup.ListDumps(backupDir)
-		if err != nil || len(dumps) == 0 {
+		if dumps = backup.DatedBy(dumps, now()); err != nil || len(dumps) == 0 {
 			return time.Time{}, false
 		}
 		return dumps[0].When, true
@@ -308,7 +308,7 @@ func lastDumpIn(backupDir string) func() (time.Time, bool) {
 // both out; an unusable one sets offsite to needs_attention instead. last_daily_dump_at is a directory listing, no file opened, and since ADR-056 it counts manual dumps too (daily and manual are what uploads, so equality with last_offsite_at still means the newest dump is off-site);
 // last_offsite_at is what the uploader last learned from the bucket, absent until
 // its first run has listed it.
-func offsiteHealth(settingsDir, backupDir string, runner OffsiteRunner) func(*health) {
+func offsiteHealth(settingsDir, backupDir string, now func() time.Time, runner OffsiteRunner) func(*health) {
 	return func(h *health) {
 		if settingsDir == "" {
 			return
@@ -321,7 +321,7 @@ func offsiteHealth(settingsDir, backupDir string, runner OffsiteRunner) func(*he
 		if !s.HasDestination() {
 			return
 		}
-		if when, ok := backup.NewestUploadableDump(backupDir); ok {
+		if when, ok := backup.NewestUploadableDump(backupDir, now()); ok {
 			at := wireTime(when)
 			h.LastDailyDumpAt = &at
 		}

@@ -103,8 +103,8 @@ type backupListResponse struct {
 	Items []backupListItem `json:"items"`
 	// OffsiteState is always present: not_set, set, failing or needs_attention.
 	OffsiteState string `json:"offsite_state"`
-	// LastBackupAt is the taken_at of the newest scheduled or manual dump, and absent
-	// when there is none. A pre-restore dump never counts.
+	// LastBackupAt is the taken_at of the newest scheduled or manual dump not dated later
+	// than now (ADR-062), and absent when there is none. A pre-restore dump never counts.
 	LastBackupAt string `json:"last_backup_at,omitempty"`
 	// Undo is Uruni's own field (ADR-057 section 7): present only while the last
 	// restore can still be undone.
@@ -142,9 +142,10 @@ func (a *api) listBackups(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out.Items = append(out.Items, item)
-		if out.LastBackupAt == "" && (d.Kind == backup.KindScheduled || d.Kind == backup.KindManual) {
-			out.LastBackupAt = item.TakenAt
-		}
+	}
+
+	if at, ok := backup.NewestUploadableDump(a.backupDir, a.now()); ok {
+		out.LastBackupAt = wireTime(at)
 	}
 
 	offer, ok, err := backup.CurrentUndo(r.Context(), a.sqlDB, a.uploadsDir, a.backupDir)

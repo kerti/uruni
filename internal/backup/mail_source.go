@@ -17,10 +17,8 @@ func NewestSendableDump(dir string, now time.Time) (dump DumpInfo, ok bool, err 
 	if err != nil {
 		return DumpInfo{}, false, err
 	}
-	for _, d := range local { // newest first
-		if !d.When.After(now) {
-			return d, true, nil
-		}
+	if dated := DatedBy(local, now); len(dated) > 0 { // newest first
+		return dated[0], true, nil
 	}
 	return DumpInfo{}, false, nil
 }

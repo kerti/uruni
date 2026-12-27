@@ -271,17 +271,17 @@ func TestHealthzOffsiteFieldsNeverChangeStatus(t *testing.T) {
 
 	// The newest dump is not off-site, the uploader is failing, and the store is down.
 	runner := &fakeRunner{status: backup.OffsiteStatus{Failure: &backup.OffsiteFailure{Category: "access_denied"}}}
-	code, got, _ := getHealthz(t, healthz(testBuild, nil, failing, nil, testLogger(), offsiteHealth(dir, backupDir, runner)))
+	code, got, _ := getHealthz(t, healthz(testBuild, nil, failing, nil, testLogger(), offsiteHealth(dir, backupDir, time.Now, runner)))
 	if code != http.StatusServiceUnavailable || got.Status != "error" || got.LastDailyDumpAt == nil || got.LastOffsiteAt != nil {
 		t.Errorf("GET /healthz = %d %+v, want 503 from the store alone, with the local instant and no off-site one", code, got)
 	}
-	code, got, _ = getHealthz(t, healthz(testBuild, nil, nil, nil, testLogger(), offsiteHealth(dir, backupDir, runner)))
+	code, got, _ = getHealthz(t, healthz(testBuild, nil, nil, nil, testLogger(), offsiteHealth(dir, backupDir, time.Now, runner)))
 	if code != http.StatusOK || got.Status != "ok" {
 		t.Errorf("GET /healthz with a failing uploader = %d %+v, want 200 ok", code, got)
 	}
 
 	// No uploader at all (a test, or a build without one) is just no off-site instant.
-	_, got, _ = getHealthz(t, healthz(testBuild, nil, nil, nil, testLogger(), offsiteHealth(dir, backupDir, nil)))
+	_, got, _ = getHealthz(t, healthz(testBuild, nil, nil, nil, testLogger(), offsiteHealth(dir, backupDir, time.Now, nil)))
 	if got.LastDailyDumpAt == nil || got.LastOffsiteAt != nil {
 		t.Errorf("with no runner: %+v", got)
 	}
@@ -290,7 +290,7 @@ func TestHealthzOffsiteFieldsNeverChangeStatus(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bad, offsite.SettingsFileName), []byte("not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, got, _ = getHealthz(t, healthz(testBuild, nil, nil, nil, testLogger(), offsiteHealth(bad, backupDir, runner)))
+	_, got, _ = getHealthz(t, healthz(testBuild, nil, nil, nil, testLogger(), offsiteHealth(bad, backupDir, time.Now, runner)))
 	if got.LastDailyDumpAt != nil || got.LastOffsiteAt != nil {
 		t.Errorf("with an invalid settings file: %+v", got)
 	}
