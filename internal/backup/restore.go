@@ -596,10 +596,24 @@ type RestoreParams struct {
 // that write, which no dump holds.
 var ErrDataChanged = errors.New("backup: the data changed while the restore was starting")
 
-// restoreHooks are the instants a test needs to reach inside a restore; nil in production.
+// RestoreLimit is how long an in-app restore's transaction may take, the wait for the
+// connection included (ADR-057 section 7, #1030). The pool has one connection (ADR-004),
+// so a restore that hangs holds up every other request. It is a stop for a hang, not a
+// speed target: the largest data file a backup may hold takes about 10 s on a fast
+// laptop, and a slower server must still get through it, since trying again would not help.
+const RestoreLimit = 60 * time.Second
+
+// ErrRestoreTooSlow is Restore's refusal when its transaction passed RestoreLimit.
+// Everything was rolled back.
+var ErrRestoreTooSlow = errors.New("backup: the restore took too long")
+
+// restoreHooks are the instants a test needs to reach inside a restore, and a shorter
+// limit; the zero value in production.
 type restoreHooks struct {
-	afterSafetyNet func() // the dump is written, the transaction is not open yet
-	afterCommit    func() // the rows are committed, the new undo record is not written yet
+	limit          time.Duration             // in place of RestoreLimit when set
+	afterRows      func(ctx context.Context) // the rows are replaced, nothing is committed yet
+	afterSafetyNet func()                    // the dump is written, the transaction is not open yet
+	afterCommit    func()                    // the rows are committed, the new undo record is not written yet
 }
 
 // liveGuard is what Restore asks of restoreCore beyond the restore itself. The zero
@@ -608,6 +622,11 @@ type liveGuard struct {
 	// want is the live document's bytes as the safety-net dump holds them; the rows
 	// must still read as these inside the transaction, or it is ErrDataChanged.
 	want []byte
+	// limit is how long the transaction may take, from just before it opens to its
+	// commit; past it everything rolls back with ErrRestoreTooSlow. Zero is no limit.
+	limit time.Duration
+	// afterRows is the test hook of the same name.
+	afterRows func(ctx context.Context)
 	// beforeCommit runs once everything is proven, right before COMMIT.
 	beforeCommit func()
 }
@@ -634,6 +653,8 @@ type liveGuard struct {
 // Another request can commit in that gap, so the transaction reads the live rows
 // again before it clears any (ADR-057 section 7, #1028) and refuses with ErrDataChanged,
 // or ErrUndoGone for an undo, when they are not what the dump holds.
+//
+// The transaction has RestoreLimit to finish, or it is ErrRestoreTooSlow.
 func Restore(ctx context.Context, p RestoreParams) error {
 	return restoreWith(ctx, p, restoreHooks{})
 }
@@ -650,7 +671,11 @@ func restoreWith(ctx context.Context, p RestoreParams, hooks restoreHooks) error
 	if hooks.afterSafetyNet != nil {
 		hooks.afterSafetyNet()
 	}
-	guard := liveGuard{want: plan.docBytes, beforeCommit: func() {
+	limit := RestoreLimit
+	if hooks.limit > 0 {
+		limit = hooks.limit
+	}
+	guard := liveGuard{want: plan.docBytes, limit: limit, afterRows: hooks.afterRows, beforeCommit: func() {
 		// The standing offer goes before the commit, not after (#1028): a crash between
 		// the commit and the new record would leave it, and when this restore loads the
 		// same data as the last one it would hold again and lead back past the edits
@@ -730,6 +755,21 @@ func restoreCore(ctx context.Context, sqlDB *sql.DB, uploadsDir string, parsed P
 		return nil, err
 	}
 
+	if guard.limit > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeoutCause(ctx, guard.limit, ErrRestoreTooSlow)
+		defer cancel()
+		defer func() {
+			// Past the limit a statement fails as cancelled, interrupted or on a finished
+			// transaction, whichever the driver saw first. A refusal that names its own
+			// reason keeps it.
+			if err != nil && errors.Is(context.Cause(ctx), ErrRestoreTooSlow) &&
+				!errors.Is(err, ErrDataChanged) && !errors.Is(err, ErrTotalsMismatch) {
+				err = fmt.Errorf("%w: %w", ErrRestoreTooSlow, err)
+			}
+		}()
+	}
+
 	tx, err := sqlDB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("backup: beginning the restore transaction: %w", err)
@@ -789,6 +829,9 @@ func restoreCore(ctx context.Context, sqlDB *sql.DB, uploadsDir string, parsed P
 	}
 	if err := insertDocument(ctx, tq, parsed.Document); err != nil {
 		return nil, err
+	}
+	if guard.afterRows != nil {
+		guard.afterRows(ctx)
 	}
 
 	for i, name := range immutableTriggers {

@@ -73,6 +73,7 @@
   "restore_format_too_old",
   "restore_invalid_file",
   "restore_passphrase_required",
+  "restore_too_slow",
   "restore_totals_mismatch",
   "restore_undo_unavailable",
   "restore_upload_expired",

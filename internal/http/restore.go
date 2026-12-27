@@ -601,6 +601,12 @@ func writeRestoreCommitError(w http.ResponseWriter, logger interface {
 			"The data changed while the restore was running, so nothing was restored. Start the restore again.")
 		return
 	}
+	if errors.Is(err, backup.ErrRestoreTooSlow) {
+		logger.Error("a restore passed its time limit and was rolled back", "limit", backup.RestoreLimit, "error", err)
+		writeAPIError(w, http.StatusConflict, "restore_too_slow",
+			"The restore took too long, so it was stopped and nothing was changed. Start it again.")
+		return
+	}
 	if errors.Is(err, backup.ErrUndoGone) {
 		writeAPIError(w, http.StatusGone, "restore_undo_unavailable",
 			"There is no restore to undo: the data has changed since the last restore.")

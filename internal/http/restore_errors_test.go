@@ -3,6 +3,7 @@ package http
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -354,9 +355,9 @@ func TestTheSweepLeavesATakenStageAlone(t *testing.T) {
 	})
 }
 
-// The refusals backup.Restore makes when the data moved under it (#1028), wrapped or not:
-// a restore can be started again, an undo's offer is gone.
-func TestARestoreRefusedForChangedDataHasItsOwnAnswer(t *testing.T) {
+// The refusals backup.Restore makes when the data moved under it (#1028) or its time ran
+// out (#1030), wrapped or not: a restore can be started again, an undo's offer is gone.
+func TestARefusedRestoreHasItsOwnAnswer(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
 		err    error
@@ -364,6 +365,7 @@ func TestARestoreRefusedForChangedDataHasItsOwnAnswer(t *testing.T) {
 		code   string
 	}{
 		{backup.ErrDataChanged, http.StatusConflict, "restore_data_changed"},
+		{fmt.Errorf("%w: %w", backup.ErrRestoreTooSlow, context.DeadlineExceeded), http.StatusConflict, "restore_too_slow"},
 		{fmt.Errorf("wrapped: %w", backup.ErrUndoGone), http.StatusGone, "restore_undo_unavailable"},
 	} {
 		rec := httptest.NewRecorder()
