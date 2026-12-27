@@ -518,7 +518,9 @@ func (a *api) confirmRestore(w http.ResponseWriter, r *http.Request) {
 		writeAPIError(w, http.StatusGone, "restore_upload_expired", "This upload has expired. Upload the backup again.")
 		return
 	}
-	a.finishRestore(w, r, parsed, restoreNote{from: from})
+	r, gone, done := outliveClient(r)
+	defer done()
+	a.finishRestore(w, r, gone, parsed, restoreNote{from: from})
 }
 
 // restoreNote is what finishRestore tells the alert about the restore it makes: where
@@ -554,8 +556,9 @@ func (a *api) alertRestore(r *http.Request, at time.Time, note restoreNote, befo
 
 // finishRestore is what every restore route does once the password is proven and
 // parsed names a staged, validated zip: restore it, remove the staging file,
-// renew this session and answer. The caller hands over parsed.StagingPath.
-func (a *api) finishRestore(w http.ResponseWriter, r *http.Request, parsed backup.ParsedUpload, note restoreNote) {
+// renew this session and answer. The caller hands over parsed.StagingPath, and an r that
+// outlives the client (outliveClient, ADR-061); gone says whether the client has left.
+func (a *api) finishRestore(w http.ResponseWriter, r *http.Request, gone func() bool, parsed backup.ParsedUpload, note restoreNote) {
 	// The caller handed this function sole ownership of parsed.StagingPath, so it
 	// must remove it once backup.Restore has read it, on success and failure
 	// alike: nothing could still confirm with this token.
@@ -581,7 +584,11 @@ func (a *api) finishRestore(w http.ResponseWriter, r *http.Request, parsed backu
 	// touch (ADR-059). It goes on under a fresh token, as after a credential change
 	// (user.go): the old one stops working. The restore has already committed, so a
 	// renewal that fails is not a reason to report it as failed; it leaves the old token.
-	if err := a.sessionManager.RenewToken(r.Context()); err != nil {
+	// A client that has left can never receive the new one, so it keeps the old, and is
+	// still signed in when it comes back.
+	if gone() {
+		a.log(r).Info("a restore finished after its client had left")
+	} else if err := a.sessionManager.RenewToken(r.Context()); err != nil {
 		a.log(r).Error("renewing the session token after a restore", "error", err)
 	}
 

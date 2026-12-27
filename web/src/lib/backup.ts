@@ -145,7 +145,9 @@ export async function downloadStoredBackup(name: string, password: string): Prom
  * current password. `name` is the offer's: one that no longer holds is a 410
  * `restore_undo_unavailable` and changes nothing, so a stale screen cannot undo the undo (#1025).
  * Like any restore, a success ends every other session and keeps this one (ADR-059).
+ * It runs to its end even if the answer is lost (ADR-061), so that outcome is unknown, not a plain
+ * connection error.
  */
 export function undoRestore(name: string, password: string): Promise<void> {
-  return apiFetch<void>('/api/restore/undo', passwordRequest(password, name)).catch(plainConnectionError)
+  return apiFetch<void>('/api/restore/undo', passwordRequest(password, name))
 }

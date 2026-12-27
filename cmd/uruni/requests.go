@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/http"
 	"sync"
+
+	uruniHTTP "github.com/kerti/uruni/internal/http"
 )
 
 // requestTracker is what lets shutdown end the requests still running when the
@@ -14,7 +16,8 @@ import (
 //
 // It does two things to the server it is attached to. Every request context is
 // derived from one cancellable base (end cancels it), so a handler that honours
-// its context (the restore's transaction does: it rolls back) returns promptly.
+// its context returns promptly. A restore outlives its client but not this: the base
+// travels with the request (WithServerLife), so its transaction rolls back.
 // And every handler is counted in and out, so wait can say when none is left.
 type requestTracker struct {
 	ctx    context.Context
@@ -45,7 +48,7 @@ func (t *requestTracker) attach(srv *http.Server) {
 			return
 		}
 		defer t.active.Done()
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(uruniHTTP.WithServerLife(r.Context(), t.ctx)))
 	})
 	srv.BaseContext = func(net.Listener) context.Context { return t.ctx }
 }

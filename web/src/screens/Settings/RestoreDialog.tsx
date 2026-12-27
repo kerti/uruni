@@ -10,7 +10,7 @@ import { Label } from '@/components/ui/label'
 import { copy } from '@/copy/id'
 import { formatIsoDate } from '@/lib/dates'
 import { formatIDR } from '@/lib/money'
-import { ApiError, toApiError } from '@/lib/api'
+import { ApiError, WRITE_OUTCOME_UNKNOWN, toApiError } from '@/lib/api'
 import { confirmRestore, inspectOffsiteRestore, inspectRestoreUpload, inspectStoredRestore } from '@/lib/restore'
 import { useWrite } from '@/lib/useApi'
 import type { FundRestorePreview, RestorePreview } from '@/lib/restore'
@@ -64,6 +64,8 @@ const RestoreDialog = forwardRef<RestoreDialogHandle>(function RestoreDialog(_pr
   // runs: without this flag a wrong-password error from a cancelled attempt
   // would sit under the next preview's password field.
   const [confirmAttempted, setConfirmAttempted] = useState(false)
+  // The answer to a confirm was lost, so the restore may have finished without the app (ADR-061).
+  const unsure = useRef(false)
 
   const inspecting = inspectState.status === 'loading'
   const confirming = confirmState.status === 'loading'
@@ -118,6 +120,10 @@ const RestoreDialog = forwardRef<RestoreDialogHandle>(function RestoreDialog(_pr
 
   function handleClose() {
     if (confirming) return
+    if (unsure.current) {
+      window.location.reload()
+      return
+    }
     setOpen(false)
     setPassword('')
     setPassphrase('')
@@ -129,7 +135,10 @@ const RestoreDialog = forwardRef<RestoreDialogHandle>(function RestoreDialog(_pr
     if (!staged || password === '') return
     setConfirmAttempted(true)
     void runConfirm(async () => {
-      await confirmRestore(staged.token, password)
+      await confirmRestore(staged.token, password).catch((error: unknown) => {
+        if (error instanceof ApiError && error.code === WRITE_OUTCOME_UNKNOWN) unsure.current = true
+        throw error
+      })
       // This session goes on (ADR-059), but every record this SPA holds is from
       // before the restore: a full reload drops it all and comes back to this
       // page, where the undo button now is.
@@ -241,7 +250,9 @@ const RestoreDialog = forwardRef<RestoreDialogHandle>(function RestoreDialog(_pr
                 />
               </div>
 
-              {confirmAttempted && confirmState.status === 'error' && confirmState.error && <ErrorState error={confirmState.error} />}
+              {confirmAttempted && confirmState.status === 'error' && confirmState.error && (
+                <ErrorState error={confirmState.error} messages={{ [WRITE_OUTCOME_UNKNOWN]: confirmText.outcomeUnknown }} />
+              )}
 
               <DialogFooter className="mt-1">
                 <Button type="button" variant="outline" size="lg" disabled={confirming} onClick={handleClose}>
