@@ -145,6 +145,7 @@ func newUpFixture(t *testing.T) *upFixture {
 	}
 	f.u = NewUploader(UploaderConfig{
 		BackupDir: f.dir,
+		Prove:     acceptAnyDump,
 		Logger:    slog.New(slog.NewTextHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		LoadSettings: func() (offsite.Settings, error) {
 			f.mu.Lock()
@@ -184,6 +185,10 @@ func (f *upFixture) set(edit func(s *offsite.Settings)) {
 	defer f.mu.Unlock()
 	edit(&f.settings)
 }
+
+// acceptAnyDump is the Prove of fixtures whose dumps are hand-made bytes, not
+// zips: proof has its own tests (proof_test.go).
+func acceptAnyDump(string) error { return nil }
 
 // dump writes a local dump of the given kind and returns its file name. The bytes
 // are the name, so each dump's plaintext is its own.
@@ -884,7 +889,7 @@ func TestLogsCarryNoSecretFromARealClient(t *testing.T) {
 
 	f := newUpFixture(t)
 	f.u.cfg.NewStore = nil
-	f.u = NewUploader(UploaderConfig{BackupDir: f.dir, Logger: f.u.cfg.Logger, LoadSettings: f.u.cfg.LoadSettings})
+	f.u = NewUploader(UploaderConfig{BackupDir: f.dir, Logger: f.u.cfg.Logger, LoadSettings: f.u.cfg.LoadSettings, Prove: acceptAnyDump})
 	f.u.encrypt = cheapEncrypt
 	f.set(func(s *offsite.Settings) { s.Endpoint, s.PathStyle = srv.URL, true })
 	name := f.daily(1, "aaaaaaaaaaaa")
@@ -1838,4 +1843,47 @@ func writeLegacy(t *testing.T, f *upFixture, name string) string {
 		t.Fatal(err)
 	}
 	return name
+}
+
+// ADR-065: a dump that fails its proof is neither uploaded nor refreshed, and the
+// run goes on with the others.
+func TestADamagedDumpIsNeitherUploadedNorRefreshed(t *testing.T) {
+	t.Parallel()
+	now := jakartaTime(2026, 10, 20, 12, 0, 0)
+
+	t.Run("upload", func(t *testing.T) {
+		t.Parallel()
+		f := newUpFixture(t)
+		f.clockAt(now)
+		older := f.daily(2, "aaaaaaaaaaaa")
+		damaged := f.daily(3, "bbbbbbbbbbbb")
+		f.u.cfg.Prove = func(name string) error {
+			if name == damaged {
+				return ErrDumpDamaged
+			}
+			return nil
+		}
+		f.run()
+		if got, want := f.remote.putKeys(), []string{f.key(older, 1)}; !slices.Equal(got, want) {
+			t.Errorf("Put = %v, want only the sound dump %v", got, want)
+		}
+		if st := f.u.Status(); st.Failure != nil {
+			t.Errorf("status failure = %+v, want none: a skipped damaged dump is not a failed run", st.Failure)
+		}
+		f.noTemps()
+	})
+
+	t.Run("refresh", func(t *testing.T) {
+		t.Parallel()
+		f := newUpFixture(t)
+		f.clockAt(now)
+		newest := f.daily(3, "cccccccccccc")
+		f.inBucketAt(newest, 1, now.Add(-8*24*time.Hour))
+		f.u.cfg.Prove = func(string) error { return ErrDumpDamaged }
+		f.run()
+		if got := f.remote.putKeys(); len(got) != 0 {
+			t.Errorf("Put = %v, want nothing put over the bucket's copy", got)
+		}
+		f.noTemps()
+	})
 }

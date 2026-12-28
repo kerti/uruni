@@ -495,7 +495,8 @@ func writeManualIfChanged(ctx context.Context, sqlDB *sql.DB, uploadsDir, backup
 // writeKind is the two producers over the real database, with the prune after a write.
 func writeKind(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string, now time.Time, kind Kind, logger *slog.Logger) (dump DumpInfo, written bool, err error) {
 	check := func(ctx context.Context) error { return db.QuickCheck(ctx, sqlDB) }
-	dump, written, err = writeKindWith(ctx, readDocumentFrom(sqlDB), assembleZip, check, uploadsDir, backupDir, now, kind)
+	prove := func(name string) error { return proveDumpRecorded(backupDir, name, logger) }
+	dump, written, err = writeKindWith(ctx, readDocumentFrom(sqlDB), assembleZip, check, prove, uploadsDir, backupDir, now, kind)
 	if err != nil || !written {
 		return dump, written, err
 	}
@@ -506,7 +507,7 @@ func writeKind(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir string,
 // writeDailyIfNeededWith is writeDailyIfNeeded over an injectable document reader,
 // zip assembler and integrity check (nil skips the check).
 func writeDailyIfNeededWith(ctx context.Context, read documentReader, assemble zipAssembler, check func(context.Context) error, uploadsDir, backupDir string, now time.Time) (name string, written bool, err error) {
-	dump, written, err := writeKindWith(ctx, read, assemble, check, uploadsDir, backupDir, now, KindScheduled)
+	dump, written, err := writeKindWith(ctx, read, assemble, check, nil, uploadsDir, backupDir, now, KindScheduled)
 	return dump.Name, written, err
 }
 
@@ -543,7 +544,13 @@ func isChangeBaseline(k Kind) bool { return k == KindScheduled || k == KindManua
 // The DumpInfo is the dump written; with nothing written it is the newest scheduled or
 // manual dump when the fund is unchanged, and the zero value when the scheduled window
 // said no. (A press on a fund with no scheduled or manual dump always writes.)
-func writeKindWith(ctx context.Context, read documentReader, assemble zipAssembler, check func(context.Context) error, uploadsDir, backupDir string, now time.Time, kind Kind) (dump DumpInfo, written bool, err error) {
+//
+// Neither "nothing new" nor the window is taken on the name alone (ADR-065): prove
+// checks the dump that would decide it, and a dump it fails (moved aside as
+// damaged, or gone meanwhile) decides nothing, so this same call writes a fresh
+// one. nil prove skips the proof (tests over hand-made dump files).
+func writeKindWith(ctx context.Context, read documentReader, assemble zipAssembler, check func(context.Context) error, prove func(name string) error, uploadsDir, backupDir string, now time.Time, kind Kind) (dump DumpInfo, written bool, err error) {
+	sound := func(d DumpInfo) bool { return prove == nil || prove(d.Name) == nil }
 	dumps, err := ListDumps(backupDir)
 	if err != nil {
 		return DumpInfo{}, false, err
@@ -555,7 +562,7 @@ func writeKindWith(ctx context.Context, read documentReader, assemble zipAssembl
 		if isChangeBaseline(d.Kind) && !haveNewest {
 			newest, haveNewest = d, true
 		}
-		if kind == KindScheduled && d.Kind == KindScheduled && withinScheduledWindow(d.When, now) {
+		if kind == KindScheduled && d.Kind == KindScheduled && withinScheduledWindow(d.When, now) && sound(d) {
 			return DumpInfo{}, false, nil
 		}
 	}
@@ -566,7 +573,7 @@ func writeKindWith(ctx context.Context, read documentReader, assemble zipAssembl
 	if err != nil {
 		return DumpInfo{}, false, err
 	}
-	if haveNewest && shortHash(plan.hash) == newest.Hash {
+	if haveNewest && shortHash(plan.hash) == newest.Hash && sound(newest) {
 		return newest, false, nil
 	}
 	// Only a dump that will be written pays for the integrity check (#505), so it
@@ -612,7 +619,8 @@ func WritePreRestoreDump(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupD
 // holds, for Restore to compare with the live rows once its transaction is open. With
 // wantHash set, a fund whose recordsHash is no longer that is ErrUndoGone and nothing is written.
 func writePreRestorePlan(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupDir, wantHash string, now time.Time, logger *slog.Logger) (name string, plan dumpPlan, err error) {
-	name, plan, written, err := writePreRestoreWith(ctx, readDocumentFrom(sqlDB), assembleZip, uploadsDir, backupDir, wantHash, now)
+	prove := func(name string) error { return ProveDump(backupDir, name, logger) }
+	name, plan, written, err := writePreRestoreWith(ctx, readDocumentFrom(sqlDB), assembleZip, prove, uploadsDir, backupDir, wantHash, now)
 	if err != nil {
 		return "", dumpPlan{}, err
 	}
@@ -626,8 +634,11 @@ func writePreRestorePlan(ctx context.Context, sqlDB *sql.DB, uploadsDir, backupD
 // document reader and zip assembler: the newest
 // pre-restore dump when its hash and format match the live state, otherwise a
 // fresh one. Only the newest is compared: it is the one a retry would have
-// written, and the one that stays longest in its slots.
-func writePreRestoreWith(ctx context.Context, read documentReader, assemble zipAssembler, uploadsDir, backupDir, wantHash string, now time.Time) (name string, plan dumpPlan, written bool, err error) {
+// written, and the one that stays longest in its slots. It is reused only once
+// prove has read it in full (ADR-065): a damaged one is moved aside and a fresh
+// one written, so a restore never stands on a safety net its undo cannot load.
+// nil prove skips the proof.
+func writePreRestoreWith(ctx context.Context, read documentReader, assemble zipAssembler, prove func(name string) error, uploadsDir, backupDir, wantHash string, now time.Time) (name string, plan dumpPlan, written bool, err error) {
 	dumps, err := ListDumps(backupDir)
 	if err != nil {
 		return "", dumpPlan{}, false, err
@@ -649,7 +660,7 @@ func writePreRestoreWith(ctx context.Context, read documentReader, assemble zipA
 		if d.Kind != KindPreRestore {
 			continue
 		}
-		if d.Hash == shortHash(plan.hash) && d.FormatVersion == plan.doc.FormatVersion {
+		if d.Hash == shortHash(plan.hash) && d.FormatVersion == plan.doc.FormatVersion && (prove == nil || prove(d.Name) == nil) {
 			return d.Name, plan, false, nil
 		}
 		break
