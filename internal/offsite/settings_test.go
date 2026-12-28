@@ -502,3 +502,43 @@ func TestAFailedDirectorySyncAfterTheRenameLeavesTheNewFileAndSaysSo(t *testing.
 		t.Errorf("a failure before the rename was reported as not durable: %v", err)
 	}
 }
+
+// ADR-065 section 5: one kept copy. A second invalid file replaces the first copy,
+// SweepTemps leaves it, and the copy is 0600.
+func TestSetAsideKeepsOneCopy(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, SettingsFileName), []byte(content), 0o644); err != nil { //nolint:gosec // looser on purpose: SetAside must tighten it to 0600
+			t.Fatal(err)
+		}
+	}
+	write("first")
+	if _, err := SetAside(dir); err != nil {
+		t.Fatalf("SetAside() = %v", err)
+	}
+	write("second")
+	to, err := SetAside(dir)
+	if err != nil {
+		t.Fatalf("SetAside() again = %v", err)
+	}
+	SweepTemps(dir)
+	got, err := os.ReadFile(to) //nolint:gosec // the test's own temp dir
+	if err != nil || string(got) != "second" {
+		t.Errorf("kept copy = %q, %v; want the latest invalid file", got, err)
+	}
+	if info, err := os.Stat(to); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("kept copy mode = %v, %v; want 600", info, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, SettingsFileName)); err == nil {
+		t.Error("the settings file is still in place after SetAside")
+	}
+}
+
+func TestSetAsideWithNoFileMovesNothing(t *testing.T) {
+	t.Parallel()
+	if to, err := SetAside(t.TempDir()); err == nil || to != "" {
+		t.Errorf("SetAside() of nothing = %q, %v; want an error and no path", to, err)
+	}
+}

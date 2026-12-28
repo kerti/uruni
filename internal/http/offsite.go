@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -203,7 +204,7 @@ func (a *api) refuseOffsiteUnreadable(w http.ResponseWriter, r *http.Request, ou
 // readOffsiteForWrite loads the file for a save or remove. An unreadable file is
 // answered here (409, nothing written, nothing reset) and reported as not ok; an
 // invalid one is logged and comes back as the zero Settings, for the write to
-// replace.
+// replace once writeOffsite has moved it aside.
 func (a *api) readOffsiteForWrite(w http.ResponseWriter, r *http.Request) (offsite.Settings, bool) {
 	s, state, err := a.loadOffsite()
 	switch state {
@@ -211,7 +212,7 @@ func (a *api) readOffsiteForWrite(w http.ResponseWriter, r *http.Request) (offsi
 		a.refuseOffsiteUnreadable(w, r, "nothing was changed", err)
 		return offsite.Settings{}, false
 	case offsiteFileInvalid:
-		a.log(r).Warn("the off-site settings file is not valid, so this write replaces it", "error", err)
+		a.log(r).Warn("the off-site settings file is not valid, so this write moves it aside and replaces it", "error", err)
 	case offsiteFileOK:
 	}
 	return s, true
@@ -220,7 +221,23 @@ func (a *api) readOffsiteForWrite(w http.ResponseWriter, r *http.Request) (offsi
 // writeOffsite writes the settings. A directory fsync that failed after the rename
 // means the file is in place, so the write happened: it is logged and not
 // reported as a failure.
+//
+// An invalid file is moved aside first (ADR-065 section 5), checked here, at the
+// write, so a request refused earlier (a wrong password, a bad field) never moves
+// it. It may hold the only copy of the passphrase that opens the backups already
+// in the bucket. If it cannot be moved, nothing is written.
 func (a *api) writeOffsite(r *http.Request, s offsite.Settings) error {
+	if _, state, _ := a.loadOffsite(); state == offsiteFileInvalid {
+		to, err := offsite.SetAside(a.offsiteDir)
+		switch {
+		case to == "":
+			return err
+		case err != nil:
+			a.log(r).Warn("the invalid off-site settings file was moved aside, but not durably", "moved_to", filepath.Base(to), "error", err)
+		default:
+			a.log(r).Warn("moved the invalid off-site settings file aside", "moved_to", filepath.Base(to))
+		}
+	}
 	err := a.offsiteSave(a.offsiteDir, s)
 	if errors.Is(err, offsite.ErrNotDurable) {
 		a.log(r).Warn("the off-site settings were saved but the directory could not be synced", "error", err)
