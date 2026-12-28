@@ -172,6 +172,7 @@ func newFixture(t *testing.T, tweak func(*Config)) *fixture {
 		Mailer: f.mailer, Enabled: true, Queries: f.q, BackupDir: f.dir, SettingsDir: f.settings, SettingsLock: f.lock,
 		Catalog:            alerts.New(alerts.Config{Mailer: f.mailer, Enabled: true, Queries: f.q, BaseURL: "https://uruni.example.org", Logger: logger}),
 		MaxAttachmentBytes: 1 << 20, SendNowGap: 10 * time.Minute, Encrypt: plainCopy, Now: f.now, Logger: logger,
+		Prove: func(string) error { return nil }, // f.dump writes hand-made bytes, not zips
 	}
 	if tweak != nil {
 		tweak(&f.cfg)
@@ -588,6 +589,10 @@ func TestEachFailureIsRecordedByItsCode(t *testing.T) {
 		setup{"an error that is no SendError", "unknown", func(f *fixture) { f.mailer.fail = errors.New("boom") }},
 		setup{"encryption fails", CodeBackupUnprepared, func(f *fixture) {
 			f.cfg.Encrypt = func(context.Context, io.Writer, io.Reader, string) error { return errors.New("disk full") }
+			f.s = New(f.cfg)
+		}},
+		setup{"the dump is damaged", CodeBackupUnprepared, func(f *fixture) {
+			f.cfg.Prove = func(string) error { return backup.ErrDumpDamaged }
 			f.s = New(f.cfg)
 		}},
 		setup{"the dump cannot be read", CodeBackupUnprepared, func(f *fixture) {

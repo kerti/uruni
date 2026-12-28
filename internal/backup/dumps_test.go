@@ -340,10 +340,13 @@ func TestWriteDailyIfNeededSkipsWhenTodaysDumpAlreadyExists(t *testing.T) {
 	ctx := context.Background()
 
 	now := jakartaTime(2026, 9, 30, 8, 0, 0)
-	// A dump already exists for today, earlier, with a hash not matching the
-	// current fund: the "today already has one" check short-circuits before the
-	// hash is compared.
-	writeDumpFile(t, backupDir, BuildDumpName(jakartaTime(2026, 9, 30, 1, 0, 0), KindScheduled, FormatVersion, "0000000000000000"))
+	// A sound dump already exists for today, earlier, of a state the fund has
+	// since left: the window check short-circuits before the hash is compared.
+	// It is a real dump, since a hand-made file would fail its proof (ADR-065).
+	if _, err := WriteDump(ctx, sqlDB, uploadsDir, backupDir, KindScheduled, jakartaTime(2026, 9, 30, 1, 0, 0)); err != nil {
+		t.Fatalf("WriteDump() = %v", err)
+	}
+	addTransaction(t, sqlDB, 2500)
 
 	name, written, err := writeDailyIfNeeded(ctx, sqlDB, uploadsDir, backupDir, now, testDiscardLogger())
 	if err != nil {

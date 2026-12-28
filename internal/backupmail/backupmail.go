@@ -112,6 +112,11 @@ type Config struct {
 	// Now defaults to time.Now.
 	Now    func() time.Time
 	Logger *slog.Logger
+	// Prove reads a dump in full and checks it against its name before it is
+	// encrypted for mail (ADR-065); a damaged one is moved aside and never sent.
+	// nil is backup.ProveDump on BackupDir; tests over hand-made dump files pass
+	// one that accepts them.
+	Prove func(name string) error
 }
 
 // Sender mails backups. Run is its goroutine; AfterTick is what it hangs on the
@@ -158,6 +163,10 @@ func New(cfg Config) *Sender {
 	if cfg.LoadSettings == nil {
 		dir := cfg.SettingsDir
 		cfg.LoadSettings = func() (offsite.Settings, error) { return offsite.LoadSettings(dir) }
+	}
+	if cfg.Prove == nil {
+		dir, logger := cfg.BackupDir, cfg.Logger
+		cfg.Prove = func(name string) error { return backup.ProveDump(dir, name, logger) }
 	}
 	if cfg.SettingsLock == nil {
 		cfg.SettingsLock = offsite.NewSettingsLock()
@@ -463,6 +472,12 @@ func (s *Sender) prepare(ctx context.Context, set offsite.Settings, dump backup.
 	name, ok := backup.BuildRemoteName(dump.Name, set.KeyGeneration)
 	if !ok {
 		return unprepared(errors.New("no key generation to name the file with"))
+	}
+	// A damaged dump is never mailed (ADR-065). Prove has moved it aside and
+	// logged it; the user's last failure says the backup could not be prepared,
+	// and the next try finds the fresh dump the next scheduled pass writes.
+	if err := s.cfg.Prove(dump.Name); err != nil {
+		return unprepared(err)
 	}
 	//nolint:gosec // dump.Name came from ListDumps, which only returns names matching the dump pattern
 	src, err := os.Open(filepath.Join(s.cfg.BackupDir, dump.Name))

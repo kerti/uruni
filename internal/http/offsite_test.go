@@ -245,6 +245,7 @@ func newOffsiteFixtureOpts(t *testing.T, demo, mail bool, saveFile func(dir stri
 			Mailer: f.mailer, Enabled: true, Catalog: f.alerts, Queries: store.New(sqlDB), Logger: testLogger(),
 			BackupDir: f.backupDir, SettingsDir: f.dir, SettingsLock: lock,
 			MaxAttachmentBytes: 1 << 20, SendNowGap: 10 * time.Minute, Encrypt: cheapEncrypt,
+			Prove: func(string) error { return nil }, // the dumps here are hand-made bytes
 		}
 		f.sender = backupmail.New(f.senderCfg)
 		deps.BackupMail = fixtureSender{f}

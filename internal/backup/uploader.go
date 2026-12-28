@@ -102,6 +102,11 @@ type UploaderConfig struct {
 	// goroutine, outside the status lock, so a slow relay holds up the next run and
 	// nothing else.
 	Notify OffsiteNotifier
+	// Prove reads a dump in full and checks it against its name before it is
+	// uploaded or refreshed (ADR-065); a damaged one is moved aside and answered
+	// with ErrDumpDamaged. nil is ProveDump on BackupDir; tests over hand-made
+	// dump files pass one that accepts them.
+	Prove func(name string) error
 }
 
 // OffsiteNotifier is what the uploader needs of the alert mails (internal/alerts).
@@ -212,6 +217,10 @@ func NewUploader(cfg UploaderConfig) *Uploader {
 	if cfg.LoadSettings == nil {
 		dir := cfg.SettingsDir
 		cfg.LoadSettings = func() (offsite.Settings, error) { return offsite.LoadSettings(dir) }
+	}
+	if cfg.Prove == nil {
+		dir, logger := cfg.BackupDir, cfg.Logger
+		cfg.Prove = func(name string) error { return ProveDump(dir, name, logger) }
 	}
 	return &Uploader{cfg: cfg, wake: make(chan struct{}, 1), encrypt: offsite.Encrypt}
 }
@@ -633,6 +642,10 @@ func (u *Uploader) catchUp(ctx context.Context, listOnly bool) runResult {
 		case errors.Is(err, errDumpGone):
 			log.Debug("a dump was pruned before it could be uploaded, skipping it", "name", d.Name)
 			continue
+		case errors.Is(err, ErrDumpDamaged):
+			// Moved aside and logged by Prove; never sent. The next scheduled pass
+			// writes a fresh dump of the same state, which this loop then sends.
+			continue
 		case err != nil:
 			return u.failCall(ctx, res, d.Name, "PutObject", started, err)
 		}
@@ -663,6 +676,8 @@ func (u *Uploader) catchUp(ctx context.Context, listOnly bool) runResult {
 				switch {
 				case errors.Is(err, errDumpGone):
 					log.Debug("a dump was pruned before it could be refreshed, skipping it", "name", newest.Name)
+				case errors.Is(err, ErrDumpDamaged):
+					// Never put over the bucket's good copy of the same name (ADR-065).
 				case err != nil:
 					return u.failCall(ctx, res, newest.Name, "PutObject", started, err)
 				default:
@@ -733,6 +748,12 @@ var errDumpGone = errors.New("backup: dump no longer on disk")
 // it writes, and PUTs it. The temp file is removed on every path; a crash leaves
 // it under tempPrefix, which the boot sweep clears. It returns the object's size.
 func (u *Uploader) upload(ctx context.Context, store offsite.Store, passphrase, dumpName, key string) (int64, error) {
+	if err := u.cfg.Prove(dumpName); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, errDumpGone
+		}
+		return 0, err
+	}
 	//nolint:gosec // dumpName came from ListDumps, which only returns names matching dumpNamePattern
 	src, err := os.Open(filepath.Join(u.cfg.BackupDir, dumpName))
 	if err != nil {

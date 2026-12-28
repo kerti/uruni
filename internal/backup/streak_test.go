@@ -111,7 +111,7 @@ func (f *streakFixture) restart() {
 	old := f.u
 	f.u = NewUploader(UploaderConfig{
 		BackupDir: f.dir, SettingsDir: f.sdir, Logger: old.cfg.Logger, Notify: f.notify, Now: old.cfg.Now,
-		LoadSettings: old.cfg.LoadSettings, NewStore: old.cfg.NewStore,
+		LoadSettings: old.cfg.LoadSettings, NewStore: old.cfg.NewStore, Prove: acceptAnyDump,
 	})
 	f.u.encrypt = cheapEncrypt
 }
