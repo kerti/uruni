@@ -1,6 +1,6 @@
 # ADR-065 - A backup is proven before it is relied on, and a broken settings file is kept
 
-**Status:** Accepted · `draft` until [#1066](https://github.com/kerti/uruni/issues/1066) ships section 5 · sections 1 to 4 implemented by [#1063](https://github.com/kerti/uruni/issues/1063) · decided with the maintainer 2026-12-28, from the backup parity check between Uruni and Afloat (points 1 and 5), the wording checked against Afloat's code · the **reference text** for Uruni, Afloat and Balances, as [ADR-057](./057-one-backup-design-across-sibling-projects.md) is · adds a condition to [ADR-057](./057-one-backup-design-across-sibling-projects.md) section 3: "nothing new", the scheduled window and the reuse of an equal `pre_restore` backup now also need the backup proven sound · [ADR index](./README.md)
+**Status:** Accepted · implemented at M14 ([#1063](https://github.com/kerti/uruni/issues/1063) sections 1 to 4, [#1066](https://github.com/kerti/uruni/issues/1066) section 5) · change only by adding a superseding ADR · decided with the maintainer 2026-12-28, from the backup parity check between Uruni and Afloat (points 1 and 5), the wording checked against Afloat's code · the **reference text** for Uruni, Afloat and Balances, as [ADR-057](./057-one-backup-design-across-sibling-projects.md) is · adds a condition to [ADR-057](./057-one-backup-design-across-sibling-projects.md) section 3: "nothing new", the scheduled window and the reuse of an equal `pre_restore` backup now also need the backup proven sound · [ADR index](./README.md)
 
 ## Context
 

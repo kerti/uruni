@@ -458,9 +458,10 @@ func TestBackupPassphraseOnAnUnusableFile(t *testing.T) {
 		if got := f.stored(); got.Passphrase != ofPassphrase || got.KeyGeneration != 1 {
 			t.Errorf("stored = %+v", got)
 		}
-		if !strings.Contains(f.logs.String(), "is not valid, so this write replaces it") {
+		if !strings.Contains(f.logs.String(), "is not valid, so this write moves it aside and replaces it") {
 			t.Errorf("replacing an invalid file was not logged:\n%s", f.logs.String())
 		}
+		wantSetAside(t, f.dir, "{not json")
 	})
 
 	t.Run("unreadable", func(t *testing.T) {

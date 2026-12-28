@@ -334,6 +334,32 @@ func SweepTemps(dir string) {
 	}
 }
 
+// SetAsideName is where SetAside keeps an invalid settings file (ADR-065
+// section 5). One name, so there is only ever one copy: a later invalid file
+// replaces the earlier copy. It does not end in .tmp, so SweepTemps leaves it.
+const SetAsideName = SettingsFileName + ".invalid"
+
+// SetAside moves an invalid settings file out of the way before a save replaces
+// it (ADR-065 section 5): renamed to SetAsideName in the same directory, 0600,
+// the directory fsynced. The old file may hold the only copy of the passphrase
+// that opens the backups already in the bucket, so it is kept, not overwritten.
+// It returns the path it moved the file to. A failure means nothing moved, and
+// the caller must not save over the file.
+func SetAside(dir string) (string, error) {
+	from := filepath.Join(dir, SettingsFileName)
+	to := filepath.Join(dir, SetAsideName)
+	if err := os.Rename(from, to); err != nil {
+		return "", fmt.Errorf("offsite: moving the invalid settings file aside: %w", err)
+	}
+	if err := os.Chmod(to, fileMode); err != nil {
+		return to, fmt.Errorf("offsite: securing %s: %w", to, err)
+	}
+	if err := syncDirectory(dir); err != nil {
+		return to, fmt.Errorf("%w: after moving the invalid settings file aside: %w", ErrNotDurable, err)
+	}
+	return to, nil
+}
+
 // fileOps are the three steps of the atomic write whose order is the point;
 // a test swaps in a recorder.
 type fileOps struct {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -943,8 +944,17 @@ func TestOffsiteAnUnusableFileIsNeedsAttentionNeverABootFailure(t *testing.T) {
 				t.Errorf("the bucket was touched: %v", f.bucket.calls)
 			}
 
+			// A refused save moves nothing (ADR-065 section 5: the move is at the write).
+			if rec := f.do(http.MethodPost, "/api/offsite/remove", map[string]any{"current_password": "wrong password"}); rec.Code == http.StatusOK {
+				t.Fatalf("remove with a wrong password = %d, want a refusal", rec.Code)
+			}
+			if _, err := os.Stat(filepath.Join(f.dir, offsite.SetAsideName)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a refused write moved the file aside: %v", err)
+			}
+
 			// Saving is the way out: it asks the password and chooses a generation afresh.
 			f.save(nil)
+			wantSetAside(t, f.dir, content)
 			if got := f.do(http.MethodGet, "/api/offsite", nil); decodeInto[offsiteResponse](t, got).Status != "ready" {
 				t.Errorf("GET after saving over it = %s, want ready", got.Body.String())
 			}
@@ -969,6 +979,24 @@ func TestOffsiteRemoveClearsAnUnusableFile(t *testing.T) {
 	}
 	if got := decodeInto[offsiteResponse](t, f.do(http.MethodGet, "/api/offsite", nil)).Status; got != "off" {
 		t.Errorf("status after remove = %s, want off", got)
+	}
+	wantSetAside(t, f.dir, "garbage")
+}
+
+// wantSetAside checks the invalid file a write replaced was kept beside it
+// (ADR-065 section 5): its content as it was, readable by the owner only.
+func wantSetAside(t *testing.T, dir, content string) {
+	t.Helper()
+	path := filepath.Join(dir, offsite.SetAsideName)
+	got, err := os.ReadFile(path) //nolint:gosec // the fixture's own temp dir
+	if err != nil {
+		t.Fatalf("the invalid file was not kept: %v", err)
+	}
+	if string(got) != content {
+		t.Errorf("kept copy = %q, want the invalid file as it was, %q", got, content)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("kept copy mode = %v, %v; want 600", info, err)
 	}
 }
 
