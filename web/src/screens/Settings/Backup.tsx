@@ -26,6 +26,7 @@ import {
 } from '@/lib/offsite'
 import type { OffsiteBackup, OffsiteSettings, OffsiteStatus } from '@/lib/offsite'
 import { ApiError, WRITE_OUTCOME_UNKNOWN } from '@/lib/api'
+import { reloadWithNotice } from '@/lib/reloadNotice'
 import { useApi } from '@/lib/useApi'
 import BackupNow from '@/screens/Settings/BackupNow'
 import MailSettings from '@/screens/Settings/MailSettings'
@@ -322,6 +323,14 @@ function UndoRestore({ undo, onAsk, onRefused }: { undo: UndoOffer; onAsk: () =>
   const [asking, setAsking] = useState(false)
   // The answer was lost, so the undo may have finished without the app (ADR-061).
   const unsure = useRef(false)
+  // As in RestoreDialog: a lost answer after the treasurer left reloads with its notice (#1065).
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   return (
     <>
       <Button
@@ -348,7 +357,10 @@ function UndoRestore({ undo, onAsk, onRefused }: { undo: UndoOffer; onAsk: () =>
           try {
             await undoRestore(undo.name, password)
           } catch (error) {
-            if (error instanceof ApiError && error.code === WRITE_OUTCOME_UNKNOWN) unsure.current = true
+            if (error instanceof ApiError && error.code === WRITE_OUTCOME_UNKNOWN) {
+              if (!mounted.current) reloadWithNotice('undo_outcome_unknown')
+              unsure.current = true
+            }
             if (!(error instanceof ApiError) || error.code !== 'restore_undo_unavailable') throw error
             onRefused(error)
             return

@@ -102,7 +102,7 @@ function stubFetch(overrides: {
   offsiteBackups?: () => Response
   createBackup?: () => Response
   restoreInspectOffsite?: (init: RequestInit | undefined) => Response
-  undo?: () => Response
+  undo?: () => Response | Promise<Response>
   /** Every call to /api/backups/passphrase; the default is "not set" for a read and a failure for a write. */
   passphrase?: (method: string, body: Record<string, unknown> | null) => Response
 }) {
@@ -1122,6 +1122,31 @@ describe('Settings backup card - Kembalikan data sebelumnya', () => {
     expect(reloadMock).not.toHaveBeenCalled()
     await user.click(within(dialog).getAllByRole('button', { name: common.close })[0])
     expect(reloadMock).toHaveBeenCalled()
+  })
+
+  // #1065: the page was left before the undo's answer was lost.
+  it('reloads with a notice when the undo answer is lost after the card has gone', async () => {
+    let lose: () => void = () => {}
+    const fetchMock = stubFetch({
+      list: withUndo,
+      undo: () =>
+        new Promise<Response>((_, reject) => {
+          lose = () => reject(new TypeError('connection lost'))
+        }),
+    })
+    window.sessionStorage.clear()
+    const user = userEvent.setup()
+    const { unmount } = render(<Backup />)
+    await user.click(await screen.findByRole('button', { name: text.undoButton }))
+    const dialog = await screen.findByRole('dialog', { name: text.undoHeading })
+    await user.type(typedInto(dialog), 'correct-horse-battery')
+    await user.click(within(dialog).getByRole('button', { name: text.undoConfirm }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/restore/undo', expect.anything()))
+    unmount()
+    lose()
+
+    await waitFor(() => expect(reloadMock).toHaveBeenCalled())
+    expect(window.sessionStorage.getItem('uruni.reloadNotice')).toBe('undo_outcome_unknown')
   })
 
   it('says a wrong password in the dialog without reloading', async () => {
