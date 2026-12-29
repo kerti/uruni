@@ -69,7 +69,7 @@ func (r *fakeRunner) pressCount() int {
 // with off-site not set up (always, in the demo) it is the blank 200. It still needs a session.
 func TestOffsiteStatusIsNeverRefusedAndNeedsASession(t *testing.T) {
 	t.Parallel()
-	blank := `{"running":false,"pending":false,"button":null,"last_offsite_at":null,"failure":null}`
+	blank := `{"running":false,"pending":false}`
 	f := newOffsiteFixture(t, true)
 	rec := f.do(http.MethodGet, "/api/offsite/status", nil)
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != blank {
@@ -94,7 +94,7 @@ func TestOffsiteStatusIsBlankWhenNotSetUpWhateverTheUploaderRemembers(t *testing
 
 	rec := f.do(http.MethodGet, "/api/offsite/status", nil)
 
-	want := `{"running":false,"pending":false,"button":null,"last_offsite_at":null,"failure":null}`
+	want := `{"running":false,"pending":false}`
 	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != want {
 		t.Errorf("GET = %d %s\nwant %s", rec.Code, rec.Body.String(), want)
 	}
@@ -127,6 +127,14 @@ func TestOffsiteStatusReportsTheRunAndItsResult(t *testing.T) {
 		Button:  &backup.ButtonResult{Kind: backup.ResultUploadedFresh, At: pressed},
 		Failure: &backup.OffsiteFailure{Category: "cannot_connect", Since: since, At: pressed},
 	}
+	// The wire names, which the UI keys off: read while every field is known, since an
+	// unknown one is left out (#1067).
+	raw := f.do(http.MethodGet, "/api/offsite/status", nil).Body.String()
+	for _, key := range []string{`"running"`, `"pending"`, `"button"`, `"result"`, `"category"`, `"last_offsite_at"`, `"failure"`} {
+		if !strings.Contains(raw, key) {
+			t.Errorf("status body lacks %s: %s", key, raw)
+		}
+	}
 	got := get()
 	if !got.Running || !got.Pending {
 		t.Errorf("running/pending = %v/%v", got.Running, got.Pending)
@@ -145,13 +153,6 @@ func TestOffsiteStatusReportsTheRunAndItsResult(t *testing.T) {
 	f.runner.status = backup.OffsiteStatus{Button: &backup.ButtonResult{Kind: backup.ResultFailed, Category: "access_denied", At: pressed}}
 	if got := get(); got.Button == nil || got.Button.Result != "failed" || got.Button.Category != "access_denied" {
 		t.Errorf("failed button = %+v", got.Button)
-	}
-	// The wire names, which the UI keys off.
-	raw := f.do(http.MethodGet, "/api/offsite/status", nil).Body.String()
-	for _, key := range []string{`"running"`, `"pending"`, `"button"`, `"result"`, `"category"`, `"last_offsite_at"`, `"failure"`} {
-		if !strings.Contains(raw, key) {
-			t.Errorf("status body lacks %s: %s", key, raw)
-		}
 	}
 }
 

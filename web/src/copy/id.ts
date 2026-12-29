@@ -1510,6 +1510,7 @@ export const copy = {
         rowLabel: 'Frasa sandi',
         rowSet: 'Sudah diatur',
         rowNotSet: 'Belum diatur',
+        readFailed: 'Uruni belum bisa membaca apakah frasa sandi sudah diatur.',
         // Screen-reader-only verbs before the row's visible words (card-button pattern).
         setVerb: 'Atur',
         changeVerb: 'Ganti',
@@ -1538,6 +1539,7 @@ export const copy = {
       // off asks the current password (the ask* words, proposed with this slice); nothing else does.
       mail: {
         heading: 'Lewat email',
+        readFailed: 'Uruni belum bisa membaca pengaturan cadangan lewat email.',
         body: 'Dikirim ke alamat email akun ini.',
         alertsLabel: 'Kabari saya kalau cadangan bermasalah',
         alertsHint: 'Misalnya kalau cadangan di luar server gagal sehari penuh. Kabar pemulihan data selalu dikirim.',
@@ -1653,6 +1655,7 @@ export const copy = {
       // The bucket's own list under that line, and restoring from it (ADR-053).
       offsiteListLoading: 'Mengambil daftar dari bucket…',
       offsiteListFailed: 'Daftar cadangan di bucket belum bisa diambil.',
+      offsiteReadFailed: 'Uruni belum bisa membaca status cadangan di luar server.',
       // The passphrase step of the restore dialog: asked only when the stored passphrase did not
       // open a bucket backup (it may be locked under an older one), or a .age file was uploaded.
       passphraseLabel: 'Frasa sandi cadangan ini',

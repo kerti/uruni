@@ -45,14 +45,15 @@ type offsiteFailure struct {
 }
 
 // offsiteStatusResponse is GET /api/offsite/status's body. With off-site backups
-// not set up it is the blank state (nothing running, every pointer null), whatever
-// the uploader remembers of an earlier setup.
+// not set up it is the blank state (nothing running, every optional field absent),
+// whatever the uploader remembers of an earlier setup. An unknown field is left out,
+// never sent as null, as the list route and the mail settings do (#1067).
 type offsiteStatusResponse struct {
 	Running       bool                 `json:"running"`
 	Pending       bool                 `json:"pending"`
-	Button        *offsiteButtonResult `json:"button"`
-	LastOffsiteAt *string              `json:"last_offsite_at"` // wireTime (ADR-057)
-	Failure       *offsiteFailure      `json:"failure"`
+	Button        *offsiteButtonResult `json:"button,omitempty"`
+	LastOffsiteAt *string              `json:"last_offsite_at,omitempty"` // wireTime (ADR-057)
+	Failure       *offsiteFailure      `json:"failure,omitempty"`
 }
 
 // offsiteSettingsChanged tells the uploader the settings file was written. It runs

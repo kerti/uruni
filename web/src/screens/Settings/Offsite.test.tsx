@@ -43,7 +43,7 @@ const ready: OffsiteSettings = {
   secret_key_set: true,
 }
 
-const blank: OffsiteStatus = { running: false, pending: false, button: null, last_offsite_at: null, failure: null }
+const blank: OffsiteStatus = { running: false, pending: false }
 
 interface Call {
   method: string

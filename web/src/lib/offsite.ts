@@ -52,14 +52,14 @@ export interface OffsiteButtonResult {
 }
 
 /** GET /api/offsite/status. With nothing set up it is the blank state (all false
- * and null), which a set-up fund that has sent nothing yet also is: the caller
+ * fields absent), which a set-up fund that has sent nothing yet also is: the caller
  * knows which one it is from GET /api/offsite. */
 export interface OffsiteStatus {
   running: boolean
   pending: boolean
-  button: OffsiteButtonResult | null
-  last_offsite_at: string | null
-  failure: { category: string; since: string; at: string } | null
+  button?: OffsiteButtonResult
+  last_offsite_at?: string
+  failure?: { category: string; since: string; at: string }
 }
 
 /** How often the status is read while a press waits for its result, or a run is going. */

@@ -18,13 +18,26 @@ import { errorText, type ErrorMessages } from '@/lib/errorCopy'
  * Terracotta --attention, not --destructive: Design-System.md reserves
  * --destructive for destructive actions (delete), and a failed request is not
  * one. Same as OfflineBanner - no alarm over an ordinary failure.
+ *
+ * `sentence` is a read's own words for any failure of it (#1067): what could not be read, said
+ * the same whatever the code, so a failed read never looks like "not set up".
  */
-export default function ErrorState({ error, onRetry, messages }: { error: ApiError; onRetry?: () => void; messages?: ErrorMessages }) {
+export default function ErrorState({
+  error,
+  onRetry,
+  messages,
+  sentence,
+}: {
+  error: ApiError
+  onRetry?: () => void
+  messages?: ErrorMessages
+  sentence?: string
+}) {
   useEffect(() => {
     console.error('API error', error.code, error.message)
   }, [error])
 
-  const text = errorText(error, messages)
+  const text = sentence ?? errorText(error, messages)
 
   return (
     <div role="alert" className="flex flex-col items-start gap-2 text-attention-text">

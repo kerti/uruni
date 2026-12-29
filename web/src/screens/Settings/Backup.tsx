@@ -25,7 +25,7 @@ import {
   runCategoryText,
 } from '@/lib/offsite'
 import type { OffsiteBackup, OffsiteSettings, OffsiteStatus } from '@/lib/offsite'
-import { ApiError, WRITE_OUTCOME_UNKNOWN } from '@/lib/api'
+import { ApiError, toApiError, WRITE_OUTCOME_UNKNOWN } from '@/lib/api'
 import { reloadWithNotice } from '@/lib/reloadNotice'
 import { useApi } from '@/lib/useApi'
 import BackupNow from '@/screens/Settings/BackupNow'
@@ -169,6 +169,9 @@ function BackupList({
   const [lastBackupAt, setLastBackupAt] = useState<string | null | undefined>(undefined)
   const [settingsStatus, setSettingsStatus] = useState<OffsiteSettings['status']>('off')
   const [status, setStatus] = useState<OffsiteStatus | null>(null)
+  // A failed read of the off-site settings or status (#1067): said in the status lines' place, never as "off".
+  const [offsiteError, setOffsiteError] = useState<ApiError | null>(null)
+  const [offsiteRetry, setOffsiteRetry] = useState(0)
   const [localState, localRun] = useApi<StoredBackup[]>()
   const [bucketState, bucketRun] = useApi<OffsiteBackup[]>()
   // Bumped when a run ends: the server rows' locations may have changed with it.
@@ -193,6 +196,7 @@ function BackupList({
       try {
         const settings = await getOffsite()
         if (!alive) return
+        setOffsiteError(null)
         setSettingsStatus(settings.status)
         if (settings.status !== 'ready') {
           setStatus(null)
@@ -200,6 +204,7 @@ function BackupList({
         }
         const next = await getOffsiteStatus()
         if (!alive) return
+        setOffsiteError(null)
         setStatus(next)
         if (next.pending || next.running) {
           polled = true
@@ -212,10 +217,11 @@ function BackupList({
           polled = false
           if (runEnded && alive) setEnded((n) => n + 1)
         }
-      } catch {
+      } catch (err) {
         if (alive) {
           setSettingsStatus('off')
           setStatus(null)
+          setOffsiteError(toApiError(err))
         }
       }
     }
@@ -224,7 +230,7 @@ function BackupList({
       alive = false
       clearTimeout(timer)
     }
-  }, [bucketRun, refreshKey])
+  }, [bucketRun, refreshKey, offsiteRetry])
 
   const bucketRows = settingsStatus === 'ready' && bucketState.status === 'success' && bucketState.data ? bucketState.data : []
   const bucketLoading = settingsStatus === 'ready' && (bucketState.status === 'idle' || bucketState.status === 'loading')
@@ -249,6 +255,9 @@ function BackupList({
           <p className="text-sm text-attention-text">
             {text.offsiteFailing(formatOffsiteTime(status.failure.since))} {runCategoryText(status.failure.category)}
           </p>
+        )}
+        {offsiteError && (
+          <ErrorState error={offsiteError} sentence={text.offsiteReadFailed} onRetry={() => setOffsiteRetry((n) => n + 1)} />
         )}
         {bucketLoading && <p className="text-sm text-muted-foreground">{text.offsiteListLoading}</p>}
         {bucketError && (
