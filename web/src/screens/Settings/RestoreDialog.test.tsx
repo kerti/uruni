@@ -37,7 +37,7 @@ const stagedPreview = {
   },
 } satisfies RestoreInspectResult
 
-function stubFetch(overrides: { inspect?: () => Response; inspectStored?: () => Response; confirm?: () => Response }) {
+function stubFetch(overrides: { inspect?: () => Response; inspectStored?: () => Response; confirm?: () => Response | Promise<Response> }) {
   const fetchMock = vi.fn((input: RequestInfo | URL) => {
     const url = requestURL(input)
     if (url === '/api/restore/inspect') return Promise.resolve((overrides.inspect ?? (() => jsonResponse(stagedPreview)))())
@@ -140,6 +140,31 @@ describe('RestoreDialog', () => {
     expect(reloadMock).not.toHaveBeenCalled()
     await user.click(screen.getAllByRole('button', { name: common.close })[0])
     expect(reloadMock).toHaveBeenCalled()
+  })
+
+  // #1065: the treasurer left the dialog before the answer was lost. Nothing on screen can say it,
+  // so the page reloads at once and the notice rides over the reload.
+  it('reloads with a notice when the answer is lost after the dialog has gone', async () => {
+    let lose: () => void = () => {}
+    const fetchMock = stubFetch({
+      confirm: () =>
+        new Promise<Response>((_, reject) => {
+          lose = () => reject(new TypeError('connection lost'))
+        }),
+    })
+    window.sessionStorage.clear()
+    const user = userEvent.setup()
+    const { unmount } = render(<RestoreDialog />)
+
+    await chooseFile(fetchMock)
+    await user.type(await screen.findByLabelText(confirmText.passwordLabel), 'correct-horse-battery')
+    await user.click(screen.getByRole('button', { name: confirmText.confirm }))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/restore/confirm', expect.anything()))
+    unmount()
+    lose()
+
+    await waitFor(() => expect(reloadMock).toHaveBeenCalled())
+    expect(window.sessionStorage.getItem('uruni.reloadNotice')).toBe('restore_outcome_unknown')
   })
 
   it('cancelling closes the dialog without confirming anything', async () => {

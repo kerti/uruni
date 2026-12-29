@@ -7,6 +7,7 @@ import Shell from '@/components/Shell'
 import { ToastProvider } from '@/components/toast/ToastProvider'
 import { useArrivalToast } from '@/components/toast/useArrivalToast'
 import type { ArrivalToast } from '@/components/toast/useArrivalToast'
+import { useReloadNotice } from '@/lib/reloadNotice'
 import Loading from '@/components/states/Loading'
 import ErrorState from '@/components/states/ErrorState'
 import Register from '@/screens/Register'
@@ -284,6 +285,7 @@ function AuthedGate({ onLoggedOut }: { onLoggedOut: () => void }) {
   }, [run])
 
   useArrivalToast(pickArrivalToast)
+  useReloadNotice()
 
   // The record form's onRecorded contract (RecordTransaction.tsx): fired once
   // after a successful POST /api/transactions. Home reads refetchKey to

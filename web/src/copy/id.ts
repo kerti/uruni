@@ -1699,6 +1699,12 @@ export const copy = {
     // the screen may be showing replaced data. Closing the dialog reloads the page.
     outcomeUnknown:
       'Koneksinya terputus sebelum Uruni sempat menjawab, jadi belum pasti datanya sudah berubah. Tutup ini untuk memuat ulang dan melihat datanya.',
+    // The same, when the treasurer had already left the dialog (#1065): the page reloads by itself and
+    // this toast follows it (lib/reloadNotice.ts). The restore may still be running, hence the minute.
+    outcomeUnknownLeft:
+      'Koneksinya terputus sebelum Uruni sempat menjawab, jadi belum pasti datanya sudah dipulihkan. Datanya sudah dimuat ulang. Kalau belum ada yang berubah, tunggu satu menit sebelum mencoba lagi.',
+    undoOutcomeUnknownLeft:
+      'Koneksinya terputus sebelum Uruni sempat menjawab, jadi belum pasti data sebelumnya sudah dikembalikan. Datanya sudah dimuat ulang. Kalau belum ada yang berubah, tunggu satu menit sebelum mencoba lagi.',
   },
   // Correcting a posted row's pos (ADR-033): the marker on a corrected row, and
   // the one-field dialog that does the correcting. The word is "pos"

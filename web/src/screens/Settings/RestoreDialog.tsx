@@ -1,5 +1,5 @@
 import { UploadSimple } from '@phosphor-icons/react'
-import { forwardRef, useImperativeHandle, useRef, useState, type FormEvent } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type FormEvent } from 'react'
 
 import RecordSummary from '@/components/RecordSummary'
 import ErrorState from '@/components/states/ErrorState'
@@ -12,6 +12,7 @@ import { formatIsoDate } from '@/lib/dates'
 import { formatIDR } from '@/lib/money'
 import { formatOffsiteTime } from '@/lib/offsite'
 import { ApiError, WRITE_OUTCOME_UNKNOWN, toApiError } from '@/lib/api'
+import { reloadWithNotice } from '@/lib/reloadNotice'
 import { confirmRestore, inspectOffsiteRestore, inspectRestoreUpload, inspectStoredRestore } from '@/lib/restore'
 import { useWrite } from '@/lib/useApi'
 import type { FundRestorePreview, RestorePreview } from '@/lib/restore'
@@ -67,6 +68,15 @@ const RestoreDialog = forwardRef<RestoreDialogHandle>(function RestoreDialog(_pr
   const [confirmAttempted, setConfirmAttempted] = useState(false)
   // The answer to a confirm was lost, so the restore may have finished without the app (ADR-061).
   const unsure = useRef(false)
+  // Whether the dialog is still on screen when an answer comes back. A lost answer after the
+  // treasurer left reloads at once, carrying its notice over the reload (#1065).
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   const inspecting = inspectState.status === 'loading'
   const confirming = confirmState.status === 'loading'
@@ -137,7 +147,10 @@ const RestoreDialog = forwardRef<RestoreDialogHandle>(function RestoreDialog(_pr
     setConfirmAttempted(true)
     void runConfirm(async () => {
       await confirmRestore(staged.token, password).catch((error: unknown) => {
-        if (error instanceof ApiError && error.code === WRITE_OUTCOME_UNKNOWN) unsure.current = true
+        if (error instanceof ApiError && error.code === WRITE_OUTCOME_UNKNOWN) {
+          if (!mounted.current) reloadWithNotice('restore_outcome_unknown')
+          unsure.current = true
+        }
         throw error
       })
       // This session goes on (ADR-059), but every record this SPA holds is from
