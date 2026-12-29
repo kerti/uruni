@@ -152,12 +152,10 @@ test.describe('off-site backups', () => {
 
     await dialog.getByLabel(copy.restoreConfirm.passwordLabel).fill(seedPassword)
     await dialog.getByRole('button', { name: copy.restoreConfirm.confirm, exact: true }).click()
-    await expect(page.getByRole('button', { name: copy.auth.login.submit })).toBeVisible()
+    // The restorer stays signed in (ADR-059): the page reloads on the card, which now offers the undo.
+    await expect(page.getByRole('button', { name: backups.undoButton, exact: true })).toBeVisible()
 
     // The restore wrote its safety net first, and the instance still works.
-    await logIn(page)
-    await page.goto('/')
-    await openSettingsPage(page, 'backup')
     await expect(
       cardButton(page, backups.rowVerb, backups.rowMeta([backups.kindPreRestore, backups.rowWhere.server])).first(),
     ).toBeVisible()
