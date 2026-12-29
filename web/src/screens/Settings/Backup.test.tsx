@@ -67,7 +67,7 @@ function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 }
 
-const blankStatus: OffsiteStatus = { running: false, pending: false, button: null, last_offsite_at: null, failure: null }
+const blankStatus: OffsiteStatus = { running: false, pending: false }
 
 /** GET /api/backups' wrapper (ADR-057): the rows, and the off-site word the card does not read. */
 const listBody = (items: StoredBackup[], undo?: UndoOffer): StoredBackupList => ({
@@ -1010,7 +1010,9 @@ describe('Settings backup card - Cadangkan sekarang', () => {
       expect(alert).toHaveTextContent(copy.settings.offsite.runCategories.not_found)
     })
 
-    it('falls back to the press answer when the status cannot be read, without an error on this card', async () => {
+    // The press's own line falls back to its answer; the off-site lines, which also read the status,
+    // say the read failed rather than vanish (#1067).
+    it('falls back to the press answer when the status cannot be read, the press itself raising no error', async () => {
       const fetchMock = stubFetch({
         offsite: ready,
         createBackup: () => jsonResponse(manualEntry, 201),
@@ -1025,7 +1027,9 @@ describe('Settings backup card - Cadangkan sekarang', () => {
       render(<Backup />)
       await press()
       expect(await screen.findByText(text.backupNowCreated)).toBeInTheDocument()
-      expect(screen.queryByRole('alert')).toBeNull()
+      const alerts = await screen.findAllByRole('alert')
+      expect(alerts).toHaveLength(1)
+      expect(alerts[0]).toHaveTextContent(text.offsiteReadFailed)
     })
   })
 })
@@ -1265,12 +1269,20 @@ describe('Settings backup card: the backup passphrase', () => {
     expect(await screen.findByRole('button', { name: `${pass.changeVerb} ${pass.rowLabel} ${pass.rowSet}` })).toBeInTheDocument()
   })
 
-  it('leaves the row out, without an error, when the read fails', async () => {
-    stubFetch({ passphrase: () => errorResponse() })
+  // #1067: a failed read never looks like "Belum diatur".
+  it("says the read failed in the row's place, and Coba lagi reads it again", async () => {
+    let fail = true
+    stubFetch({ passphrase: (method) => (fail || method !== 'GET' ? errorResponse() : jsonResponse({ set: true, key_generation: 1 })) })
+    const user = userEvent.setup()
     renderCard()
-    expect(await screen.findByText(text.lastBackupNone)).toBeInTheDocument()
-    expect(screen.queryByText(pass.rowLabel)).toBeNull()
-    expect(screen.queryByRole('alert')).toBeNull()
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(pass.readFailed)
+    expect(screen.queryByText(pass.rowNotSet)).toBeNull()
+
+    fail = false
+    await user.click(within(alert).getByRole('button', { name: copy.common.retry }))
+    expect(await screen.findByRole('button', { name: `${pass.changeVerb} ${pass.rowLabel} ${pass.rowSet}` })).toBeInTheDocument()
+    expect(screen.queryByText(pass.readFailed)).toBeNull()
   })
 
   it('sets one: the dialog, the mismatch check, the save and the row after', async () => {
@@ -1411,5 +1423,31 @@ describe('Settings backup card: the backup passphrase', () => {
     await user.click(await rowButton())
     dialog = await screen.findByRole('dialog', { name: pass.setTitle })
     expect(within(dialog).getByLabelText(pass.label)).toHaveValue('')
+  })
+})
+
+// #1067: a failed read of the off-site settings never looks like "not set up".
+describe('Settings backup card - a failed off-site read', () => {
+  it("says it in the status lines' place, and Coba lagi reads it again", async () => {
+    let fail = true
+    stubFetch({
+      offsite: () => (fail ? errorResponse() : jsonResponse({ status: 'ready' })),
+      offsiteStatus: () => jsonResponse({ running: false, pending: false, last_offsite_at: '2026-12-28T01:00:00Z' }),
+    })
+    const user = userEvent.setup()
+    render(<Backup />)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(text.offsiteReadFailed)
+
+    fail = false
+    await user.click(within(alert).getByRole('button', { name: copy.common.retry }))
+    expect(await screen.findByText(/^Di luar server: \d/)).toBeInTheDocument()
+    expect(screen.queryByText(text.offsiteReadFailed)).toBeNull()
+  })
+
+  it('says it too when the status read fails after the settings were read', async () => {
+    stubFetch({ offsite: () => jsonResponse({ status: 'ready' }), offsiteStatus: () => errorResponse() })
+    render(<Backup />)
+    expect(await screen.findByRole('alert')).toHaveTextContent(text.offsiteReadFailed)
   })
 })

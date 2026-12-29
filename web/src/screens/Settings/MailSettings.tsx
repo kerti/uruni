@@ -49,7 +49,15 @@ export default function MailSettings({ passphraseSet }: { passphraseSet: boolean
     void userRun(getUser)
   }, [userRun])
 
-  // A failed or pending read of who is signed in shows nothing: this card is about something else.
+  // A failed read says so in the block's place, with a retry (#1067): it must not look like an instance
+  // that sends no mail. A pending one shows nothing yet.
+  if (userState.status === 'error' && userState.error) {
+    return (
+      <div className="border-t border-border pt-3">
+        <ErrorState error={userState.error} sentence={text.readFailed} onRetry={() => void userRun(getUser)} />
+      </div>
+    )
+  }
   if (userState.status !== 'success' || !userState.data?.mail_enabled) return null
   return <MailBody passphraseSet={passphraseSet} />
 }

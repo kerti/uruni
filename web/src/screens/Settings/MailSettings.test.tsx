@@ -80,7 +80,7 @@ function stubServer(options: {
     if (path === '/api/backups') return Promise.resolve(jsonResponse({ items: [], offsite_state: 'not_set' }))
     if (path === '/api/offsite') return Promise.resolve(jsonResponse({ status: 'off' }))
     if (path === '/api/offsite/status') {
-      return Promise.resolve(jsonResponse({ running: false, pending: false, button: null, last_offsite_at: null, failure: null }))
+      return Promise.resolve(jsonResponse({ running: false, pending: false }))
     }
     throw new Error(`unexpected fetch to ${method} ${path}`)
   })
@@ -115,20 +115,34 @@ describe('the mail settings on the Cadangan card', () => {
     expect(calls.some((c) => c.path === '/api/user/mail')).toBe(false)
   })
 
-  it('shows nothing when who is signed in cannot be read', async () => {
+  // #1067: a failed read must not look like a server that sends no mail.
+  it('says it when who is signed in cannot be read, and Coba lagi reads it again', async () => {
+    let fail = true
     vi.stubGlobal(
       'fetch',
       vi.fn((input: RequestInfo | URL) => {
         const path = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-        if (path === '/api/user') return Promise.resolve(jsonResponse({ error: { code: 'internal_error', message: 'x' } }, 500))
+        if (path === '/api/user')
+          return Promise.resolve(
+            fail
+              ? jsonResponse({ error: { code: 'internal_error', message: 'x' } }, 500)
+              : jsonResponse({ id: 1, email: 'bendahara@example.org', created_at: 1, mail_enabled: false }),
+          )
         if (path === '/api/backups') return Promise.resolve(jsonResponse({ items: [], offsite_state: 'not_set' }))
         if (path === '/api/backups/passphrase') return Promise.resolve(jsonResponse({ set: true, key_generation: 1 }))
         if (path === '/api/offsite') return Promise.resolve(jsonResponse({ status: 'off' }))
         return Promise.resolve(jsonResponse({}))
       }),
     )
+    const user = userEvent.setup()
     renderCard()
-    await screen.findByText(copy.settings.backup.lastBackupNone)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(text.readFailed)
+    expect(screen.queryByText(text.heading)).toBeNull()
+
+    fail = false
+    await user.click(within(alert).getByRole('button', { name: copy.common.retry }))
+    await waitFor(() => expect(screen.queryByText(text.readFailed)).toBeNull())
     expect(screen.queryByText(text.heading)).toBeNull()
   })
 
