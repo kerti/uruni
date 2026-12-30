@@ -33,7 +33,7 @@ type undoRestoreRequest struct {
 	CurrentPassword string `json:"current_password"`
 }
 
-// undoRestore is POST /api/restore/undo. Order: the body, the password (one budget
+// undoRestore is POST /api/restore/undo. Order: the body, the password (one wait
 // with every other re-ask, confirmCurrentPassword), the session, then the offer. Asking the
 // password first means a caller without it learns nothing about whether an offer exists.
 //

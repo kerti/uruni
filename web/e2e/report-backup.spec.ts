@@ -4,7 +4,7 @@ import type { APIRequestContext, Locator, Page } from '@playwright/test'
 
 import { copy } from '../src/copy/id'
 import { formatPeriod } from '../src/lib/dates'
-import { expect, logIn, seedPassword, test } from './fixtures'
+import { expect, logIn, seedPassword, test, waitOutWrongPassword } from './fixtures'
 import { downloadFullBackup } from './backupDownload'
 import { cardButton } from './card'
 import { openSettingsPage, type SettingsSection } from './settingsNav'
@@ -323,6 +323,8 @@ test.describe('report and backup', () => {
     await dialog.getByRole('button', { name: confirmText.confirm, exact: true }).click()
 
     await expect(dialog.getByRole('alert')).toHaveText(copy.common.errors.wrong_current_password)
+    // The next test shares this server and types the right one.
+    await waitOutWrongPassword(page)
     // Still the same page and session: no reload, no login screen, and the
     // password field is there for another try.
     await expect(dialog.getByLabel(confirmText.passwordLabel)).toBeVisible()

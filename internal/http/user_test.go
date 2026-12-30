@@ -17,7 +17,7 @@ import (
 )
 
 // #386: the treasurer changes her own email and password. Hashing is stubbed
-// (as limitsRouter does) so the eleven-attempt lockout test costs no argon2id;
+// (as limitsRouter does) so the many-attempt wait tests cost no argon2id;
 // the real hash path is auth's own tests.
 
 const (
@@ -28,6 +28,7 @@ const (
 
 type userEnv struct {
 	r    http.Handler
+	clk  *fakeClock
 	db   *sql.DB
 	logs *bytes.Buffer
 	// a is the session making the change (the cookie it holds now: a change
@@ -53,7 +54,8 @@ func newUserEnvMail(t *testing.T, mailEnabled bool, opts ...auth.Option) *userEn
 	)}, opts...)...)
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
-	r := New(Deps{Assets: testAssets(), Build: testBuild, Ledger: ledger.New(sqlDB, ledger.WithClock(newFakeClock().now)), Queries: store.New(sqlDB), DB: sqlDB, Logger: logger, Auth: au, BaseURL: "", UploadsDir: t.TempDir(), BackupDir: t.TempDir(), MailEnabled: mailEnabled})
+	clk := newFakeClock()
+	r := New(Deps{Assets: testAssets(), Build: testBuild, Ledger: ledger.New(sqlDB, ledger.WithClock(clk.now)), Queries: store.New(sqlDB), DB: sqlDB, Logger: logger, Auth: au, BaseURL: "", UploadsDir: t.TempDir(), BackupDir: t.TempDir(), MailEnabled: mailEnabled})
 
 	reg := postRegister(t, r, userEmail, userPassword)
 	if reg.Code != http.StatusCreated {
@@ -63,7 +65,7 @@ func newUserEnvMail(t *testing.T, mailEnabled bool, opts ...auth.Option) *userEn
 	if login.Code != http.StatusOK {
 		t.Fatalf("second login = %d, want %d", login.Code, http.StatusOK)
 	}
-	e := &userEnv{r: r, db: sqlDB, logs: &logs, a: sessionCookie(reg), b: sessionCookie(login)}
+	e := &userEnv{r: r, clk: clk, db: sqlDB, logs: &logs, a: sessionCookie(reg), b: sessionCookie(login)}
 	if e.a == "" || e.b == "" || e.a == e.b {
 		t.Fatalf("want two distinct sessions, got %q and %q", e.a, e.b)
 	}
@@ -294,6 +296,7 @@ func TestAWrongCurrentPasswordChangesNothingAndHasItsOwnCode(t *testing.T) {
 	e := newUserEnv(t)
 
 	e.wantStatus(t, e.changeEmail(t, e.a, "new@example.org", "not-the-password"), http.StatusForbidden, "wrong_current_password")
+	e.clk.advance(passwordWaitMax)
 	e.wantStatus(t, e.changePassword(t, e.a, "a-brand-new-secret", "not-the-password"), http.StatusForbidden, "wrong_current_password")
 
 	if e.loginStatus(t, userEmail, userPassword) != http.StatusOK {
@@ -309,6 +312,7 @@ func TestWrongCurrentPasswordsCountTowardsOneLimitAcrossBothRoutes(t *testing.T)
 	e := newUserEnv(t)
 
 	for i := 0; i < loginRateLimitMaxAttempts; i++ {
+		e.clk.advance(passwordWaitMax)
 		var rec *httptest.ResponseRecorder
 		if i%2 == 0 {
 			rec = e.changeEmail(t, e.a, "new@example.org", "not-the-password")
@@ -323,25 +327,25 @@ func TestWrongCurrentPasswordsCountTowardsOneLimitAcrossBothRoutes(t *testing.T)
 	e.wantStatus(t, e.changePassword(t, e.a, "a-brand-new-secret", userPassword), http.StatusTooManyRequests, "too_many_requests")
 
 	if e.loginStatus(t, userEmail, userPassword) != http.StatusOK {
-		t.Error("the original password was changed while locked out")
+		t.Error("the original password was changed during the wait")
 	}
-	if !strings.Contains(e.logs.String(), "email_change_refused") || !strings.Contains(e.logs.String(), "reason=locked_out") {
-		t.Errorf("log lacks the locked-out security event:\n%s", e.logs.String())
+	if !strings.Contains(e.logs.String(), "email_change_refused") || !strings.Contains(e.logs.String(), "reason=waiting") {
+		t.Errorf("log lacks the waiting security event:\n%s", e.logs.String())
 	}
 }
 
-// The change budget is its own: filling it leaves login, which another
-// device uses, untouched.
-func TestTheUserLockoutDoesNotLockLoginOut(t *testing.T) {
+// The wait is not login's: it leaves login, which another device uses, untouched.
+func TestTheWaitDoesNotLockLoginOut(t *testing.T) {
 	t.Parallel()
 	e := newUserEnv(t)
 
 	for i := 0; i < loginRateLimitMaxAttempts; i++ {
+		e.clk.advance(passwordWaitMax)
 		e.wantStatus(t, e.changePassword(t, e.a, "a-brand-new-secret", "not-the-password"), http.StatusForbidden, "")
 	}
 	e.wantStatus(t, e.changePassword(t, e.a, "a-brand-new-secret", userPassword), http.StatusTooManyRequests, "")
 	if got := loginWith(t, e.r, userEmail, userPassword, userIP).Code; got != http.StatusOK {
-		t.Errorf("login from the locked-out address = %d, want %d", got, http.StatusOK)
+		t.Errorf("login from the waiting address = %d, want %d", got, http.StatusOK)
 	}
 }
 
@@ -349,13 +353,15 @@ func TestASuccessfulChangeClearsTheWrongGuesses(t *testing.T) {
 	t.Parallel()
 	e := newUserEnv(t)
 
-	for i := 0; i < loginRateLimitMaxAttempts-1; i++ {
+	for range 5 {
 		e.wantStatus(t, e.changePassword(t, e.a, "a-brand-new-secret", "not-the-password"), http.StatusForbidden, "")
+		e.clk.advance(passwordWaitMax)
 	}
 	e.wantStatus(t, e.changePassword(t, e.a, "a-brand-new-secret", userPassword), http.StatusNoContent, "")
-	for i := 0; i < loginRateLimitMaxAttempts; i++ {
-		e.wantStatus(t, e.changePassword(t, e.a, "another-new-secret", "not-the-password"), http.StatusForbidden, "")
-	}
+	// The next wrong one is the first again: over after the shortest wait.
+	e.wantStatus(t, e.changePassword(t, e.a, "another-new-secret", "not-the-password"), http.StatusForbidden, "")
+	e.clk.advance(passwordWaitFirst)
+	e.wantStatus(t, e.changePassword(t, e.a, "another-new-secret", "a-brand-new-secret"), http.StatusNoContent, "")
 }
 
 func TestAShortNewPasswordIsRefusedAndIsNoGuess(t *testing.T) {
@@ -369,8 +375,9 @@ func TestAShortNewPasswordIsRefusedAndIsNoGuess(t *testing.T) {
 	if got := decodeError(t, e.changePassword(t, e.a, "short", userPassword)); got.Field != "new_password" {
 		t.Errorf("short new password field = %q, want %q", got.Field, "new_password")
 	}
-	// None of those spent the budget, and none changed anything.
+	// None of those counted as a guess, and none changed anything.
 	e.wantStatus(t, e.changePassword(t, e.a, "a-brand-new-secret", "not-the-password"), http.StatusForbidden, "wrong_current_password")
+	e.clk.advance(passwordWaitMax)
 	if e.loginStatus(t, userEmail, userPassword) != http.StatusOK {
 		t.Error("a refused short password changed the login")
 	}
@@ -414,7 +421,9 @@ func TestCredentialChangesAreLoggedWithoutSecrets(t *testing.T) {
 	e := newUserEnv(t)
 
 	e.changeEmail(t, e.a, "secret.new@example.org", "not-the-password")
+	e.clk.advance(passwordWaitMax)
 	e.changePassword(t, e.a, "never-log-this-one", "not-the-password")
+	e.clk.advance(passwordWaitMax)
 	e.changeEmail(t, e.a, "secret.new@example.org", userPassword)
 	e.changePassword(t, e.a, "never-log-this-one", userPassword)
 

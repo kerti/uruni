@@ -90,6 +90,7 @@ Standing decisions that no ADR owns go in [`../Decisions.md`](../Decisions.md).
 | [063](./063-a-restore-needs-the-session-that-asked-for-it.md) | A restore needs the session that asked for it | implemented |
 | [064](./064-future-dated-backups-have-a-quota-of-their-own.md) | Future-dated backups have a quota of their own | implemented |
 | [065](./065-a-backup-is-proven-before-it-is-relied-on.md) | A backup is proven before it is relied on, and a broken settings file is kept | implemented |
+| [066](./066-a-wrong-current-password-costs-a-wait.md) | A wrong current password costs a wait, never a lockout | implemented |
 
 The **Stage** column is the record, and it is all this index says about implementation: `draft` means editable in place, `implemented` means superseding-ADR-only. *Which* slice put code behind a given ADR belongs in that ADR and in the PR that dropped its tag — restated here, this index becomes a changelog.
 

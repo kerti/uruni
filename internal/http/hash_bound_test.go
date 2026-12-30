@@ -341,20 +341,13 @@ func TestBusyHasherAnswers503ServerBusyAndIsNotCountedAsAnAttempt(t *testing.T) 
 	}
 	assertAPIError(t, postLoginRaw(r, "treasurer@example.org", "not-the-password", ip), http.StatusTooManyRequests, "too_many_requests")
 
-	for i := 0; i < loginRateLimitMaxAttempts; i++ {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/api/restore/confirm", bytes.NewReader([]byte(`{"token":"t","current_password":"not-the-password"}`)))
-		req.RemoteAddr = net.JoinHostPort(ip, "1234")
-		authed.ServeHTTP(rec, req)
-		if rec.Code != http.StatusForbidden {
-			t.Fatalf("restore confirm %d after the busy spell = %d, want %d (body: %s)", i+1, rec.Code, http.StatusForbidden, rec.Body.String())
-		}
-	}
+	// Nor did they start the wait after a wrong current password: this is the first
+	// try that is checked.
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/restore/confirm", bytes.NewReader([]byte(`{"token":"t","current_password":"not-the-password"}`)))
 	req.RemoteAddr = net.JoinHostPort(ip, "1234")
 	authed.ServeHTTP(rec, req)
-	assertAPIError(t, rec, http.StatusTooManyRequests, "too_many_requests")
+	assertAPIError(t, rec, http.StatusForbidden, "wrong_current_password")
 }
 
 // TestBusyHasherOnRegisterAnswers503AndIsNotCounted: a register that cannot get

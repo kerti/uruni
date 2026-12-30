@@ -504,8 +504,8 @@ type restoreConfirmRequest struct {
 // the live database's history in favour of a file's.
 //
 // The password check is confirmCurrentPassword, the one every re-ask shares (the
-// downloads, the undo, the off-site changes, the login changes): one rate-limit
-// budget, so this route cannot be used to brute-force the password through a
+// downloads, the undo, the off-site changes, the login changes): one wait after a
+// wrong one, so this route cannot be used to brute-force the password through a
 // different path, and a wrong or empty password is wrong_current_password.
 func (a *api) confirmRestore(w http.ResponseWriter, r *http.Request) {
 	var req restoreConfirmRequest

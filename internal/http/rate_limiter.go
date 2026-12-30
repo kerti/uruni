@@ -6,7 +6,7 @@ import (
 )
 
 // loginRateLimitMaxAttempts and loginRateLimitWindow are POST /api/login's
-// (and restore confirm's) fixed-window thresholds (ADR-007). Deliberately
+// fixed-window thresholds (ADR-007). Deliberately
 // plain, per Tech-Design.md's "rate-limit specifics" deferral: a fixed window
 // over an in-memory map, not a sliding window, token bucket or distributed
 // store, since there is one process and, today, one account.

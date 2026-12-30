@@ -236,11 +236,13 @@ func TestRestoreInspectRefusesATotalsMismatch(t *testing.T) {
 // so enough wrong guesses lock it before the password is looked at.
 func TestRestoreConfirmIsRateLimited(t *testing.T) {
 	t.Parallel()
-	r := testRouter(t)
+	clk := &shiftClock{}
+	r := authedRouterAt(t, testStoreDB(t), clk.now)
 	setUpFund(t, r)
 	token := decodeInspectToken(t, postRestoreInspect(t, r, downloadRealBackupZip(t, r)))
 
 	for i := 0; i < loginRateLimitMaxAttempts; i++ {
+		clk.advance(passwordWaitMax)
 		assertAPIError(t, postRestoreConfirm(t, r, token, "wrong-guess"), http.StatusForbidden, "wrong_current_password")
 	}
 	rec := postRestoreConfirm(t, r, token, fixturePassword)

@@ -64,7 +64,6 @@ func TestARestoreIsRefusedWhenItsSessionEndedWhileItWaited(t *testing.T) {
 
 			path, body := tc.ask(w, zip)
 			rec := w.post(context.Background(), path, body, func() {
-				w.accepted = nil // the other device's own password check
 				w.other = tc.other(w)
 			})
 			if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), `"unauthenticated"`) {

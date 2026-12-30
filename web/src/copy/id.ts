@@ -478,6 +478,11 @@ export const copy = {
       restore_undo_unavailable:
         'Data sudah berubah sejak pemulihan itu, jadi tidak ada yang dikembalikan. Untuk kembali, pakai cadangan berjenis Sebelum pemulihan di daftar.',
     },
+    // too_many_requests when the server says how long to wait: after a wrong current
+    // password (ADR-066), from 1 second to 5 minutes. Minutes are rounded up, so a try
+    // at the time it names is never too early.
+    tooManyRequestsWait: (seconds: number) =>
+      `Terlalu banyak percobaan. Coba lagi dalam ${seconds < 60 ? `${seconds} detik` : `${Math.ceil(seconds / 60)} menit`}, ya.`,
     // Shown for a code not in the map above.
     unknownError: 'Ada yang tidak beres. Coba lagi sebentar lagi.',
   },

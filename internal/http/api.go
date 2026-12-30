@@ -44,6 +44,10 @@ type api struct {
 	// it accumulates across requests for the life of the process.
 	loginLimiter *rateLimiter
 
+	// passwordWaits is the wait after a wrong current password (ADR-066), shared by
+	// every route that asks a signed-in user for it.
+	passwordWaits *passwordWaits
+
 	// registerLimiter is POST /api/register's, counted per client IP (#495).
 	// Separate from loginLimiter, whose key a success resets; a register success
 	// must not.

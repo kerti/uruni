@@ -1,12 +1,9 @@
 package http
 
 import (
-	"errors"
 	"log/slog"
 	"net/http"
-	"strconv"
 
-	"github.com/kerti/uruni/internal/auth"
 	"github.com/kerti/uruni/internal/store"
 )
 
@@ -15,15 +12,11 @@ import (
 // one login: "user" is the table and the SPA's AuthUser (CONTEXT.md keeps it
 // apart from an account, a place money sits, which is /api/accounts).
 //
-// Both writes ask for the CURRENT password and share their rate-limit keys, so
-// guessing it through email changes and through password changes spends one
-// budget. The budget is the login limiter's (restore confirm borrows it the
-// same way), under "user-ip:" and "user:" prefixes of its own so it neither
-// spends nor refills login's or restore's. Two keys, as login has two kinds: the
-// client network (10 an interval, escalating) and, per user, the looser flat
-// ceiling (50 an hour) that a guesser rotating addresses cannot walk around. The
-// caller already holds a session, so the threat is a stolen cookie guessing the
-// password on the way to taking the login over.
+// Both writes ask for the CURRENT password, and a wrong one starts the wait every
+// password re-ask shares (password_wait.go, ADR-066), so guessing through email
+// changes and through password changes gains nothing. The caller already holds a
+// session, so the threat is a stolen cookie guessing the password on the way to
+// taking the login over.
 //
 // Either write signs out every other session, keeps this one, and re-binds it to
 // the new credential (credentialFingerprint, session.go).
@@ -88,19 +81,16 @@ func (a *api) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// credentialChange is what the two writes share: the rate limit, the session
-// they keep, and the security events. change runs the auth call and returns the
-// updated row. On a failure this answers and returns false; on success it
+// credentialChange is what the two writes share: the wait after a wrong password,
+// the session they keep, and the security events. change runs the auth call and
+// returns the updated row. On a failure this answers and returns false; on success it
 // returns true and the caller writes the response, after the session has been
 // updated here (scs commits the session when the first byte is written).
 //
-// The attempt is reserved before the password is checked, as in login.go
-// (#495), so concurrent guesses are counted in flight. The reservation stands
-// for a wrong current password (a real guess) and is handed back for anything
-// that was not one: a malformed new email or short new password (refused before
-// the password is looked at), a busy hasher, a broken database. A success clears
-// the network key, as a restore confirm does, and not the per-user ceiling, as
-// login leaves its own.
+// A wrong current password starts or lengthens the wait every password re-ask shares
+// (password_wait.go). Anything that was not a guess does not: a malformed new email or
+// short new password (refused before the password is looked at), a busy hasher, a
+// broken database.
 //
 // On success the session is re-bound to the new credential and given a fresh
 // token. The old token's row is deleted by scs on renewal, and the other
@@ -120,28 +110,13 @@ func (a *api) credentialChange(w http.ResponseWriter, r *http.Request, what stri
 		return store.User{}, false
 	}
 
-	network := "user-ip:" + a.clientNetwork(r)
-	reservation, ok := a.loginLimiter.reserveRules(
-		keyRule{key: network, rule: a.loginLimiter.rule},
-		keyRule{key: userKey(userID), rule: limitRule{limit: loginIdentifierCeiling, window: loginIdentifierCeilingWindow}},
-	)
-	if !ok {
-		a.securityEvent(r, slog.LevelWarn, what+"_change_refused", "reason", "locked_out")
-		writeAPIError(w, http.StatusTooManyRequests, "too_many_requests", "Too many attempts. Try again later.")
+	var user store.User
+	if !a.tryCurrentPassword(w, r, what+"_change_refused", userID, func() (err error) {
+		user, err = change(userID, keep)
+		return err
+	}) {
 		return store.User{}, false
 	}
-
-	user, err := change(userID, keep)
-	if err != nil {
-		if errors.Is(err, auth.ErrWrongCurrentPassword) {
-			a.securityEvent(r, slog.LevelWarn, what+"_change_refused", "reason", "wrong_password")
-		} else {
-			reservation.release()
-		}
-		writeError(w, a.log(r), err)
-		return store.User{}, false
-	}
-	a.loginLimiter.reset(network)
 
 	// The change has committed; what follows is this session's bookkeeping, and
 	// its failure is not a reason to report the change as failed. Putting the new
@@ -153,10 +128,4 @@ func (a *api) credentialChange(w http.ResponseWriter, r *http.Request, what stri
 	}
 	a.securityEvent(r, slog.LevelInfo, what+"_changed")
 	return user, true
-}
-
-// userKey is the per-user ceiling's limiter key (user_id, not the email, which
-// this very request may change).
-func userKey(id int64) string {
-	return "user:" + strconv.FormatInt(id, 10)
 }

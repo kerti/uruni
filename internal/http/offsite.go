@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/kerti/uruni/internal/auth"
 	"github.com/kerti/uruni/internal/backup"
 	"github.com/kerti/uruni/internal/offsite"
 )
@@ -483,13 +482,10 @@ func (a *api) answerOffsiteUnreachable(w http.ResponseWriter, r *http.Request, e
 }
 
 // confirmCurrentPassword is the password re-ask every guarded off-site change, both
-// backup downloads, the undo and the restore confirm make, with the mechanics of the
-// two login changes (user.go credentialChange):
-// the same rate-limit keys, so guessing the password through email, password and
-// off-site changes spends one budget; the attempt reserved before the check, kept
-// for a wrong password and handed back for anything that was not a guess; the
-// network key cleared on success. It answers and returns false on any failure.
-// Unlike a login change it keeps every session as it is: nothing about the
+// backup downloads, the undo and the restore confirm make. A wrong one counts with
+// those of the two login changes (user.go credentialChange), so guessing through any
+// mix of routes meets one wait (password_wait.go). It answers and returns false on any
+// failure. Unlike a login change it keeps every session as it is: nothing about the
 // credential changed.
 func (a *api) confirmCurrentPassword(w http.ResponseWriter, r *http.Request, refusedEvent, password string) bool {
 	userID := a.sessionManager.GetInt64(r.Context(), sessionKeyUserID)
@@ -498,25 +494,7 @@ func (a *api) confirmCurrentPassword(w http.ResponseWriter, r *http.Request, ref
 		writeAPIError(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
 		return false
 	}
-	network := "user-ip:" + a.clientNetwork(r)
-	reservation, ok := a.loginLimiter.reserveRules(
-		keyRule{key: network, rule: a.loginLimiter.rule},
-		keyRule{key: userKey(userID), rule: limitRule{limit: loginIdentifierCeiling, window: loginIdentifierCeilingWindow}},
-	)
-	if !ok {
-		a.securityEvent(r, slog.LevelWarn, refusedEvent, "reason", "locked_out")
-		writeAPIError(w, http.StatusTooManyRequests, "too_many_requests", "Too many attempts. Try again later.")
-		return false
-	}
-	if err := a.auth.VerifyCurrentPassword(r.Context(), userID, password); err != nil {
-		if errors.Is(err, auth.ErrWrongCurrentPassword) {
-			a.securityEvent(r, slog.LevelWarn, refusedEvent, "reason", "wrong_password")
-		} else {
-			reservation.release()
-		}
-		writeError(w, a.log(r), err)
-		return false
-	}
-	a.loginLimiter.reset(network)
-	return true
+	return a.tryCurrentPassword(w, r, refusedEvent, userID, func() error {
+		return a.auth.VerifyCurrentPassword(r.Context(), userID, password)
+	})
 }

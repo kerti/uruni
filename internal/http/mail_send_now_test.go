@@ -99,9 +99,11 @@ func TestSendNowRefusesInOrder(t *testing.T) {
 func TestSendNowSharesThePasswordBudget(t *testing.T) {
 	t.Parallel()
 	f := newMailFixture(t, true)
+	f.holdWait = true
 	f.setPassphrase(ofPassphrase)
 	f.writeDump(time.Now().Add(-time.Hour), 10)
 	for i := 0; i < loginRateLimitMaxAttempts; i++ {
+		f.clk.advance(passwordWaitMax)
 		wantSendNowAnswer(t, f.sendNow("guess"), http.StatusForbidden, "wrong_current_password", "guess "+strconv.Itoa(i+1))
 	}
 	wantSendNowAnswer(t, f.sendNow(ofPassword), http.StatusTooManyRequests, "too_many_requests", "after the budget")

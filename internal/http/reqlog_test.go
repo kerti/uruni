@@ -28,6 +28,12 @@ const (
 // given level. Requests run one at a time, so the buffer needs no lock.
 func loggedRouter(t *testing.T, level slog.Level) (h http.Handler, logs *bytes.Buffer, backupDir string) {
 	t.Helper()
+	return loggedRouterAt(t, level, time.Now)
+}
+
+// loggedRouterAt is loggedRouter on the clock given.
+func loggedRouterAt(t *testing.T, level slog.Level, now func() time.Time) (h http.Handler, logs *bytes.Buffer, backupDir string) {
+	t.Helper()
 	logs = &bytes.Buffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: level}))
 	sqlDB := testStoreDB(t)
@@ -36,7 +42,7 @@ func loggedRouter(t *testing.T, level slog.Level) (h http.Handler, logs *bytes.B
 		func(p, encoded string) (bool, error) { return encoded == "stub:"+p, nil },
 	))
 	backupDir = t.TempDir()
-	r := New(Deps{Assets: testAssets(), Build: testBuild, Ledger: ledger.New(sqlDB), Queries: store.New(sqlDB), DB: sqlDB, Logger: logger, Auth: au, BaseURL: "https://kas.example.org", UploadsDir: t.TempDir(), BackupDir: backupDir})
+	r := New(Deps{Assets: testAssets(), Build: testBuild, Ledger: ledger.New(sqlDB, ledger.WithClock(now)), Queries: store.New(sqlDB), DB: sqlDB, Logger: logger, Auth: au, BaseURL: "https://kas.example.org", UploadsDir: t.TempDir(), BackupDir: backupDir})
 	reg := postRegister(t, r, logEmail, logPassword)
 	if reg.Code != http.StatusCreated {
 		t.Fatalf("fixture register = %d (body: %s)", reg.Code, reg.Body.String())
@@ -298,7 +304,8 @@ func TestBackupDownloadsAreLogged(t *testing.T) {
 
 func TestRestoreSecurityEvents(t *testing.T) {
 	t.Parallel()
-	h, logs, _ := loggedRouter(t, slog.LevelInfo)
+	clk := &shiftClock{}
+	h, logs, _ := loggedRouterAt(t, slog.LevelInfo, clk.now)
 	setUpFund(t, h)
 	zipBytes := downloadRealBackupZip(t, h)
 
@@ -315,6 +322,7 @@ func TestRestoreSecurityEvents(t *testing.T) {
 		t.Fatalf("wrong password confirm = %d", rec.Code)
 	}
 	wantEvent(t, logs, "restore_confirm_refused", "WARN", "reason=wrong_password")
+	clk.advance(passwordWaitMax)
 
 	logs.Reset()
 	if rec := postRestoreConfirm(t, h, token, logPassword); rec.Code != http.StatusOK {

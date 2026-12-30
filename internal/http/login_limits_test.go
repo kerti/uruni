@@ -388,12 +388,12 @@ func TestLogoutLeavesTheDeviceCookie(t *testing.T) {
 	wantLoginWith(t, r, limitsEmail, limitsPassword, home, http.StatusOK, device)
 }
 
-// TestRestoreConfirmIgnoresTheDeviceCookie: restore confirm is on the one re-ask
-// budget (the client network and the per-user ceiling); a device cookie neither
-// opens nor shortcuts it, so it buys no extra guesses.
+// TestRestoreConfirmIgnoresTheDeviceCookie: restore confirm meets the wait
+// every password re-ask shares; a device cookie neither opens nor shortcuts it, so it buys no extra guesses.
 func TestRestoreConfirmIgnoresTheDeviceCookie(t *testing.T) {
 	t.Parallel()
-	r := testRouter(t)
+	clk := &shiftClock{}
+	r := authedRouterAt(t, testStoreDB(t), clk.now)
 	setUpFund(t, r)
 	token := decodeInspectToken(t, postRestoreInspect(t, r, downloadRealBackupZip(t, r)))
 
@@ -402,6 +402,7 @@ func TestRestoreConfirmIgnoresTheDeviceCookie(t *testing.T) {
 		r.ServeHTTP(w, req)
 	})
 	for i := 0; i < loginRateLimitMaxAttempts; i++ {
+		clk.advance(passwordWaitMax)
 		assertAPIError(t, postRestoreConfirm(t, with, token, "wrong-guess"), http.StatusForbidden, "wrong_current_password")
 	}
 	assertAPIError(t, postRestoreConfirm(t, with, token, fixturePassword), http.StatusTooManyRequests, "too_many_requests")
@@ -630,25 +631,4 @@ func TestRegisterIPv6Slash64SharesALimit(t *testing.T) {
 	if got := post("2001:db8:0:2::1"); got != http.StatusBadRequest {
 		t.Errorf("register from another /64 = %d, want %d", got, http.StatusBadRequest)
 	}
-}
-
-// TestRestoreConfirmIPv6Slash64SharesALimit: restore confirm counts under the
-// same reduction.
-func TestRestoreConfirmIPv6Slash64SharesALimit(t *testing.T) {
-	t.Parallel()
-	r := testRouter(t)
-	setUpFund(t, r)
-	token := decodeInspectToken(t, postRestoreInspect(t, r, downloadRealBackupZip(t, r)))
-
-	from := func(ip string) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			req.RemoteAddr = net.JoinHostPort(ip, "1234")
-			r.ServeHTTP(w, req)
-		})
-	}
-	for i := 0; i < loginRateLimitMaxAttempts; i++ {
-		assertAPIError(t, postRestoreConfirm(t, from(fmt.Sprintf("2001:db8:0:1:%x::1", i+1)), token, "wrong-guess"), http.StatusForbidden, "wrong_current_password")
-	}
-	assertAPIError(t, postRestoreConfirm(t, from("2001:db8:0:1:ffff::1"), token, "wrong-guess"), http.StatusTooManyRequests, "too_many_requests")
-	assertAPIError(t, postRestoreConfirm(t, from("2001:db8:0:2::1"), token, "wrong-guess"), http.StatusForbidden, "wrong_current_password")
 }

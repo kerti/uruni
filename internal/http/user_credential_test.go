@@ -2,7 +2,6 @@ package http
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -238,35 +237,8 @@ func TestAStaleWriteBackOfTheRenewedSessionsOldTokenIsRefused(t *testing.T) {
 	}
 }
 
-func TestACeilingBoundsWrongCurrentPasswordsFromRotatingAddresses(t *testing.T) {
-	t.Parallel()
-	e := newUserEnv(t)
-
-	for i := 0; i < loginIdentifierCeiling; i++ {
-		ip := fmt.Sprintf("198.51.100.%d", i+1)
-		e.wantStatus(t, e.changePasswordFrom(t, ip, e.a, "a-brand-new-secret", "not-the-password"), http.StatusForbidden, "wrong_current_password")
-	}
-	e.wantStatus(t, e.changePasswordFrom(t, "203.0.113.200", e.a, "a-brand-new-secret", userPassword), http.StatusTooManyRequests, "too_many_requests")
-	if e.loginStatus(t, userEmail, userPassword) != http.StatusOK {
-		t.Error("the password was changed, or login was locked, by the ceiling")
-	}
-}
-
-// A success clears the network key and leaves the ceiling, as login does.
-func TestASuccessDoesNotClearTheCeiling(t *testing.T) {
-	t.Parallel()
-	e := newUserEnv(t)
-
-	for i := 0; i < loginIdentifierCeiling-1; i++ {
-		ip := fmt.Sprintf("198.51.100.%d", i+1)
-		e.wantStatus(t, e.changePasswordFrom(t, ip, e.a, "a-brand-new-secret", "not-the-password"), http.StatusForbidden, "")
-	}
-	e.wantStatus(t, e.changePasswordFrom(t, "203.0.113.201", e.a, "a-brand-new-secret", userPassword), http.StatusNoContent, "")
-	e.wantStatus(t, e.changePasswordFrom(t, "203.0.113.202", e.a, "another-new-secret", "a-brand-new-secret"), http.StatusTooManyRequests, "too_many_requests")
-}
-
-// A busy hasher is not a guess: any number of 503s leave the budget whole.
-func TestServerBusyOnAChangeReleasesTheReservation(t *testing.T) {
+// A busy hasher is not a guess: any number of 503s start no wait.
+func TestServerBusyOnAChangeStartsNoWait(t *testing.T) {
 	t.Parallel()
 	parked := make(chan struct{})
 	release := make(chan struct{})
@@ -303,11 +275,12 @@ func TestServerBusyOnAChangeReleasesTheReservation(t *testing.T) {
 	wg.Wait()
 
 	e.wantStatus(t, e.changeEmail(t, e.a, "new@example.org", "not-the-password"), http.StatusForbidden, "wrong_current_password")
+	e.clk.advance(passwordWaitMax)
 	e.wantStatus(t, e.changeEmail(t, e.a, "new@example.org", userPassword), http.StatusOK, "")
 }
 
 // A broken database is not a guess either.
-func TestADatabaseErrorOnAChangeReleasesTheReservation(t *testing.T) {
+func TestADatabaseErrorOnAChangeStartsNoWait(t *testing.T) {
 	t.Parallel()
 	e := newUserEnv(t)
 	if _, err := e.db.Exec(`CREATE TRIGGER refuse_user_update BEFORE UPDATE ON "user" BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
@@ -326,6 +299,7 @@ func TestADatabaseErrorOnAChangeReleasesTheReservation(t *testing.T) {
 		t.Fatalf("dropping the trigger: %v", err)
 	}
 	e.wantStatus(t, e.changeEmail(t, e.a, "new@example.org", "not-the-password"), http.StatusForbidden, "wrong_current_password")
+	e.clk.advance(passwordWaitMax)
 	e.wantStatus(t, e.changeEmail(t, e.a, "new@example.org", userPassword), http.StatusOK, "")
 }
 

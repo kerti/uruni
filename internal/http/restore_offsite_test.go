@@ -740,6 +740,7 @@ func TestRestoreFromTheBucketTokenIsTheStoredDumpsTokenAndConfirmNeedsThePasswor
 		t.Fatal("confirm accepted the off-site passphrase as the treasurer's password")
 	}
 	assertRestoreStagingFileExists(t, f.backupDir, true)
+	f.clk.advance(passwordWaitMax)
 	if ok := postRestoreConfirm(t, f.h, token, ofPassword); ok.Code != http.StatusOK {
 		t.Fatalf("confirm = %d %s", ok.Code, ok.Body.String())
 	}
