@@ -22,7 +22,7 @@ RUN npm run build
 # 2) Build the Go binary with the SPA embedded via embed.FS.
 #    CGO_ENABLED=0 requires the pure-Go SQLite driver (modernc.org/sqlite) so the
 #    final image can be static/distroless.
-FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
