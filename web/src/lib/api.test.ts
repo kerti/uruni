@@ -123,6 +123,28 @@ describe('apiFetch on a lost response', () => {
   })
 })
 
+describe('apiFetch on a refusal that names a wait', () => {
+  const refuse = (headers: Record<string, string>) =>
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValue(new Response(JSON.stringify({ error: { code: 'too_many_requests', message: 'x' } }), { status: 429, headers })),
+    )
+
+  it('carries the seconds of the Retry-After header', async () => {
+    refuse({ 'Retry-After': '32' })
+    const err = await caught(apiFetch('/api/backup', post))
+    expect(err.code).toBe('too_many_requests')
+    expect(err.retryAfterSeconds).toBe(32)
+  })
+
+  it.each([{}, { 'Retry-After': '0' }, { 'Retry-After': 'Wed, 30 Dec 2026 05:00:00 GMT' }])('knows no wait from %o', async (headers) => {
+    refuse(headers as Record<string, string>)
+    expect((await caught(apiFetch('/api/backup', post))).retryAfterSeconds).toBeUndefined()
+  })
+})
+
 describe('settleUncertainWrite', () => {
   let reload: ReturnType<typeof vi.fn<() => Promise<void>>>
   beforeEach(() => {

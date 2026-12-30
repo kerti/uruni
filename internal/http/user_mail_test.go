@@ -248,6 +248,7 @@ func TestMailPasswordIsAskedOnlyWhenBackupsByMailTurnsOn(t *testing.T) {
 func TestMailTurnOnSharesTheLoginChangeBudget(t *testing.T) {
 	t.Parallel()
 	f := newMailFixture(t, true)
+	f.holdWait = true
 	f.setPassphrase(ofPassphrase)
 	// A user already on daily, so the budget is spent on a turn-on after turning it off.
 	if rec := f.putMail(true, "daily", ofPassword); rec.Code != http.StatusOK {
@@ -257,6 +258,7 @@ func TestMailTurnOnSharesTheLoginChangeBudget(t *testing.T) {
 		t.Fatalf("setup: %d %s", rec.Code, rec.Body.String())
 	}
 	for i := 0; i < loginRateLimitMaxAttempts; i++ {
+		f.clk.advance(passwordWaitMax)
 		if rec := f.putMail(true, "daily", "guess"); rec.Code != http.StatusForbidden {
 			t.Fatalf("guess %d = %d, want 403", i+1, rec.Code)
 		}

@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 
 import { copy } from '../src/copy/id'
-import { expect, logIn, seedEmail, seedPassword, test } from './fixtures'
+import { expect, logIn, seedEmail, seedPassword, test, waitOutWrongPassword } from './fixtures'
 import { openSettingsPage } from './settingsNav'
 
 // The treasurer changes her own login from Pengaturan (#386): the password,
@@ -85,7 +85,9 @@ test.describe('user', () => {
       await expect(form.getByLabel(text.password.currentLabel, { exact: true })).toHaveValue('')
       await expect(form.getByLabel(text.password.newLabel, { exact: true })).toHaveValue(newPassword)
 
-      // The right one saves: the page says so and every password field empties.
+      // The right one saves once the wait is over: the page says so and every password field
+      // empties.
+      await waitOutWrongPassword(page)
       await form.getByLabel(text.password.currentLabel, { exact: true }).fill(seedPassword)
       await form.getByRole('button', { name: text.password.save }).click()
       await expect(page.getByText(text.password.success)).toBeVisible()

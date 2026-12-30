@@ -185,6 +185,7 @@ func New(d Deps) http.Handler {
 		auth:            d.Auth,
 		sessionManager:  sm,
 		loginLimiter:    loginLimiter,
+		passwordWaits:   newPasswordWaits(now),
 		registerLimiter: registerLimiter,
 		devices:         devices,
 		trustedProxies:  trustedProxies,

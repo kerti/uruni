@@ -168,11 +168,15 @@ func (b *fakeBucket) List(ctx context.Context, opts offsite.ListOptions) ([]offs
 }
 
 type offsiteFixture struct {
-	t      *testing.T
-	router http.Handler
-	cookie string
-	dir    string // the settings directory (not yet created)
-	bucket *fakeBucket
+	t   *testing.T
+	clk *shiftClock
+	// holdWait leaves the wait after a wrong password running, for a test about it.
+	// Otherwise do waits it out, so that a test can go on to the right password.
+	holdWait bool
+	router   http.Handler
+	cookie   string
+	dir      string // the settings directory (not yet created)
+	bucket   *fakeBucket
 	// store, when set, is the offsite.Store the client factory hands out instead of bucket.
 	store offsite.Store
 	built []offsite.Config // every config the client factory was asked for
@@ -210,13 +214,13 @@ func newMailFixture(t *testing.T, mail bool) *offsiteFixture {
 func newOffsiteFixtureOpts(t *testing.T, demo, mail bool, saveFile func(dir string, s offsite.Settings) error) *offsiteFixture {
 	t.Helper()
 	f := &offsiteFixture{
-		t: t, dir: filepath.Join(t.TempDir(), offsite.SettingsDirName), bucket: &fakeBucket{},
+		t: t, clk: &shiftClock{}, dir: filepath.Join(t.TempDir(), offsite.SettingsDirName), bucket: &fakeBucket{},
 		logs: &logBuffer{}, saveFile: saveFile, runner: &fakeRunner{}, presser: &fakePresser{}, backupDir: t.TempDir(),
 	}
 	sqlDB := testStoreDB(t)
 	f.db = sqlDB
 	deps := Deps{
-		Assets: testAssets(), Build: testBuild, Ledger: ledger.New(sqlDB), Queries: store.New(sqlDB), DB: sqlDB,
+		Assets: testAssets(), Build: testBuild, Ledger: ledger.New(sqlDB, ledger.WithClock(f.clk.now)), Queries: store.New(sqlDB), DB: sqlDB,
 		Logger: slog.New(slog.NewTextHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Auth: auth.New(sqlDB, auth.WithPasswordFuncs(
 			func(p string) (string, error) { return "stub:" + p, nil },
@@ -274,6 +278,9 @@ func (f *offsiteFixture) do(method, path string, body any) *httptest.ResponseRec
 	req.AddCookie(requestCookie("session", f.cookie))
 	rec := httptest.NewRecorder()
 	f.router.ServeHTTP(rec, req)
+	if !f.holdWait && rec.Code == http.StatusForbidden {
+		f.clk.advance(passwordWaitMax)
+	}
 	return rec
 }
 
@@ -898,17 +905,21 @@ func TestOffsiteRemoveAsksThePasswordAlways(t *testing.T) {
 func TestOffsitePasswordGuessesShareTheLoginChangeBudget(t *testing.T) {
 	t.Parallel()
 	f := newOffsiteFixture(t, false)
+	f.holdWait = true
 	f.save(nil)
-	var last *httptest.ResponseRecorder
-	for i := 0; i < loginRateLimitMaxAttempts+1; i++ {
-		last = f.do(http.MethodPost, "/api/offsite/remove", map[string]any{"current_password": "guess"})
+	for i := 0; i < loginRateLimitMaxAttempts; i++ {
+		f.clk.advance(passwordWaitMax)
+		if rec := f.do(http.MethodPost, "/api/offsite/remove", map[string]any{"current_password": "guess"}); rec.Code != http.StatusForbidden {
+			t.Fatalf("guess %d = %d, want 403", i+1, rec.Code)
+		}
 	}
-	if last.Code != http.StatusTooManyRequests {
-		t.Errorf("guess %d = %d, want 429 once the budget is spent", loginRateLimitMaxAttempts+1, last.Code)
-	}
-	// And the correct password is refused too while locked out.
+	// The right password is refused too until the wait is over.
 	if rec := f.do(http.MethodPost, "/api/offsite/remove", map[string]any{"current_password": ofPassword}); rec.Code != http.StatusTooManyRequests {
-		t.Errorf("right password while locked out = %d, want 429", rec.Code)
+		t.Errorf("right password during the wait = %d, want 429", rec.Code)
+	}
+	f.clk.advance(passwordWaitMax)
+	if rec := f.do(http.MethodPost, "/api/offsite/remove", map[string]any{"current_password": ofPassword}); rec.Code != http.StatusOK {
+		t.Errorf("right password after the wait = %d, want 200", rec.Code)
 	}
 }
 
@@ -1519,7 +1530,9 @@ func TestOffsiteWrongPasswordBudgetIsSharedWithTheLoginChanges(t *testing.T) {
 	t.Run("exhausted by off-site, then a password change is refused", func(t *testing.T) {
 		t.Parallel()
 		f := newOffsiteFixture(t, false)
+		f.holdWait = true
 		for i := 0; i < loginRateLimitMaxAttempts; i++ {
+			f.clk.advance(passwordWaitMax)
 			rec := f.do(http.MethodPost, "/api/offsite/remove", map[string]any{"current_password": "guess"})
 			if rec.Code != http.StatusForbidden {
 				t.Fatalf("guess %d = %d, want 403", i+1, rec.Code)
@@ -1533,8 +1546,10 @@ func TestOffsiteWrongPasswordBudgetIsSharedWithTheLoginChanges(t *testing.T) {
 	t.Run("exhausted by the password change, then off-site is refused", func(t *testing.T) {
 		t.Parallel()
 		f := newOffsiteFixture(t, false)
+		f.holdWait = true
 		f.ensurePassphrase()
 		for i := 0; i < loginRateLimitMaxAttempts; i++ {
+			f.clk.advance(passwordWaitMax)
 			rec := changePassword(f, "guess")
 			if rec.Code != http.StatusForbidden {
 				t.Fatalf("guess %d = %d, want 403", i+1, rec.Code)

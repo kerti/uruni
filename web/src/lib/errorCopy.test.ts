@@ -22,6 +22,25 @@ describe('errorText', () => {
   })
 })
 
+describe('errorText for too many tries', () => {
+  const after = (retryAfterSeconds?: number) => new ApiError('too_many_requests', '', false, { retryAfterSeconds })
+
+  it.each([
+    [1, 'Terlalu banyak percobaan. Coba lagi dalam 1 detik, ya.'],
+    [32, 'Terlalu banyak percobaan. Coba lagi dalam 32 detik, ya.'],
+    [60, 'Terlalu banyak percobaan. Coba lagi dalam 1 menit, ya.'],
+    [64, 'Terlalu banyak percobaan. Coba lagi dalam 2 menit, ya.'],
+    [300, 'Terlalu banyak percobaan. Coba lagi dalam 5 menit, ya.'],
+  ])('says how long a wait of %i seconds is', (seconds, sentence) => {
+    expect(errorText(after(seconds))).toBe(sentence)
+  })
+
+  it('keeps the general sentence when no wait is known, and a screen its own words', () => {
+    expect(errorText(after())).toBe(copy.common.errors.too_many_requests)
+    expect(errorText(after(32), { too_many_requests: 'x' })).toBe('x')
+  })
+})
+
 describe('hasCode', () => {
   it('matches an ApiError by code only', () => {
     expect(hasCode(new ApiError('not_found', ''), 'not_found')).toBe(true)

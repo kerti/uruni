@@ -276,7 +276,7 @@ func (a *api) createBackup(w http.ResponseWriter, r *http.Request) {
 }
 
 // downloadStoredBackup is POST /api/backups/{name}: after the current password (the
-// body's current_password, the same re-ask and budget as an off-site change), streams one written dump
+// body's current_password, the same re-ask and wait as an off-site change), streams one written dump
 // back byte for byte, from the file to the response through one small buffer
 // (#533), never read whole. name must be a filename backup.ListDumps returned,
 // never trusted as a bare path segment however chi routed it;

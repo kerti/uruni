@@ -277,7 +277,9 @@ func TestBackupPassphraseGuessesShareTheLoginChangeBudget(t *testing.T) {
 	t.Run("exhausted here, then a password change is refused", func(t *testing.T) {
 		t.Parallel()
 		f := newOffsiteFixture(t, false)
+		f.holdWait = true
 		for i := 0; i < loginRateLimitMaxAttempts; i++ {
+			f.clk.advance(passwordWaitMax)
 			if rec := f.putPassphrase(ofPassphrase, "guess"); rec.Code != http.StatusForbidden {
 				t.Fatalf("guess %d = %d, want 403", i+1, rec.Code)
 			}
@@ -298,7 +300,9 @@ func TestBackupPassphraseGuessesShareTheLoginChangeBudget(t *testing.T) {
 	t.Run("exhausted by guesses at the clear route", func(t *testing.T) {
 		t.Parallel()
 		f := newOffsiteFixture(t, false)
+		f.holdWait = true
 		for i := 0; i < loginRateLimitMaxAttempts; i++ {
+			f.clk.advance(passwordWaitMax)
 			if rec := f.clearPassphrase("guess"); rec.Code != http.StatusForbidden {
 				t.Fatalf("guess %d = %d, want 403", i+1, rec.Code)
 			}
@@ -311,7 +315,9 @@ func TestBackupPassphraseGuessesShareTheLoginChangeBudget(t *testing.T) {
 	t.Run("exhausted by the password change, then these are refused", func(t *testing.T) {
 		t.Parallel()
 		f := newOffsiteFixture(t, false)
+		f.holdWait = true
 		for i := 0; i < loginRateLimitMaxAttempts; i++ {
+			f.clk.advance(passwordWaitMax)
 			if rec := changePassword(f, "guess"); rec.Code != http.StatusForbidden {
 				t.Fatalf("guess %d = %d, want 403", i+1, rec.Code)
 			}

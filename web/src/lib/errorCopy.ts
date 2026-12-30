@@ -15,8 +15,12 @@ export type ErrorCode = keyof typeof copy.common.errors
 export type ErrorMessages = Partial<Record<string, string>>
 
 /** The Indonesian sentence for an error: the screen's own words for its code,
- * else the shared map's, else the warm generic one. */
+ * else the shared map's, else the warm generic one. Too many tries with a known
+ * wait (a wrong current password, ADR-066) says how long it is. */
 export function errorText(err: ApiError, messages?: ErrorMessages): string {
+  if (err.code === 'too_many_requests' && err.retryAfterSeconds !== undefined && !messages?.too_many_requests) {
+    return copy.common.tooManyRequestsWait(err.retryAfterSeconds)
+  }
   return messages?.[err.code] ?? shared[err.code] ?? copy.common.unknownError
 }
 

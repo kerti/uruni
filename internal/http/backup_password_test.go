@@ -23,10 +23,16 @@ import (
 // argon2id, and a real hash per sign-in is most of their cost.
 func stubbedAuthRouterWithDirs(t *testing.T) (h http.Handler, uploadsDir, backupDir string) {
 	t.Helper()
+	return stubbedAuthRouterAt(t, time.Now)
+}
+
+// stubbedAuthRouterAt is stubbedAuthRouterWithDirs on the clock given.
+func stubbedAuthRouterAt(t *testing.T, now func() time.Time) (h http.Handler, uploadsDir, backupDir string) {
+	t.Helper()
 	sqlDB := testStoreDB(t)
 	uploadsDir, backupDir = t.TempDir(), t.TempDir()
 	r := New(Deps{
-		Assets: testAssets(), Build: testBuild, Ledger: ledger.New(sqlDB), Queries: store.New(sqlDB), DB: sqlDB, Logger: testLogger(),
+		Assets: testAssets(), Build: testBuild, Ledger: ledger.New(sqlDB, ledger.WithClock(now)), Queries: store.New(sqlDB), DB: sqlDB, Logger: testLogger(),
 		Auth: auth.New(sqlDB, auth.WithPasswordFuncs(
 			func(p string) (string, error) { return "stub:" + p, nil },
 			func(p, encoded string) (bool, error) { return encoded == "stub:"+p, nil },
@@ -42,7 +48,8 @@ func stubbedAuthRouterWithDirs(t *testing.T) (h http.Handler, uploadsDir, backup
 
 func TestBothDownloadsAskThePassword(t *testing.T) {
 	t.Parallel()
-	r, _, backupDir := stubbedAuthRouterWithDirs(t)
+	clk := &shiftClock{}
+	r, _, backupDir := stubbedAuthRouterAt(t, clk.now)
 	setUpFund(t, r)
 	name := backup.BuildDumpName(time.Date(2026, 9, 30, 1, 0, 0, 0, time.UTC), backup.KindScheduled, backup.FormatVersion, "cccccccccccccccc")
 	writeTestDumpFile(t, backupDir, name, []byte("a stub zip"))
@@ -53,13 +60,15 @@ func TestBothDownloadsAskThePassword(t *testing.T) {
 		assertAPIError(t, rec, http.StatusBadRequest, "invalid_json")
 		// A body without the field is an empty password: wrong.
 		assertAPIError(t, postRaw(r, path, `{}`), http.StatusForbidden, "wrong_current_password")
+		clk.advance(passwordWaitMax)
 		// A wrong one.
 		wrong := postPasswordBody(t, r, path, "not-the-password")
 		assertAPIError(t, wrong, http.StatusForbidden, "wrong_current_password")
 		if ct := wrong.Header().Get("Content-Type"); strings.Contains(ct, "zip") || strings.Contains(wrong.Body.String(), "a stub zip") {
 			t.Errorf("%s with a wrong password answered %q %q, want no zip", path, ct, wrong.Body.String())
 		}
-		// The right one.
+		// The right one, once the wait is over.
+		clk.advance(passwordWaitMax)
 		if ok := postPasswordBody(t, r, path, fixturePassword); ok.Code != http.StatusOK || ok.Header().Get("Content-Type") != "application/zip" {
 			t.Errorf("%s with the right password = %d %q, want 200 application/zip", path, ok.Code, ok.Header().Get("Content-Type"))
 		}
@@ -76,11 +85,13 @@ func TestBothDownloadsAskThePassword(t *testing.T) {
 func TestDownloadPasswordGuessesShareTheReaskBudget(t *testing.T) {
 	t.Parallel()
 	f := newOffsiteFixture(t, false)
+	f.holdWait = true
 	f.save(nil)
 	name := backup.BuildDumpName(time.Date(2026, 9, 30, 1, 0, 0, 0, time.UTC), backup.KindScheduled, backup.FormatVersion, "cccccccccccccccc")
 	writeTestDumpFile(t, f.backupDir, name, []byte("a stub zip"))
 
 	for i := 0; i < loginRateLimitMaxAttempts; i++ {
+		f.clk.advance(passwordWaitMax)
 		path := "/api/backup"
 		if i%2 == 1 {
 			path = "/api/backups/" + name
@@ -99,11 +110,13 @@ func TestDownloadPasswordGuessesShareTheReaskBudget(t *testing.T) {
 // any mix, and the right password is then refused on all of them.
 func TestRestoreConfirmAndDownloadGuessesShareOneBudget(t *testing.T) {
 	t.Parallel()
-	r, _, _ := stubbedAuthRouterWithDirs(t)
+	clk := &shiftClock{}
+	r, _, _ := stubbedAuthRouterAt(t, clk.now)
 	setUpFund(t, r)
 	token := decodeInspectToken(t, postRestoreInspect(t, r, downloadRealBackupZip(t, r)))
 
 	for i := 0; i < loginRateLimitMaxAttempts; i++ {
+		clk.advance(passwordWaitMax)
 		var rec *httptest.ResponseRecorder
 		switch i % 3 {
 		case 0:

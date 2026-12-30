@@ -518,7 +518,8 @@ func TestRestoreInspectStagesOnDiskAndConfirmRemovesIt(t *testing.T) {
 // re-uploading.
 func TestRestoreConfirmWrongPasswordKeepsStagedFile(t *testing.T) {
 	t.Parallel()
-	r, backupDir := authedRouterWithBackupDir(t)
+	clk := &shiftClock{}
+	r, _, backupDir := stubbedAuthRouterAt(t, clk.now)
 	setUpFund(t, r)
 	zipBytes := downloadRealBackupZip(t, r)
 
@@ -530,8 +531,9 @@ func TestRestoreConfirmWrongPasswordKeepsStagedFile(t *testing.T) {
 	assertAPIError(t, wrongRec, http.StatusForbidden, "wrong_current_password")
 	assertRestoreStagingFileExists(t, backupDir, true)
 
-	// The treasurer can retry with the same token, proving the stage survived
-	// the wrong guess.
+	// The treasurer can retry with the same token once the wait is over, proving the
+	// stage survived the wrong guess.
+	clk.advance(passwordWaitMax)
 	confirmRec := postRestoreConfirm(t, r, token, fixturePassword)
 	if confirmRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/restore/confirm (retry) = %d, want %d (body: %s)", confirmRec.Code, http.StatusOK, confirmRec.Body.String())

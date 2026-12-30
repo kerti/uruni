@@ -21,14 +21,22 @@ export class ApiError extends Error {
   readonly field?: string
   /** The failure category an off-site call's envelope carries beside its code (ADR-053). */
   readonly category?: string
+  /** How long the server asked to wait (its Retry-After header), in whole seconds. */
+  readonly retryAfterSeconds?: number
 
-  constructor(code: string, message: string, isNetworkError = false, detail: { field?: string; category?: string } = {}) {
+  constructor(
+    code: string,
+    message: string,
+    isNetworkError = false,
+    detail: { field?: string; category?: string; retryAfterSeconds?: number } = {},
+  ) {
     super(message)
     this.name = 'ApiError'
     this.code = code
     this.isNetworkError = isNetworkError
     this.field = detail.field
     this.category = detail.category
+    this.retryAfterSeconds = detail.retryAfterSeconds
   }
 }
 
@@ -235,7 +243,13 @@ async function send(path: string, request?: ApiInit): Promise<{ res: Response; i
   }
   const code = envelope.error?.code ?? 'unknown_error'
   const message = envelope.error?.message ?? `Request failed with status ${res.status}`
-  throw new ApiError(code, message, false, { field: envelope.error?.field, category: envelope.error?.category })
+  // NaN for a missing header or one in the HTTP-date form, which the server never sends.
+  const wait = Number.parseInt(res.headers.get('Retry-After') ?? '', 10)
+  throw new ApiError(code, message, false, {
+    field: envelope.error?.field,
+    category: envelope.error?.category,
+    retryAfterSeconds: wait > 0 ? wait : undefined,
+  })
 }
 
 /**

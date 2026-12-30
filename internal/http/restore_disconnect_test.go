@@ -13,14 +13,31 @@ import (
 	"github.com/kerti/uruni/internal/store"
 )
 
-// leavingWorld is a router whose password check can run a hook the moment the password
-// is accepted: the instant after which a restore must no longer depend on its client.
+// leavingWorld is a router on which a test can run a hook the moment a restore's or an
+// undo's password check is over: the instant after which it must no longer depend on
+// its client.
 type leavingWorld struct {
-	t        *testing.T
-	raw      http.Handler
-	mine     string
-	other    string
-	accepted func()
+	t     *testing.T
+	raw   http.Handler
+	mine  string
+	other string
+}
+
+// passedCtx runs passed once, the first time the handler looks up the server's life:
+// what a restore and an undo do first once the password is accepted (outliveClient).
+// The check itself is over by then, so passed may make another with the same user.
+type passedCtx struct {
+	context.Context
+	passed func()
+}
+
+func (c *passedCtx) Value(key any) any {
+	if _, ok := key.(serverLifeKey); ok && c.passed != nil {
+		passed := c.passed
+		c.passed = nil
+		passed()
+	}
+	return c.Context.Value(key)
 }
 
 func newLeavingWorld(t *testing.T) *leavingWorld {
@@ -32,9 +49,6 @@ func newLeavingWorld(t *testing.T) *leavingWorld {
 		Auth: auth.New(sqlDB, auth.WithPasswordFuncs(
 			func(p string) (string, error) { return "stub:" + p, nil },
 			func(p, encoded string) (bool, error) {
-				if w.accepted != nil && encoded == "stub:"+p {
-					w.accepted()
-				}
 				return encoded == "stub:"+p, nil
 			},
 		)),
@@ -88,8 +102,7 @@ func (w *leavingWorld) post(ctx context.Context, path string, body any, leave fu
 		w.t.Fatal(err)
 	}
 	left := false
-	w.accepted = func() { left = true; leave() }
-	defer func() { w.accepted = nil }()
+	ctx = &passedCtx{Context: ctx, passed: func() { left = true; leave() }}
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(b))).WithContext(ctx)
 	rec := httptest.NewRecorder()
 	w.as(w.mine).ServeHTTP(rec, req)

@@ -95,3 +95,9 @@ export async function logIn(page: Page) {
   const response = await page.context().request.post('/api/login', { data: { email: seedEmail, password: seedPassword } })
   expect(response.ok(), `POST /api/login answered ${response.status()}`).toBe(true)
 }
+
+/** Waits out the second a first wrong current password costs (ADR-066), counted from
+ * when its message shows. A real wait: the server's clock is the machine's. */
+export async function waitOutWrongPassword(page: Page): Promise<void> {
+  await page.waitForTimeout(1_000)
+}
