@@ -55,7 +55,7 @@ jobs:
       - name: Lint
                 # SHA of the v8 major - the v8-drives-v2 constraint above lives in the
                 # version comment, so read it before accepting a Dependabot bump.
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: ${{ env.GOLANGCI_VERSION }}
                     # The action's cache key is `golangci-lint.cache-<os>-<day>-<go.sum
@@ -119,7 +119,7 @@ jobs:
             # every upload tokenless. Codecov rejects those even from a public repo,
             # and the action does not fail the build on an upload error - so silent.
       - name: Upload coverage
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           files: coverage.out
           flags: backend
@@ -174,7 +174,7 @@ jobs:
             # backend job needs no equivalent - Go's coverage.out carries full module
             # paths.
       - name: Upload coverage
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           working-directory: web
           network_prefix: web/
