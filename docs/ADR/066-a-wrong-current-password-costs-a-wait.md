@@ -16,11 +16,17 @@
 
 **Why.** At the longest wait a guesser gets about 12 tries an hour, from any number of networks. The count has to outlast a pause: if 10 quiet minutes cleared it, a guesser who stops in time would get about 800 tries a day instead of about 290. A person who mistypes twice waits 3 seconds in all.
 
-**What this does not change.** The login's limits (ADR-007). A request that fails for another reason than a wrong password is not counted.
+**What this does not change.** The login's limits (ADR-007). So whoever holds a copied session can read the email in the app and guess at the login instead, where one email gets at most 50 tries an hour from all networks together, about 1,200 a day. That limit stays as it is: a stricter one per email would let anyone who knows the address lock the treasurer out.
+
+A request that fails for another reason than a wrong password is not counted.
 
 **Accepted cost.** Someone with a copied session can still make the treasurer wait, up to 5 minutes at a time. The count is kept in memory, so a restart clears it; a guesser cannot cause a restart.
 
 **Each app's part.**
 - **Uruni:** as above.
-- **Afloat:** already works this way, with the count in its database, except that it forgets after 10 quiet minutes. It changes that to a day.
+- **Afloat:** already waits per user, with the count in its database. Two things differ, and kerti/afloat#448 changes both: it forgets after 10 quiet minutes, and it can check a few tries sent at the same moment before the first failure is recorded.
 - **Balances:** follows this when it adopts the shared design.
+
+## Amendments
+
+**2026-12-30** - two corrections of fact, approved by the maintainer; the decision is unchanged. *Each app's part* said that Afloat "already works this way" except for the 10 quiet minutes, which was not true of point 6: a review of kerti/afloat#448 found that up to four tries sent at once were checked before the first failure was recorded. *What this does not change* named the login's limits without saying what they leave open; it now does.
