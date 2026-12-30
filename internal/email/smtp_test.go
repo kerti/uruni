@@ -1,6 +1,7 @@
 package email
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"log/slog"
 	"mime"
 	"mime/multipart"
+	"mime/quotedprintable"
 	"net"
 	"net/mail"
 	"strings"
@@ -51,7 +53,7 @@ func TestSendDeliversAMultipartMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the DATA is not a message: %v", err)
 	}
-	if got := msg.Header.Get("From"); got != "Uruni <"+fakeFrom+">" {
+	if got := msg.Header.Get("From"); got != `"Uruni" <`+fakeFrom+">" {
 		t.Errorf("From = %q", got)
 	}
 	if got := msg.Header.Get("To"); got != fakeTo {
@@ -450,6 +452,81 @@ func TestANonASCIIDisplayNameInToIsEncoded(t *testing.T) {
 	}
 	if !strings.Contains(data, "To: =?utf-8?") {
 		t.Errorf("To header not Q-encoded: %q", data)
+	}
+}
+
+func TestANonASCIISenderNameIsEncoded(t *testing.T) {
+	const name = "Kas D\u00e9sa"
+	s := newFakeServer(t, nil)
+	m := testMailer(t, s, func(c *SMTPConfig) { c.From = name + " <" + fakeFrom + ">" })
+	if err := m.Send(context.Background(), hello); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if !s.sawCommand("MAIL FROM:<" + fakeFrom + ">") {
+		t.Errorf("commands = %v, want MAIL FROM the bare address", s.commands)
+	}
+	data, _ := s.received()
+	msg, err := mail.ReadMessage(strings.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := msg.Header.Get("From")
+	if !strings.HasPrefix(raw, "=?utf-8?") {
+		t.Errorf("From header not Q-encoded: %q", raw)
+	}
+	if got, err := mail.ParseAddress(raw); err != nil || got.Name != name || got.Address != fakeFrom {
+		t.Errorf("From reads back as %v, %v, want %q <%s>", got, err, name, fakeFrom)
+	}
+}
+
+// Every byte on the wire is ASCII in lines a relay takes, and each part reads back
+// as written: accents, an equals sign, a trailing space, a lone dot, a long line.
+func TestBodyPartsAreQuotedPrintable(t *testing.T) {
+	text := "Saldo \u00a3 = Rp1.450.000 \r\n.\r\n" + strings.Repeat("d\u00e9sa ", 300) + "\r\nselesai"
+	html := "<p style=\"color:#1F5D50\">" + text + "</p>"
+	s := newFakeServer(t, nil)
+	if err := testMailer(t, s, nil).Send(context.Background(), Message{To: fakeTo, Subject: "s", Text: text, HTML: html}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	data, _ := s.received()
+	for i := 0; i < len(data); i++ {
+		if data[i] > 0x7E {
+			t.Fatalf("an 8-bit byte reached the relay at %d", i)
+		}
+	}
+	// The fake relay keeps the dot SMTP doubles at the start of a line; a real one drops it.
+	data = strings.ReplaceAll(data, "\r\n..", "\r\n.")
+	msg, err := mail.ReadMessage(strings.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mr := multipart.NewReader(msg.Body, params["boundary"])
+	for _, want := range []string{text, html} {
+		// Raw: NextPart would decode the part and drop its encoding header.
+		p, err := mr.NextRawPart()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.Header.Get("Content-Transfer-Encoding"); got != "quoted-printable" {
+			t.Errorf("Content-Transfer-Encoding = %q, want quoted-printable", got)
+		}
+		encoded, err := io.ReadAll(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range strings.SplitSeq(string(encoded), "\r\n") {
+			if len(line) > 76 {
+				t.Errorf("a line of %d characters, want at most 76", len(line))
+			}
+		}
+		got, err := io.ReadAll(quotedprintable.NewReader(bytes.NewReader(encoded)))
+		if err != nil || string(got) != want {
+			t.Errorf("part reads back as %q, %v, want %q", got, err, want)
+		}
 	}
 }
 
