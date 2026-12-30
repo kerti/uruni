@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"mime/quotedprintable"
 	"net"
 	"net/mail"
 	"net/smtp"
@@ -74,7 +75,9 @@ type SMTPMailer struct {
 	// display-name From keeps that form in the From: header but must be reduced
 	// to the bare address here, or the relay answers 501 (Balances #192).
 	envelope string
-	timeout  time.Duration
+	// sender is the From: header, its display name encoded when it is not ASCII.
+	sender  string
+	timeout time.Duration
 	// answerTimeout bounds the wait after an attachment's final dot.
 	answerTimeout time.Duration
 	// dial is net.Dialer's DialContext; a test replaces it to stand in for a
@@ -118,7 +121,7 @@ func NewSMTPMailer(cfg SMTPConfig) (*SMTPMailer, error) {
 		return nil, errors.New("smtp: from address is not an email address")
 	}
 	var d net.Dialer
-	return &SMTPMailer{cfg: cfg, envelope: addr.Address, timeout: defaultSendTimeout, answerTimeout: defaultAnswerTimeout, dial: d.DialContext}, nil
+	return &SMTPMailer{cfg: cfg, envelope: addr.Address, sender: toHeader(addr), timeout: defaultSendTimeout, answerTimeout: defaultAnswerTimeout, dial: d.DialContext}, nil
 }
 
 // Send is smtp.SendMail's sequence (dial, EHLO, opportunistic STARTTLS, AUTH,
@@ -139,9 +142,9 @@ func (m *SMTPMailer) Send(ctx context.Context, msg Message) error {
 	var body, tail []byte
 	var file *os.File
 	if msg.Attachment == nil {
-		body, err = buildMultipartMessage(m.cfg.From, rcpt, msg)
+		body, err = buildMultipartMessage(m.sender, rcpt, msg)
 	} else {
-		body, tail, err = buildMixedMessage(m.cfg.From, rcpt, msg)
+		body, tail, err = buildMixedMessage(m.sender, rcpt, msg)
 		if err == nil {
 			// Opened before anything is dialled: a file that is not there is this
 			// side's fault and reaches no relay.
@@ -452,11 +455,11 @@ func writeAlternatives(buf *bytes.Buffer, boundary string, msg Message) {
 
 // toHeader is the bare address, or with a display name the form String gives,
 // which Q-encodes a name that is not ASCII.
-func toHeader(to *mail.Address) string {
-	if to.Name == "" {
-		return to.Address
+func toHeader(addr *mail.Address) string {
+	if addr.Name == "" {
+		return addr.Address
 	}
-	return to.String()
+	return addr.String()
 }
 
 func writePart(buf *bytes.Buffer, boundary, contentType, body string) {
@@ -465,7 +468,7 @@ func writePart(buf *bytes.Buffer, boundary, contentType, body string) {
 	buf.WriteString("\r\n")
 	buf.WriteString("Content-Type: ")
 	buf.WriteString(contentType)
-	buf.WriteString("\r\n\r\n")
+	buf.WriteString("\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
 	// Normalised first, so a body that already has CRLF does not gain a second CR.
 	// A lone CR becomes a line break too: textproto's dot writer stuffs a dot only
 	// after LF, so "\r.\r" would reach the relay unstuffed, and a relay that takes
@@ -474,7 +477,10 @@ func writePart(buf *bytes.Buffer, boundary, contentType, body string) {
 	body = strings.ReplaceAll(body, "\r\n", "\n")
 	body = strings.ReplaceAll(body, "\r", "\n")
 	body = strings.ReplaceAll(body, "\n", "\r\n")
-	buf.WriteString(body)
+	// Neither call can fail: a bytes.Buffer takes every write.
+	qp := quotedprintable.NewWriter(buf)
+	_, _ = qp.Write([]byte(body))
+	_ = qp.Close()
 	buf.WriteString("\r\n")
 }
 

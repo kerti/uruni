@@ -138,9 +138,9 @@ func TestSendAttachesAFileAsMultipartMixed(t *testing.T) {
 	}
 }
 
-// Without an attachment the bytes are what they were before there could be one, but
-// for the Date and Message-ID every mail carries.
-func TestAMessageWithoutAnAttachmentIsUnchanged(t *testing.T) {
+// Without an attachment the mail is one multipart/alternative, byte for byte, but
+// for the Date and Message-ID that differ in every mail.
+func TestAMessageWithoutAnAttachmentIsAPlainAlternative(t *testing.T) {
 	t.Parallel()
 	got, err := buildMultipartMessage(fakeFrom, &mail.Address{Address: fakeTo}, Message{To: fakeTo, Subject: "Halo", Text: "a\nb", HTML: "<p>c</p>"})
 	if err != nil {
@@ -154,8 +154,8 @@ func TestAMessageWithoutAnAttachmentIsUnchanged(t *testing.T) {
 	got = stamp.ReplaceAll(got, nil)
 	want := "From: " + fakeFrom + "\r\nTo: " + fakeTo + "\r\nSubject: Halo\r\nMIME-Version: 1.0\r\n" +
 		`Content-Type: multipart/alternative; boundary="B"` + "\r\n\r\n" +
-		"--B\r\nContent-Type: text/plain; charset=utf-8\r\n\r\na\r\nb\r\n" +
-		"--B\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>c</p>\r\n--B--\r\n"
+		"--B\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\na\r\nb\r\n" +
+		"--B\r\nContent-Type: text/html; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n<p>c</p>\r\n--B--\r\n"
 	if s := strings.ReplaceAll(string(got), boundary, "B"); s != want {
 		t.Errorf("message =\n%q\nwant\n%q", s, want)
 	}

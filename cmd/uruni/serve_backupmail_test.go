@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"mime"
+	"mime/multipart"
 	"net"
 	"net/http"
+	"net/mail"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -75,6 +78,34 @@ func eventually(t *testing.T, what string, ok func() bool) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+}
+
+// plainText is the text part of a mail with an attachment, decoded.
+func plainText(t *testing.T, raw string) string {
+	t.Helper()
+	msg, err := mail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		t.Fatalf("ReadMessage() = %v", err)
+	}
+	// The first part of the mixed mail is the alternative, whose first part is the
+	// text; NextPart decodes quoted-printable.
+	contentType, body := msg.Header.Get("Content-Type"), msg.Body
+	for range 2 {
+		_, params, err := mime.ParseMediaType(contentType)
+		if err != nil {
+			t.Fatalf("Content-Type %q: %v", contentType, err)
+		}
+		part, err := multipart.NewReader(body, params["boundary"]).NextPart()
+		if err != nil {
+			t.Fatalf("NextPart() = %v", err)
+		}
+		contentType, body = part.Header.Get("Content-Type"), part
+	}
+	text, err := io.ReadAll(body)
+	if err != nil {
+		t.Fatalf("reading the text part: %v", err)
+	}
+	return string(text)
 }
 
 // backupMail waits for one mail with an attachment and returns it whole.
@@ -289,8 +320,8 @@ func TestServeWiresBackupsByMail(t *testing.T) {
 	if !strings.Contains(m, `.k4.zip.age"`) {
 		t.Errorf("the attachment's name lacks the key generation: %q", m)
 	}
-	if !strings.Contains(m, "https://uruni.test/settings/backup") {
-		t.Errorf("no link to the Cadangan page: %q", m)
+	if text := plainText(t, m); !strings.Contains(text, "https://uruni.test/settings/backup") {
+		t.Errorf("no link to the Cadangan page: %q", text)
 	}
 	var plain strings.Builder
 	if err := offsite.Decrypt(context.Background(), &plain, strings.NewReader(string(attachedBytes(t, m))), second, 1<<20); err != nil {
