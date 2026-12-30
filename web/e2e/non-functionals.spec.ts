@@ -14,6 +14,7 @@ import { chooseOption } from './popper'
 //   - Installable PWA: the manifest is linked and parses, the service worker
 //     registers and activates, and the precache holds the shell and no /api or
 //     /report response.
+//   - A screen that throws shows a sentence and a reload, never a blank page.
 //   - Phone-first layout: one column of at most 576px, no horizontal scroll, on
 //     every main screen at 390px; at 800px the column is exactly 576px,
 //     centred, with the header and the footer's buttons inside it.
@@ -300,6 +301,26 @@ test.describe('browser-only non-functionals', () => {
     expect(cached.some((p) => p.endsWith('/index.html') || p === '/')).toBe(true)
     expect(cached.some((p) => p.endsWith('.js'))).toBe(true)
     expect(cached.filter((p) => p.startsWith('/api/') || p.startsWith('/report') || p === '/healthz')).toEqual([])
+  })
+
+  // What an upgrade does to a phone still running the cached old app (#1084): the
+  // server's answer has a shape the screen cannot read.
+  test('a screen that cannot draw itself says so and leaves the rest usable', async ({ page }) => {
+    await logIn(page)
+    await page.route('**/api/backups', (route) => route.fulfill({ json: { items: { a: 'shape the app does not know' } } }))
+    await page.goto('/settings/backup')
+    await expect(page.getByRole('main')).toContainText(copy.common.screenFailed)
+
+    await page.getByRole('navigation', { name: copy.shell.nav.label }).getByRole('link', { name: copy.shell.nav.home }).click()
+    await expect(page.getByText(copy.home.balanceHeading)).toBeVisible()
+    await expect(page.getByText(copy.common.screenFailed)).toBeHidden()
+
+    // Seen broken again before the answer is mended, or there is no reload to press.
+    await page.goto('/settings/backup')
+    await expect(page.getByRole('main')).toContainText(copy.common.screenFailed)
+    await page.unroute('**/api/backups')
+    await page.getByRole('main').getByRole('button', { name: copy.common.updateReload }).click()
+    await expect(page.getByRole('button', { name: copy.settings.backup.backupNow })).toBeVisible()
   })
 
   test('one column at 390px on every main screen, no sideways scroll', async ({ page }) => {

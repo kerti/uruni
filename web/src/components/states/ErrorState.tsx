@@ -1,7 +1,6 @@
 import { useEffect } from 'react'
-import { WarningCircle } from '@phosphor-icons/react'
 
-import { Button } from '@/components/ui/button'
+import ErrorNotice from '@/components/states/ErrorNotice'
 import { copy } from '@/copy/id'
 import type { ApiError } from '@/lib/api'
 import { errorText, type ErrorMessages } from '@/lib/errorCopy'
@@ -39,20 +38,5 @@ export default function ErrorState({
 
   const text = sentence ?? errorText(error, messages)
 
-  return (
-    <div role="alert" className="flex flex-col items-start gap-2 text-attention-text">
-      <p className="flex items-center gap-2">
-        <WarningCircle aria-hidden="true" className="shrink-0" />
-        {text}
-      </p>
-      {/* Forest and full width (#313): retrying is the only way forward from
-          here and harmless to tap, so it is the primary action - the
-          terracotta line above carries the error, not the button. */}
-      {onRetry && (
-        <Button size="lg" className="self-stretch" onClick={onRetry}>
-          {copy.common.retry}
-        </Button>
-      )}
-    </div>
-  )
+  return <ErrorNotice action={onRetry && { label: copy.common.retry, onClick: onRetry }}>{text}</ErrorNotice>
 }

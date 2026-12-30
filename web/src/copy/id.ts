@@ -217,6 +217,8 @@ export const copy = {
     // alarm - nothing is broken, and nothing reloads until she taps.
     updateAvailable: 'Versi baru sudah siap.',
     updateReload: 'Muat ulang',
+    // A screen that failed to draw itself (#1084); its button is updateReload.
+    screenFailed: 'Halaman ini belum bisa ditampilkan. Muat ulang untuk mencoba lagi.',
     // The dialog primitive's close button - every sheet in the app uses this
     // label, never a screen-specific synonym.
     close: 'Tutup',
