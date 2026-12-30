@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router'
 
+import ScreenBoundary from '@/components/states/ScreenBoundary'
 import StatusBanners, { BannerSlotProvider } from '@/components/states/StatusBanners'
 import { UpdateProvider } from '@/components/states/UpdateBanner'
 import Shell from '@/components/Shell'
@@ -93,19 +94,21 @@ export default function App() {
       <UpdateProvider>
         <BannerSlotProvider>
           <StatusBanners />
-          <Routes>
-            <Route
-              path="*"
-              element={
-                <AuthGate
-                  state={state}
-                  onRetry={() => void run(getSession)}
-                  onAuthenticated={handleAuthenticated}
-                  onLoggedOut={handleLoggedOut}
-                />
-              }
-            />
-          </Routes>
+          <ScreenBoundary page>
+            <Routes>
+              <Route
+                path="*"
+                element={
+                  <AuthGate
+                    state={state}
+                    onRetry={() => void run(getSession)}
+                    onAuthenticated={handleAuthenticated}
+                    onLoggedOut={handleLoggedOut}
+                  />
+                }
+              />
+            </Routes>
+          </ScreenBoundary>
         </BannerSlotProvider>
       </UpdateProvider>
     </BrowserRouter>

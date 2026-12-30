@@ -6,6 +6,7 @@ import AppVersion from '@/components/AppVersion'
 import { LogoMark } from '@/components/Logo'
 import { Button } from '@/components/ui/button'
 import ErrorState from '@/components/states/ErrorState'
+import ScreenBoundary from '@/components/states/ScreenBoundary'
 import { useBannerSlot } from '@/components/states/bannerSlot'
 import { copy } from '@/copy/id'
 import { activeTab } from '@/lib/activeTab'
@@ -183,7 +184,7 @@ export default function Shell({
               <ErrorState error={state.error} onRetry={() => void run(logout)} />
             </div>
           )}
-          {children}
+          <ScreenBoundary>{children}</ScreenBoundary>
         </div>
       </main>
 

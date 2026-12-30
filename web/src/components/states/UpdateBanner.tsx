@@ -1,11 +1,10 @@
-import { createContext, useContext, type ReactNode } from 'react'
+import { useContext, type ReactNode } from 'react'
 import { ArrowsClockwise } from '@phosphor-icons/react'
 import { useRegisterSW } from 'virtual:pwa-register/react'
 
+import { UpdateContext } from '@/components/states/updateContext'
 import { Button } from '@/components/ui/button'
 import { copy } from '@/copy/id'
-
-const UpdateContext = createContext<{ needRefresh: boolean; reload: () => void }>({ needRefresh: false, reload: () => {} })
 
 /**
  * The only thing that registers the service worker (ADR-008), and the only
