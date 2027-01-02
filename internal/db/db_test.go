@@ -20,7 +20,7 @@ func TestOpenAppliesEveryPragmaToEveryConnection(t *testing.T) {
 		"journal_mode": "wal",
 		"busy_timeout": "5000",
 		"foreign_keys": "1",
-		"synchronous":  "1", // NORMAL
+		"synchronous":  "2", // FULL
 	}
 
 	assert := func(t *testing.T, when string) {
