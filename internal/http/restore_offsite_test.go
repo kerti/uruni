@@ -1031,7 +1031,7 @@ func TestRestoreUploadOfACutOffAgeFormIsABadRequestNotAServerFault(t *testing.T)
 		t.Fatal(err)
 	}
 	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(scryptQueueLimit))
 	head := "POST /api/restore/inspect HTTP/1.1\r\nHost: uruni.test\r\nCookie: session=" + f.cookie +
 		"\r\nContent-Type: " + contentType + "\r\nContent-Length: " + strconv.Itoa(len(cut)) + "\r\nConnection: close\r\n\r\n"
 	if _, err := conn.Write(append([]byte(head), cut...)); err != nil {
