@@ -410,12 +410,21 @@ func (a *api) removeOffsite(w http.ResponseWriter, r *http.Request) {
 
 // testOffsite is POST /api/offsite/test: it tests the SAVED settings and answers
 // 200 with ok, or how each step went (ADR-057 section 5). A failed test is a successful result.
+//
+// One test runs at a time, and a second is refused, not queued (#1086): each takes the
+// scrypt slot uploads and restores need, and all of them write the same probe object, so
+// two at once could each read back the other's and report a healthy bucket as failing.
 func (a *api) testOffsite(w http.ResponseWriter, r *http.Request) {
 	s, state, _ := a.loadOffsite()
 	if state != offsiteFileOK || !s.HasDestination() {
 		writeJSON(w, http.StatusOK, offsiteTested{Category: categoryNotConfigured})
 		return
 	}
+	if !a.offsiteTestMu.TryLock() {
+		writeAPIError(w, http.StatusConflict, "offsite_test_in_progress", "Another connection test is still running. Try again when it has finished.")
+		return
+	}
+	defer a.offsiteTestMu.Unlock()
 	store, err := a.offsiteStore(s.Config())
 	if err != nil {
 		// The file passed Validate on load, so New refusing it is a disagreement

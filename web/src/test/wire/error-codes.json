@@ -39,6 +39,7 @@
   "offsite_generation_too_high",
   "offsite_not_configured",
   "offsite_settings_unreadable",
+  "offsite_test_in_progress",
   "offsite_unreachable",
   "password_too_common",
   "payload_too_large",

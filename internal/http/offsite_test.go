@@ -1100,6 +1100,84 @@ func TestOffsiteConnectionTest(t *testing.T) {
 	})
 }
 
+// heldBucket parks every probe write until the test lets it go or the request ends.
+type heldBucket struct {
+	*fakeBucket
+	entered chan struct{}
+	release chan error
+}
+
+func (b *heldBucket) Put(ctx context.Context, key string, body io.ReaderAt, size int64, sum string) error {
+	b.entered <- struct{}{}
+	select {
+	case err := <-b.release:
+		if err != nil {
+			return err
+		}
+		return b.fakeBucket.Put(ctx, key, body, size, sum)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// #1086: a second connection test is refused while one runs, without reaching the
+// bucket, and the next is accepted however the running one ended.
+func TestOffsiteConnectionTestRunsOneAtATime(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		end  func(b *heldBucket, cancel context.CancelFunc)
+	}{
+		{"succeeds", func(b *heldBucket, _ context.CancelFunc) { b.release <- nil }},
+		{"fails", func(b *heldBucket, _ context.CancelFunc) { b.release <- errors.New("refused") }},
+		{"is cancelled", func(_ *heldBucket, cancel context.CancelFunc) { cancel() }},
+	} {
+		t.Run("the running one "+c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newOffsiteFixture(t, false)
+			f.save(nil)
+			held := &heldBucket{fakeBucket: f.bucket, entered: make(chan struct{}, 1), release: make(chan error, 1)}
+			f.store = held
+			f.built = nil
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				req := httptest.NewRequest(http.MethodPost, "/api/offsite/test", nil).WithContext(ctx)
+				req.AddCookie(requestCookie("session", f.cookie))
+				f.router.ServeHTTP(httptest.NewRecorder(), req)
+			}()
+			select {
+			case <-held.entered:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the first test never reached the bucket")
+			}
+
+			// Were the second let through it would park in Put for good, so it gets a
+			// deadline of its own.
+			second, stop := context.WithTimeout(t.Context(), 10*time.Second)
+			defer stop()
+			req := httptest.NewRequest(http.MethodPost, "/api/offsite/test", nil).WithContext(second)
+			req.AddCookie(requestCookie("session", f.cookie))
+			rec := httptest.NewRecorder()
+			f.router.ServeHTTP(rec, req)
+			assertAPIError(t, rec, http.StatusConflict, "offsite_test_in_progress")
+			if len(f.built) != 1 {
+				t.Errorf("%d clients were built, want the running test's alone", len(f.built))
+			}
+
+			c.end(held, cancel)
+			<-done
+			f.store = nil
+			if rec := f.do(http.MethodPost, "/api/offsite/test", nil); rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"ok":true}` {
+				t.Errorf("the next test = %d %s, want it accepted", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
 // ADR-053: the demo refuses save, test and remove with its own code, and nothing
 // reaches the file or the bucket.
 func TestOffsiteIsRefusedInTheDemo(t *testing.T) {

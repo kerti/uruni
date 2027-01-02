@@ -361,6 +361,14 @@ describe('Offsite test and remove', () => {
     for (const [key, sentence] of Object.entries(text.categories)) expect(categoryText(key)).toBe(sentence)
   })
 
+  it('a test refused because another is running shows its own sentence', async () => {
+    stub(ready, () => errorResponse(409, { code: 'offsite_test_in_progress' }))
+    await renderCard()
+    await userEvent.click(button(text.test))
+    expect(await screen.findByText(copy.common.errors.offsite_test_in_progress)).toBeInTheDocument()
+    expect(button(text.test)).toBeEnabled()
+  })
+
   it('remove always asks for the password', async () => {
     const calls = stub(ready, () => jsonResponse(off))
     await renderCard()
