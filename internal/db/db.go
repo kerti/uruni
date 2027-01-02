@@ -31,9 +31,11 @@ const driverName = "sqlite"
 //     failing.
 //   - foreign_keys=ON: SQLite leaves it off by default, per connection; the
 //     ledger's references are real only if it is on.
-//   - synchronous=NORMAL: safe under WAL (a crash cannot corrupt the database,
-//     at worst losing the last commit to a full OS crash). FULL would fsync
-//     every commit for a fund recording a few entries a week.
+//   - synchronous=FULL: every commit is synced to disk before it is answered, so
+//     an entry the treasurer saw saved survives a power loss or an OS crash. Under
+//     WAL, NORMAL cannot corrupt the database either, but it can lose the last
+//     commits; one sync per commit costs nothing that matters at a few entries a
+//     week (#1006).
 //
 // Verified by querying them back in db_test.go: SQLite silently ignores a typo
 // in a pragma name.
@@ -41,7 +43,7 @@ var pragmas = []string{
 	"journal_mode(WAL)",
 	"busy_timeout(5000)",
 	"foreign_keys(ON)",
-	"synchronous(NORMAL)",
+	"synchronous(FULL)",
 }
 
 // Open opens the database at path, creating the file if absent, and verifies
