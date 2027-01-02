@@ -281,6 +281,8 @@ export const copy = {
       // storage, setting or clearing the passphrase, turning on backups by mail, sending one now.
       offsite_settings_unreadable:
         'Pengaturan cadangan di server tidak bisa dibaca, jadi tidak ada yang diubah. Minta pengelola server memeriksanya.',
+      // Another connection test is still running, from a second tab or device (409, #1086).
+      offsite_test_in_progress: 'Tes koneksi lain masih berjalan. Tunggu sampai selesai, lalu coba lagi.',
       // The backup passphrase (ADR-058, #1011): clearing it is refused while off-site storage or
       // backups by mail still use it (409), and an off-site save is refused while none is set (409).
       backup_passphrase_used_by_offsite:

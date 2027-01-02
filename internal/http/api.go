@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/alexedwards/scs/v2"
@@ -106,6 +107,9 @@ type api struct {
 	offsiteStore func(offsite.Config) (offsite.Store, error)
 	offsiteSave  func(dir string, s offsite.Settings) error
 	offsiteMu    offsite.SettingsLock
+	// offsiteTestMu is held while a connection test runs: one at a time (#1086). It is
+	// only ever tried, never waited for.
+	offsiteTestMu sync.Mutex
 	// offsiteRunner is the uploader the status reads and a press tells; nil in a test with none.
 	offsiteRunner OffsiteRunner
 	// presses carries "Cadangkan sekarang" to the scheduler's goroutine; nil in a test with none.
