@@ -998,7 +998,9 @@ func TestSchedulerAndUploaderTogetherServeTheButton(t *testing.T) {
 
 func newestUploadableWhen(t *testing.T, dir string) time.Time {
 	t.Helper()
-	at, ok := NewestUploadableDump(dir, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+	// The real clock, since the scheduler names its dumps by it: one dated after a fixed
+	// "now" counts as future-dated and is skipped.
+	at, ok := NewestUploadableDump(dir, time.Now())
 	if !ok {
 		t.Fatal("no uploadable dump")
 	}
