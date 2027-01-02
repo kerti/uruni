@@ -1100,6 +1100,11 @@ func TestOffsiteConnectionTest(t *testing.T) {
 	})
 }
 
+// scryptQueueLimit is how long a test waits for something behind a key derivation before
+// calling it hung. Derivations run one at a time in the whole process, so under -race a
+// test can queue behind every parallel one for tens of seconds.
+const scryptQueueLimit = 2 * time.Minute
+
 // heldBucket parks every probe write until the test lets it go or the request ends.
 type heldBucket struct {
 	*fakeBucket
@@ -1151,7 +1156,7 @@ func TestOffsiteConnectionTestRunsOneAtATime(t *testing.T) {
 			}()
 			select {
 			case <-held.entered:
-			case <-time.After(30 * time.Second):
+			case <-time.After(scryptQueueLimit):
 				t.Fatal("the first test never reached the bucket")
 			}
 
